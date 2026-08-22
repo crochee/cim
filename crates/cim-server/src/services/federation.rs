@@ -21,7 +21,7 @@ use cim_storage::{
 };
 
 use crate::{
-    oidc::token::{tokenx::JwkKey, Claims, Token},
+    oidc::token::{tokenx::JwkKey, Claims, Restriction, Token},
     AppState,
 };
 
@@ -236,7 +236,9 @@ async fn issue_session(
     let ttl = app.config.sts_ttl;
     let session_subject = format!("oidc:{}:{}", provider.id, subject);
 
-    // Session JWT: synthetic principal carrying the mapped role.
+    // Session JWT: synthetic principal carrying the mapped role. The
+    // session is scoped to the provider's owning account (restriction
+    // only ever narrows), so API defaults target that account subtree.
     let id_token_claims = Claims {
         claim: cim_storage::Claim {
             sub: session_subject.clone(),
@@ -244,6 +246,14 @@ async fn issue_session(
         },
         roles: vec![provider.role_id.clone()],
         act: Some(subject.to_owned()),
+        restriction: Some(Restriction {
+            accounts: provider
+                .account_id
+                .clone()
+                .map(|account| vec![account])
+                .unwrap_or_default(),
+            ..Default::default()
+        }),
         ..Default::default()
     };
     let (session_token, exp) = app

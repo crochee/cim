@@ -34,6 +34,11 @@ crates/cim-server/src/
 └── config.rs         # AppConfig
 crates/cim-storage/   # entities + MariaDB implementations + migrations
 crates/cim-pim/       # the ABAC engine (statements, conditions, matcher)
+crates/cim-client/    # Rust client SDK: typed resources, token grants,
+                      #   session with single-flight refresh
+crates/cim-cli/       # the `cim` CLI on top of cim-client (clap)
+frontend/sdk/         # @cim/sdk — TypeScript client SDK (fetch, zero deps)
+frontend/cim-web/     # management console (Vite + React 19 + TS), uses @cim/sdk
 ```
 
 ## Identity model
@@ -126,6 +131,62 @@ curl -u $SA_ID:$SA_SECRET -X POST :30050/v1/internal/token -d grant_type=client_
 # federate a CI pipeline
 curl -X POST :30050/token -d 'grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=<external-jwt>'
 ```
+
+## Clients: SDKs and CLI
+
+**`frontend/sdk/` — `@cim/sdk` (TypeScript)** powers the console and any TS/JS
+service: typed entities for every resource, the full token-grant set
+(password, refresh, client-credentials, RFC 8693 exchange, RFC 7523
+jwt-bearer, internal service tokens), and a `SessionManager` with
+single-flight refresh and a 401 → refresh → replay transport hook.
+
+```ts
+import { CimClient, SessionManager } from '@cim/sdk';
+
+const session = new SessionManager({ baseUrl: '', clientId, clientSecret });
+const client = new CimClient({ baseUrl: '', session });
+await session.loginPassword(userId, password);
+const users = await client.users.list({ limit: 100 });
+```
+
+**`crates/cim-client` — Rust SDK** is the same surface for Rust
+consumers: `CimClient::new(base)?.with_session(session)`,
+`client.users().list(params)`, `client.tokens().exchange(...)`.
+
+**`crates/cim-cli` — the `cim` CLI** drives the Rust SDK from the
+terminal. Sessions persist in `~/.cim/config.toml` (0600); env vars
+`CIM_SERVER`, `CIM_CLIENT_ID`, `CIM_CLIENT_SECRET` override.
+
+```sh
+cim login -s http://localhost:30050 -u <user-id> [-p <password>]
+cim accounts create --data '{"name":"acme","desc":"Acme","admin":{...}}'
+cim users ls --filter account_id=42        # tables, or --json
+cim attach <policy-id> <role-id>           # policy → role
+cim assign <role-id> <principal-id> --type User
+cim rotate <sa-id> --data @sa.json         # new secret printed once
+cim authz check crn:iam:user:42 get
+cim token internal --client-id ID --client-secret SECRET
+cim audit ls --filter category=authz
+```
+
+## Web console
+
+`frontend/cim-web/` is the management console — **Vite + React 19 +
+TypeScript** on `@cim/sdk`, styled with a "Linear restrained" token
+theme (Inter/JetBrains Mono, hairline borders, white cards) shared
+with the synthia family of consoles. Sidebar groups: Identity
+(accounts/users/groups/service accounts), Access (roles/policies/
+assignments), Security (audit/revocations/federation).
+
+Both frontend projects live under `frontend/` (npm workspaces), and
+the console consumes the SDK as a plain library dependency — see
+[frontend/README.md](frontend/README.md) for the consumption recipe.
+`cd frontend && npm run dev --workspace cim-web` serves on :3000 and
+proxies `/apis`, `/token`, `/authz`, `/userinfo` to the backend
+(`CIM_BACKEND_PORT` overrides :30050). `cd frontend && npm run build`
+type-checks and emits the repo-root `dist/`, which the server serves
+as the SPA (browser routes fall back to `index.html`; API paths keep
+the JSON 404 envelope).
 
 ## Explicit scope decisions
 

@@ -1,5 +1,5 @@
-use cim_slo::{next_id, Result};
-use cim_storage::{audit_event, audit_event::AuditEvent, Interface};
+use cim_slo::next_id;
+use cim_storage::{audit_event::AuditEvent, Interface};
 
 use crate::AppState;
 
@@ -33,28 +33,3 @@ pub async fn record(
         tracing::error!(%err, category, action, "audit write failed");
     }
 }
-
-/// Convenience wrapper for the common "did it work" audit pattern.
-pub async fn record_result<T>(
-    app: &AppState,
-    category: &str,
-    action: &str,
-    subject: &str,
-    ip: Option<&str>,
-    result: &Result<T>,
-) {
-    let ok = result.is_ok();
-    record(
-        app,
-        category,
-        action,
-        subject,
-        ip,
-        None,
-        Some(serde_json::json!({ "ok": ok })),
-    )
-    .await;
-}
-
-/// Exported for controllers that need the model types.
-pub use audit_event::{Content, ListParams};

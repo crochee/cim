@@ -22,6 +22,25 @@ use crate::{
     AppState,
 };
 
+/// Extract `client_id:client_secret` from an `Authorization: Basic`
+/// header (RFC 6749 §2.3.1 client_secret_basic).
+pub(crate) fn basic_credentials(
+    headers: &http::HeaderMap,
+) -> Option<(String, String)> {
+    use base64::engine::Engine;
+
+    let value = headers.get(http::header::AUTHORIZATION)?.to_str().ok()?;
+    let rest = value.strip_prefix("Basic ")?;
+    let decoded = String::from_utf8(
+        base64::engine::general_purpose::STANDARD
+            .decode(rest)
+            .ok()?,
+    )
+    .ok()?;
+    let (id, secret) = decoded.split_once(':')?;
+    Some((id.to_owned(), secret.to_owned()))
+}
+
 /// Authenticated identity of a request, extracted from the Bearer token.
 /// The subject is either a user or an OAuth client (service principal).
 #[derive(Debug)]
@@ -61,18 +80,22 @@ where
                 parts, state,
             )
             .await
-            .map_err(|err| errors::forbidden(err.to_string().as_str()))?;
+            .map_err(|_| errors::unauthorized())?;
 
         let app = AppState::from_ref(state);
 
-        let claims = app.access_token.verify(token.token()).await?;
+        let claims = app
+            .access_token
+            .verify(token.token())
+            .await
+            .map_err(|_| errors::unauthorized())?;
         if app
             .store
             .revocation
             .is_revoked(&claims.jti, Utc::now().timestamp())
             .await?
         {
-            return Err(errors::forbidden("token has been revoked"));
+            return Err(errors::unauthorized());
         }
 
         // Resolve the principal: an OAuth client (service principal) when
@@ -95,7 +118,7 @@ where
             match app.store.user.get(&mut user).await {
                 Ok(()) => {
                     if user.status == 0 {
-                        return Err(errors::forbidden("user is disabled"));
+                        return Err(errors::unauthorized());
                     }
                     (user.id.clone(), user.account_id.clone(), Some(user))
                 }
@@ -108,9 +131,7 @@ where
                     };
                     app.store.service_account.get(&mut sa).await?;
                     if sa.status == 0 {
-                        return Err(errors::forbidden(
-                            "service account is disabled",
-                        ));
+                        return Err(errors::unauthorized());
                     }
                     (sa.id.clone(), sa.account_id.clone(), None)
                 }
@@ -198,6 +219,16 @@ where
 }
 
 impl Info {
+    /// Take the extractor-derived request context (client_ip, host,
+    /// subject attributes `user.*`, token roles). The `/authz` check
+    /// API merges these server-side facts over caller-supplied values
+    /// so attributes cannot be spoofed through the check endpoint.
+    pub(crate) fn take_context(
+        &mut self,
+    ) -> HashMap<String, Box<serde_json::value::RawValue>> {
+        std::mem::take(&mut self.req.context)
+    }
+
     /// Default account scope for list requests: the first restricted
     /// account subtree when the token is restricted, else the home
     /// account.
@@ -224,38 +255,6 @@ impl Info {
             );
         }
         authorization::check(app, &self.claims, &self.req).await
-    }
-}
-
-/// Authenticated + authorized extractor: identity plus an immediate
-/// policy check for the request's collection-level resource/action.
-#[derive(Debug)]
-pub struct Auth {
-    pub subject: String,
-    pub account_id: String,
-    pub user: Option<User>,
-}
-
-impl<S> FromRequestParts<S> for Auth
-where
-    AppState: FromRef<S>,
-    S: Send + Sync,
-{
-    type Rejection = WithBacktrace;
-
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &S,
-    ) -> Result<Self, Self::Rejection> {
-        let mut info = Info::from_request_parts(parts, state).await?;
-        let app = AppState::from_ref(state);
-        info.is_allow(&app, HashMap::new()).await?;
-
-        Ok(Self {
-            subject: info.subject,
-            account_id: info.account_id,
-            user: info.user,
-        })
     }
 }
 

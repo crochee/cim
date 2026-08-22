@@ -1,0 +1,19 @@
+{
+  "name": "cim-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "workspaces": [
+    "sdk",
+    "cim-web"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace @cim/sdk && npm run build --workspace cim-web",
+    "dev": "npm run dev --workspace cim-web",
+    "test": "npm run test --workspace @cim/sdk",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  },
+  "allowScripts": {
+    "esbuild@0.21.5": true
+  }
+}

@@ -9,7 +9,7 @@ use crate::AppState;
 
 /// Single authorization entry point: ABAC policy evaluation (scoped by
 /// the target account's chain) intersected with STS token restrictions.
-/// Used by the `Info`/`Auth` extractors and the `/authz` check API.
+/// Used by the `Info` extractors and the `/authz` check API.
 pub async fn check(
     app: &AppState,
     claims: &Claims,

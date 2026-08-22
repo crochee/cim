@@ -71,9 +71,6 @@ pub fn open_connector<
             "cim" | "local" => {
                 Ok(Box::new(connect::UserPassword::new(user_store.clone())))
             }
-            "mockCallback" => {
-                Ok(Box::new(connect::MockCallbackConnector::new()))
-            }
             _ => Err(errors::bad_request("unsupported connector type")),
         },
         None => Ok(Box::new(connect::UserPassword::new(user_store.clone()))),
@@ -525,9 +522,6 @@ mod tests {
             _opts: &Self::L,
             _output: &mut List<Self::T>,
         ) -> Result<()> {
-            unimplemented!()
-        }
-        async fn count(&self, _opts: &Self::L, _unscoped: bool) -> Result<i64> {
             unimplemented!()
         }
     }

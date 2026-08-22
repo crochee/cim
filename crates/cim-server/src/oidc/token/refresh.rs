@@ -17,7 +17,10 @@ pub struct RefreshGrantOpts {
     pub client_secret: Option<String>,
 
     pub refresh_token: String,
-    pub scope: String,
+    /// RFC 6749 §6: optional; absent means "keep the originally
+    /// granted scopes".
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 pub struct RefreshGrant<'a, S, R, C, T, O, U> {
@@ -126,12 +129,14 @@ where
                 connector_value.connector_data = session.connector_data.clone()
             }
         }
-
-        let scopes: Vec<String> = opts
-            .scope
-            .split_whitespace()
-            .map(|x| x.to_owned())
-            .collect();
+        let scopes: Vec<String> = match opts.scope.as_deref() {
+            Some(s) if !s.trim().is_empty() => {
+                s.split_whitespace().map(|x| x.to_owned()).collect()
+            }
+            // RFC 6749 §6: no scope requested — keep the originally
+            // granted ones.
+            _ => refresh_token.scopes.clone(),
+        };
         let mut unauthorized_scopes = Vec::new();
         for scope in &scopes {
             if !refresh_token.scopes.contains(&scope.to_string()) {

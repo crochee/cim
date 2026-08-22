@@ -153,8 +153,4 @@ impl Interface for KeysImpl {
         }
         Ok(())
     }
-
-    async fn count(&self, _opts: &Self::L, _unscoped: bool) -> Result<i64> {
-        todo!()
-    }
 }

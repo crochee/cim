@@ -1,7 +1,7 @@
 replicaCount: 1
 image:
   repository: server
-  tag: 0.1.1
+  tag: latest
   pullPolicy: IfNotPresent
 
 service:

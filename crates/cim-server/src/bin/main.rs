@@ -1,10 +1,14 @@
 use std::{env, net::SocketAddr, sync::Arc};
 
 use anyhow::{Context, Result};
+#[cfg(feature = "otel")]
+use cim_telemetry::TracerInitResult;
+use cim_telemetry::{init_tracing, TelemetryConfig};
 use clap::Parser;
 use tokio::net::TcpListener;
+#[cfg(feature = "otel")]
+use tracing::warn;
 use tracing::{debug, error, info};
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use cim_storage::connection_manager;
 
@@ -22,14 +26,32 @@ async fn main() -> Result<()> {
             AppConfig::parse()
         };
 
-    tracing_subscriber::registry()
-        .with(tracing_subscriber::EnvFilter::new(&config.rust_log))
-        .with(tracing_subscriber::fmt::layer())
-        .init();
+    // Initialize tracing via `cim-telemetry` so the OTLP pipeline
+    // (OTLP_ENDPOINT / OTEL_SAMPLER) and optional file logging
+    // (CIM_LOG_DIR) are wired up; without OTLP the console fmt layer
+    // applies, matching the previous inline subscriber setup.
+    let telemetry = init_tracing(&TelemetryConfig {
+        service_name: "cim-server".to_string(),
+        log_level: config.rust_log.clone(),
+    })
+    .context("could not initialize tracing")?;
 
     debug!("{:#?}", &config);
     info!("{}", version());
-    run_server(config).await
+    let result = run_server(config).await;
+
+    // Flush pending OTLP spans on exit; the console pipeline has no
+    // shutdown work.
+    #[cfg(feature = "otel")]
+    if let TracerInitResult::Otlp(provider) = telemetry {
+        if let Err(e) = provider.shutdown() {
+            warn!("OTLP tracer provider shutdown failed: {e}");
+        }
+    }
+    #[cfg(not(feature = "otel"))]
+    let _ = telemetry;
+
+    result
 }
 
 async fn run_server(config: AppConfig) -> Result<()> {
@@ -56,7 +78,19 @@ async fn run_server(config: AppConfig) -> Result<()> {
         .await
         .context("could not bind to endpoint")?;
 
-    info!("api server, listening on {}", host);
+    // Announce the probe endpoints once the router is built and the
+    // listener is bound: from this point on, `/livez` answers liveness
+    // (process serves HTTP) and `/readyz` answers readiness (bootstrap
+    // completed before the bind, so the first probe already reports
+    // ready). Orchestrators and load balancers should wire these two
+    // URLs into their liveness / readiness probe configuration.
+    info!(
+        host = %host,
+        livez = format!("http://{host}/livez"),
+        readyz = format!("http://{host}/readyz"),
+        metrics = format!("http://{host}/metrics"),
+        "listening; probes ready"
+    );
     axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),

@@ -1,0 +1,303 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { client } from '../sdk';
+import { withAuth } from '../auth/AuthContext';
+import { useResourceList } from '../hooks/useResourceList';
+import { ResourceList } from '../components/ResourceList';
+import { Modal } from '../components/Modal';
+import { useToast } from '../components/Toast';
+import { SearchBox } from '../components/SearchBox';
+import { dangerButton, primaryButton, secondaryButton } from '../components/buttons';
+import { StatusPill } from '../components/StatusPill';
+import type { User } from '@cim/sdk';
+
+const PASSWORD_HINT = 'Starts with a letter; ≥14 chars of [A-Za-z0-9_#@$]';
+
+export function UsersPage() {
+  const list = useResourceList<User>(
+    () => client.users.list({ limit: 200 }),
+    'users',
+    (row, query) =>
+      row.id.includes(query) ||
+      (row.email ?? '').toLowerCase().includes(query) ||
+      (row.name ?? '').toLowerCase().includes(query) ||
+      row.desc.toLowerCase().includes(query),
+  );
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState({ desc: '', email: '', password: '', accountId: '' });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [pending, setPending] = useState<Record<string, boolean>>({});
+
+  const submit = async (event: FormEvent): Promise<void> => {
+    event.preventDefault();
+    setBusy(true);
+    setError(undefined);
+    try {
+      const created = await withAuth(() =>
+        client.users.create({
+          desc: form.desc.trim(),
+          ...(form.email.trim() !== '' ? { email: form.email.trim() } : {}),
+          ...(form.accountId.trim() !== '' ? { account_id: form.accountId.trim() } : {}),
+          password: form.password,
+        }),
+      );
+      toast.push('success', `User ${created.id} created.`);
+      setOpen(false);
+      setForm({ desc: '', email: '', password: '', accountId: '' });
+      list.refresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+    <ResourceList
+      title="Users"
+      subtitle="Human identities — argon2 passwords, ABAC subject attributes"
+      columns={[
+        { header: 'ID', cell: (row) => <span className="cim-table__id">{row.id}</span> },
+        {
+          header: 'Description',
+          cell: (row) => (
+            <Link to={`/users/${row.id}`} style={{ color: 'inherit', fontWeight: 500 }}>
+              {row.desc}
+            </Link>
+          ),
+        },
+        { header: 'Email', cell: (row) => row.email ?? '—' },
+        { header: 'Account', cell: (row) => <span className="cim-table__id">{row.account_id}</span> },
+        { header: 'Status', cell: (row) => <StatusPill enabled={row.status === 1} /> },
+        {
+          header: '',
+          cell: (row) => (
+            <div className="cim-table__actions">
+              <button
+                type="button"
+                style={dangerButton}
+                disabled={pending[row.id] === true}
+                onClick={async () => {
+                  if (!window.confirm(`Delete user ${row.id} (${row.desc})?`)) return;
+                  setPending((current) => ({ ...current, [row.id]: true }));
+                  try {
+                    await withAuth(() => client.users.remove(row.id));
+                    toast.push('success', `User ${row.id} deleted.`);
+                    list.refresh();
+                  } catch (cause) {
+                    toast.push('error', cause instanceof Error ? cause.message : String(cause));
+                  } finally {
+                    setPending((current) => ({ ...current, [row.id]: false }));
+                  }
+                }}
+              >
+                {pending[row.id] === true ? 'Deleting…' : 'Delete'}
+              </button>
+            </div>
+          ),
+        },
+      ]}
+      rows={list.rows}
+      rowId={(row) => row.id}
+      loading={list.loading}
+      error={list.error}
+      filtering={list.query.trim().length > 0}
+      toolbar={
+        <>
+          <SearchBox label="Users" value={list.query} onChange={list.setQuery} />
+          <button type="button" style={primaryButton} onClick={() => setOpen(true)}>
+            + Create user
+          </button>
+        </>
+      }
+      emptyTitle="No users"
+      emptyDescription="Create a user, or bootstrap the platform by creating the first one without signing in."
+      onRetry={list.refresh}
+    />
+
+    <Modal
+      open={open}
+      onClose={() => setOpen(false)}
+      title="Create user"
+      footer={
+        <>
+          <button type="button" style={secondaryButton} onClick={() => setOpen(false)}>
+            Cancel
+          </button>
+          <button
+            type="submit"
+            form="create-user"
+            style={primaryButton}
+            disabled={busy || form.desc.length === 0 || form.password.length === 0}
+          >
+            {busy ? 'Creating…' : 'Create'}
+          </button>
+        </>
+      }
+    >
+      <form id="create-user" className="cim-form" onSubmit={submit}>
+        <label className="cim-form__label">
+          Description
+          <input
+            value={form.desc}
+            onChange={(event) => setForm({ ...form, desc: event.target.value })}
+            placeholder="e.g. alice (engineering)"
+            required
+          />
+        </label>
+        <div className="cim-form__row">
+          <label className="cim-form__label">
+            Email
+            <input
+              type="email"
+              value={form.email}
+              onChange={(event) => setForm({ ...form, email: event.target.value })}
+              placeholder="optional"
+            />
+          </label>
+          <label className="cim-form__label">
+            Account id
+            <input
+              value={form.accountId}
+              onChange={(event) => setForm({ ...form, accountId: event.target.value })}
+              placeholder="defaults to caller's account"
+            />
+          </label>
+        </div>
+        <label className="cim-form__label">
+          Password
+          <input
+            type="password"
+            value={form.password}
+            onChange={(event) => setForm({ ...form, password: event.target.value })}
+            required
+          />
+          <span className="cim-form__hint">{PASSWORD_HINT}</span>
+        </label>
+        {error !== undefined && (
+          <p className="cim-form__error" role="alert">
+            {error}
+          </p>
+        )}
+      </form>
+    </Modal>
+    </>
+  );
+}
+
+export function UserDetailPage() {
+  const { id = '' } = useParams();
+  const [user, setUser] = useState<User | undefined>(undefined);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [desc, setDesc] = useState('');
+  const [password, setPassword] = useState('');
+  const [attrs, setAttrs] = useState('{}');
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+
+  useEffect(() => {
+    withAuth(() => client.users.get(id))
+      .then((entity) => {
+        setUser(entity);
+        setDesc(entity.desc);
+        setAttrs(JSON.stringify(entity.attrs ?? {}, null, 2));
+      })
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)));
+  }, [id]);
+
+  const save = async (event: FormEvent): Promise<void> => {
+    event.preventDefault();
+    if (user === undefined) return;
+    setBusy(true);
+    try {
+      let parsedAttrs: Record<string, unknown> | undefined;
+      try {
+        parsedAttrs = attrs.trim() === '' ? undefined : (JSON.parse(attrs) as Record<string, unknown>);
+      } catch {
+        throw new Error('attrs must be valid JSON');
+      }
+      if (password.length === 0) {
+        throw new Error('a new password is required — updates always reset it');
+      }
+      await withAuth(() =>
+        client.users.update(user.id, {
+          desc,
+          password,
+          ...(user.email !== undefined ? { email: user.email } : {}),
+          ...(user.name !== undefined ? { name: user.name } : {}),
+          ...(parsedAttrs !== undefined ? { attrs: parsedAttrs } : {}),
+        }),
+      );
+      toast.push('success', 'User updated.');
+      setPassword('');
+    } catch (cause) {
+      toast.push('error', cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (error !== undefined) return <div className="cim-error">{error}</div>;
+  if (user === undefined) return <div className="cim-empty">Loading…</div>;
+
+  return (
+    <div className="cim-detail">
+      <div className="cim-detail__section">
+        <h2 className="cim-detail__section-title">Profile</h2>
+        <dl className="cim-kv">
+          <dt>ID</dt>
+          <dd className="cim-table__id">{user.id}</dd>
+          <dt>Account</dt>
+          <dd className="cim-table__id">{user.account_id}</dd>
+          <dt>Email</dt>
+          <dd>{user.email ?? '—'}</dd>
+          <dt>Status</dt>
+          <dd>
+            <StatusPill enabled={user.status === 1} />
+          </dd>
+          <dt>Created</dt>
+          <dd className="cim-table__time">{user.created_at}</dd>
+          <dt>Updated</dt>
+          <dd className="cim-table__time">{user.updated_at}</dd>
+        </dl>
+      </div>
+
+      <form className="cim-detail__section" onSubmit={save}>
+        <h2 className="cim-detail__section-title">Edit</h2>
+        <div className="cim-form">
+          <label className="cim-form__label">
+            Description
+            <input value={desc} onChange={(event) => setDesc(event.target.value)} required />
+          </label>
+          <label className="cim-form__label">
+            New password
+            <input
+              type="password"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              required
+            />
+            <span className="cim-form__hint">
+              Full-content PUT: every save sets a fresh password ({PASSWORD_HINT.toLowerCase()}).
+            </span>
+          </label>
+          <label className="cim-form__label">
+            ABAC attributes (JSON)
+            <textarea value={attrs} onChange={(event) => setAttrs(event.target.value)} />
+            <span className="cim-form__hint">
+              Exposed to policy conditions as `user.&lt;key&gt;`, e.g. department.
+            </span>
+          </label>
+          <div>
+            <button type="submit" style={primaryButton} disabled={busy}>
+              {busy ? 'Saving…' : 'Save changes'}
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  );
+}

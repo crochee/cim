@@ -56,7 +56,6 @@ pub trait Interface: Sync {
         opts: &Self::L,
         output: &mut List<Self::T>,
     ) -> Result<()>;
-    async fn count(&self, opts: &Self::L, unscoped: bool) -> Result<i64>;
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

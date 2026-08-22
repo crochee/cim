@@ -142,8 +142,4 @@ impl Interface for ClientImpl {
 
         Ok(())
     }
-
-    async fn count(&self, _opts: &Self::L, _unscoped: bool) -> Result<i64> {
-        todo!()
-    }
 }

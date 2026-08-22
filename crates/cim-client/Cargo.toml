@@ -2,12 +2,18 @@
 name = "cim-client"
 edition.workspace = true
 version.workspace = true
-
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
-[[bin]]
-name = "cimctl"
-path = "src/bin/main.rs"
+description = "Async Rust client SDK for the cim identity & access management server"
 
 [dependencies]
-clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+serde_urlencoded = { version = "0.7" }
+reqwest = { workspace = true }
+uuid = { workspace = true }
+tokio = { version = "1.53", features = ["sync"] }
+
+[dev-dependencies]
+parking_lot = "0.12"
+tokio = { version = "1.53", features = ["full"] }
+axum = { workspace = true }

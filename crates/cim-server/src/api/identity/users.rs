@@ -25,19 +25,21 @@ pub fn new_router(state: AppState) -> Router {
 async fn create_user(
     app: AppState,
     OptionalInfo(mut info): OptionalInfo,
-    Valid(Json(input)): Valid<Json<user::Content>>,
+    Valid(Json(mut input)): Valid<Json<user::Content>>,
 ) -> Result<(StatusCode, Json<services::bootstrap::Created>)> {
     if let Some(info) = info.as_mut() {
         // Scoped collection-level check: the new user's account when
-        // given, else the caller's home account.
+        // given, else the caller's home account — and creation defaults
+        // to that same target.
         let target = input
             .account_id
             .clone()
             .unwrap_or_else(|| info.account_id.clone());
         info.is_allow(&app, account_context(&target)).await?;
+        input.account_id = Some(target);
     }
     // No token: bootstrap path, only allowed while no account exists
-    // (enforced by services::user::create).
+    // (enforced by services::bootstrap::create_user).
     let created = services::bootstrap::create_user(app, input).await?;
     Ok((StatusCode::CREATED, Json(created)))
 }

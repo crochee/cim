@@ -10,15 +10,47 @@
 
 ## 1.1 OTel（可选）
 
-启用 `otel` cargo feature 后，通过环境变量配置 OpenTelemetry tracing：
+启用 `cim-server` 的 `otel` cargo feature（转发到 `cim-telemetry`）后，通过环境变量配置 OpenTelemetry tracing：
 
 - `OTLP_ENDPOINT` — OTLP collector 地址，scheme 自动选择 gRPC/HTTP
   （`grpc://` / `https://` / 无 scheme → gRPC；`http://` → HTTP，4317 端口例外走 gRPC）
   未设置时退化为 console tracing。
 - `OTEL_SAMPLER` — 采样器覆盖（`always_on` / `always_off` / `trace_id_ratio:0.1`），
   默认 `ParentBased(AlwaysOn)`。设置后包裹 `ParentBased` 以兼容父 trace 采样决策。
+- `CIM_LOG_DIR` — 设置后额外写文件日志 `{CIM_LOG_DIR}/cim.log`（追加模式、无 ANSI），
+  与 console / OTLP 叠加组合（单次 `try_init` 原子装配）。
 
-详见 [crates/synthia-telemetry/README.md](crates/synthia-telemetry/README.md)。
+构建方式：`cargo build -p cim-server --features cim-server/otel`。
+
+服务器观测面（`cim-server` 内置）：
+
+- `/livez` — 存活探针（liveness），恒 200（进程能答 HTTP 即存活）。
+- `/readyz` — 就绪探针，检查数据库连通（`SELECT 1`，1s 预算）；失败返回 503 与失败项列表。
+- `/metrics` — Prometheus 文本格式（`http_requests_total`、`http_requests_duration_seconds`）。
+- W3C TraceContext（`traceparent` / `tracestate`）由中间件提取/回注，
+  响应附带 `x-request-time-ms`；探针与 metrics 端点刻意置于
+  traced/metric 栈之外，避免探针刷日志、烧 trace id、污染 RED 指标。
+
+详见 [crates/cim-telemetry/README.md](crates/cim-telemetry/README.md)。
+
+## 1.2 npm workspaces（前端 + TS SDK）
+- 前端项目统一在 `frontend/` 子目录管理（npm workspaces）：
+  `frontend/sdk/`（`@cim/sdk`，TypeScript 客户端 SDK）与
+  `frontend/cim-web/`（管理控制台，Vite + React 19 + TS）。
+- `cim-web` 以 lib 方式引用 SDK：`"@cim/sdk": "workspace:*"`，
+  该依赖声明即后续新前端项目消费 SDK 的标准样例（详见
+  [frontend/README.md](frontend/README.md)）。
+- 常用入口（或见 Makefile 的 `web-*` 目标，均在 `frontend/` 内执行）：
+  - `cd frontend && npm install` — 安装依赖
+  - `cd frontend && npm run dev` — 控制台开发服务器（代理 `/apis`、`/token` 到
+    `CIM_BACKEND_PORT`，默认 30050）
+  - `cd frontend && npm test` — `@cim/sdk` 单元测试（vitest）
+  - `cd frontend && npm run build` — 类型检查 + 产出仓库根 `dist/`（server 以 SPA 方式托管）
+- 前端仅使用自维护的设计令牌（`frontend/cim-web/src/styles/`），不依赖
+  UI 组件库；请求逻辑一律通过 `@cim/sdk`，不得直接 `fetch` 后端。
+- Rust 侧另有两个 crate：`crates/cim-client`（Rust SDK）与
+  `crates/cim-cli`（`cim` CLI，基于 cim-client），均需通过
+  `cargo fmt` / `clippy` / 按模块测试。
 
 ***
 

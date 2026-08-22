@@ -41,7 +41,7 @@ pub fn new_router(state: AppState) -> Router {
 /// extractor; STS restrictions apply.
 async fn authz(
     app: AppState,
-    info: Info,
+    mut info: Info,
     _host: Host,
     _ip: ClientIp,
     Valid(Json(input)): Valid<Json<AuthzRequest>>,
@@ -72,6 +72,12 @@ async fn authz(
                     .map_err(cim_slo::errors::any)?,
             );
         }
+    }
+    // Server-derived facts (subject attributes `user.*`, token roles)
+    // override caller-supplied values: the caller must not be able to
+    // spoof its own attributes through the check API.
+    for (k, v) in info.take_context() {
+        context.insert(k, v);
     }
     let req = cim_pim::Request {
         resource: input.resource,

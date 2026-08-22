@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use chrono::NaiveDateTime;
-use mockall::automock;
 use serde::{Deserialize, Serialize};
 use validator::Validate;
 
@@ -55,7 +54,6 @@ pub struct ListParams {
     pub pagination: Pagination,
 }
 
-#[automock]
 #[async_trait]
 pub trait StatementStore {
     async fn get_statement(&self, req: &Request) -> Result<Vec<Statement>>;

@@ -23,6 +23,9 @@ pub struct App {
     pub config: AppConfig,
     pub matcher: Pim<Regexp>,
     pub store: Store,
+    /// Raw pool handle for health probes (`/readyz`) — the domain stores
+    /// hold their own clones; this one answers readiness queries.
+    pub pool: MySqlPool,
     pub key_rotator: KeyRotator<cim_storage::KeysImpl>,
     pub access_token: AccessToken<cim_storage::KeysImpl>,
 }
@@ -44,19 +47,37 @@ impl App {
         );
 
         let access_token = AccessToken::new(
-            cim_storage::KeysImpl::new(pool),
+            cim_storage::KeysImpl::new(pool.clone()),
             config.expiration,
             HashSet::new(),
             format!("http://{}:{}", config.issuer, config.port),
         );
         info!("feature services successfully initialized!");
         Ok(Self {
+            pool,
             config,
             store,
             matcher,
             key_rotator,
             access_token,
         })
+    }
+
+    /// In-process readiness checks. Each entry is `(check name, passed)`.
+    ///
+    /// The database check issues a trivial `SELECT 1` with a 1s budget:
+    /// readiness means "route traffic here *now*", so a dependency that
+    /// cannot answer within the probe budget must pull this instance
+    /// out of rotation (503 on `/readyz`).
+    pub async fn readiness_checks(&self) -> Vec<(&'static str, bool)> {
+        let database = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            sqlx::query("SELECT 1").execute(&self.pool),
+        )
+        .await
+        .map(|result| result.is_ok())
+        .unwrap_or(false);
+        vec![("database", database)]
     }
 }
 

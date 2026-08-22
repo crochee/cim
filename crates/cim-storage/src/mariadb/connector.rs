@@ -164,10 +164,6 @@ impl Interface for ConnectorImpl {
         }
         Ok(())
     }
-
-    async fn count(&self, _opts: &Self::L, _unscoped: bool) -> Result<i64> {
-        todo!()
-    }
 }
 
 fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {

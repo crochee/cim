@@ -33,22 +33,6 @@ struct InternalTokenOpts {
     client_secret: Option<String>,
 }
 
-/// `Authorization: Basic <id:secret>` for service credentials.
-fn basic_credentials(headers: &HeaderMap) -> Option<(String, String)> {
-    use base64::engine::Engine;
-
-    let value = headers.get(http::header::AUTHORIZATION)?.to_str().ok()?;
-    let rest = value.strip_prefix("Basic ")?;
-    let decoded = String::from_utf8(
-        base64::engine::general_purpose::STANDARD
-            .decode(rest)
-            .ok()?,
-    )
-    .ok()?;
-    let (id, secret) = decoded.split_once(':')?;
-    Some((id.to_owned(), secret.to_owned()))
-}
-
 async fn token(
     app: AppState,
     headers: HeaderMap,
@@ -66,7 +50,7 @@ async fn token(
     let (client_id, client_secret) = match (opts.client_id, opts.client_secret)
     {
         (Some(id), Some(secret)) => (id, secret),
-        _ => basic_credentials(&headers).ok_or_else(|| {
+        _ => crate::auth::basic_credentials(&headers).ok_or_else(|| {
             errors::bad_request(
                 "missing service credentials: use the form or Basic auth",
             )

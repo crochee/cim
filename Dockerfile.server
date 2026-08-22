@@ -16,6 +16,8 @@ COPY --from=builder /workspace/gosu /usr/local/bin/gosu
 
 # Copy the server binary, entrypoint script, and configuration file
 COPY target/release/server /usr/local/bin/server
+# Web console bundle (make web-build) served by the server as the SPA
+COPY dist /app/dist
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 
 # Set execute permissions on the server binary and entrypoint script

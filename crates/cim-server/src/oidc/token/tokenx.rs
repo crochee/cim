@@ -93,7 +93,6 @@ where
             ) {
                 Ok(v) => return Ok(v.claims),
                 Err(err_value) => {
-                    println!("{:?}", err_value);
                     error!("{}", err_value);
                 }
             }
@@ -151,7 +150,8 @@ where
             &JwkKey(*keys.signing_key.key).to_encoding_key(),
         )
         .map_err(errors::any)?;
-        Ok((token, token_claims.exp))
+        // RFC 6749 §4.2.2: expires_in is RELATIVE seconds.
+        Ok((token, ttl_sec))
     }
 }
 
@@ -257,9 +257,6 @@ mod tests {
             output: &mut List<Self::T>,
         ) -> Result<()> {
             self.list(opts, output)
-        }
-        async fn count(&self, _opts: &Self::L, _unscoped: bool) -> Result<i64> {
-            unimplemented!()
         }
     }
 

@@ -7,56 +7,58 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
-    Json, Router,
+    Router,
 };
 use http::{
     header::{HeaderName, CONTENT_TYPE},
-    HeaderValue, Uri,
+    HeaderValue,
 };
 use prometheus::{Encoder, TextEncoder};
-use tower::ServiceBuilder;
+use tower::{ServiceBuilder, ServiceExt};
 use tower_http::{
     cors::{AllowHeaders, AllowMethods, CorsLayer, ExposeHeaders},
-    services::ServeDir,
+    services::{ServeDir, ServeFile},
     trace::{DefaultOnResponse, TraceLayer},
     LatencyUnit,
 };
 use tracing::Level;
 
 use cim_slo::errors;
-use utoipa::OpenApi as _;
 
 use crate::{
     api::{authz, identity, sts},
-    oidc,
+    health, oidc, trace,
     var::{HTTP_REQUESTS_DURATION_SECONDS, HTTP_REQUESTS_TOTAL},
     AppState,
 };
-
-#[derive(utoipa::OpenApi)]
-#[openapi(paths(openapi))]
-struct ApiDoc;
-
-/// Return JSON version of an OpenAPI schema
-#[utoipa::path(
-    get,
-    path = "/apis/openapi.json",
-    responses(
-        (status = 200, description = "JSON file", body = ())
-    )
-)]
-async fn openapi() -> Json<utoipa::openapi::OpenApi> {
-    Json(ApiDoc::openapi())
-}
 
 pub struct AppRouter;
 
 impl AppRouter {
     pub fn build(state: AppState) -> Result<Router> {
+        // Note: the RED metric vectors register lazily and export no
+        // families until the first tracked request creates a labeled
+        // child — `prometheus::gather()` drops childless families, so a
+        // scrape between boot and the first API request is empty by
+        // design (Prometheus treats it as no data, not an error).
         let cors_origin = state.config.cors_origin.parse::<HeaderValue>()?;
+        let cors = CorsLayer::new()
+            .expose_headers(ExposeHeaders::list(vec![
+                HeaderName::from_static("x-auth-token"),
+                HeaderName::from_static("traceparent"),
+            ]))
+            .allow_headers(AllowHeaders::mirror_request())
+            .allow_methods(AllowMethods::mirror_request())
+            .allow_origin(cors_origin)
+            .allow_credentials(true)
+            .max_age(Duration::from_secs(60) * 60 * 12);
 
-        let router = Router::new()
-            .route("/apis/openapi.json", get(openapi))
+        // API surface. Layer order matters: axum layers wrap everything
+        // added before them, so the trace-context middleware (added
+        // first) runs INSIDE the span created by TraceLayer — the
+        // trace_id/span_id fields it records land on the span and on
+        // every log line emitted under it.
+        let api = Router::new()
             .merge(oidc::op::new_router(state.clone()))
             .merge(oidc::eu::new_router(state.clone()))
             .merge(authz::check::new_router(state.clone()))
@@ -78,8 +80,11 @@ impl AppRouter {
                         state.clone(),
                     ))
                     .merge(sts::revocations::new_router(state.clone()))
-                    .merge(sts::oidc_providers::new_router(state)),
+                    .merge(sts::oidc_providers::new_router(state.clone())),
             )
+            // Innermost: extract/mint the W3C trace context and stamp
+            // trace_id/span_id onto the span created by the TraceLayer.
+            .layer(middleware::from_fn(trace::trace_context))
             .layer(
                 ServiceBuilder::new().layer(
                     TraceLayer::new_for_http()
@@ -93,53 +98,30 @@ impl AppRouter {
                         ),
                 ),
             )
-            .layer(middleware::from_fn(Self::trace))
-            .layer(
-                CorsLayer::new()
-                    .expose_headers(ExposeHeaders::list(vec![
-                        HeaderName::from_static("x-auth-token"),
-                        HeaderName::from_static("x-trace-id"),
-                    ]))
-                    .allow_headers(AllowHeaders::mirror_request())
-                    .allow_methods(AllowMethods::mirror_request())
-                    .allow_origin(cors_origin)
-                    .allow_credentials(true)
-                    .max_age(Duration::from_secs(60) * 60 * 12),
-            )
-            .route_layer(middleware::from_fn(Self::track_metrics))
+            .layer(cors.clone())
+            // Outermost of the API stack: RED metrics per route.
+            .route_layer(middleware::from_fn(Self::track_metrics));
+
+        // Public infrastructure endpoints, mounted OUTSIDE the traced /
+        // metric stack on purpose: orchestrators hit /livez and /readyz
+        // every second, and an access-log span, a minted trace id, or a
+        // RED metric sample per probe would flood the log pipeline,
+        // burn trace ids, and skew the latency histogram. /metrics is
+        // untraced for the same reason (a scrape that counts itself is
+        // noise). CORS still applies so a cross-origin console can call
+        // the probes.
+        let public = Router::new()
+            .route("/livez", get(health::livez))
+            .route("/readyz", get(health::readyz))
             .route("/metrics", get(Self::metrics))
-            // web dir
-            .nest_service("/v1", ServeDir::new("dist"))
+            .layer(cors)
+            .with_state(state);
+
+        Ok(Router::new()
+            .merge(api)
+            .merge(public)
             .nest_service("/static", ServeDir::new("static"))
-            .fallback(Self::not_found);
-
-        Ok(router)
-    }
-
-    async fn trace(request: Request, next: Next) -> impl IntoResponse {
-        let (mut head, body) = request.into_parts();
-        match head.headers.get("X-Trace-Id") {
-            Some(v) => {
-                let trace_header = v.clone();
-                let mut response =
-                    next.run(Request::from_parts(head, body)).await;
-                response.headers_mut().insert("X-Trace-Id", trace_header);
-                response
-            }
-            None => {
-                let trace_header = HeaderValue::from_bytes(
-                    uuid::Uuid::new_v4().hyphenated().to_string().as_bytes(),
-                )
-                .unwrap();
-                (head.headers)
-                    .entry("X-Trace-Id")
-                    .or_insert(trace_header.clone());
-                let mut response =
-                    next.run(Request::from_parts(head, body)).await;
-                response.headers_mut().insert("X-Trace-Id", trace_header);
-                response
-            }
-        }
+            .fallback(Self::fallback))
     }
 
     async fn track_metrics(request: Request, next: Next) -> impl IntoResponse {
@@ -152,8 +134,19 @@ impl AppRouter {
         };
         let start = Instant::now();
         let method = request.method().to_string();
-        let response = next.run(request).await;
+        let mut response = next.run(request).await;
         let latency = start.elapsed();
+
+        // Server-side wall-clock latency in milliseconds, measured
+        // across the whole API middleware stack. E2E tests and
+        // service-to-service callers assert latency budgets off this
+        // header without including their own HTTP setup overhead.
+        if let Ok(value) = HeaderValue::from_str(&format!(
+            "{:.3}",
+            latency.as_secs_f64() * 1000.0
+        )) {
+            response.headers_mut().insert("x-request-time-ms", value);
+        }
 
         let labels = vec![method.as_str(), path.as_str()];
         HTTP_REQUESTS_TOTAL.with_label_values(&labels).inc();
@@ -176,8 +169,41 @@ impl AppRouter {
             .unwrap()
     }
 
-    async fn not_found(uri: Uri) -> impl IntoResponse {
-        errors::not_found(&format!("no route for {}", uri))
+    /// SPA + API fallback split: paths that belong to the API surface
+    /// answer the JSON 404 envelope; everything else serves the console
+    /// bundle (unknown browser routes get index.html, assets 404 to
+    /// index.html so a stale chunk after a redeploy reloads cleanly).
+    async fn fallback(request: Request) -> Response {
+        let path = request.uri().path().to_string();
+        if path.starts_with("/apis")
+            || path.starts_with("/v1/")
+            || path.starts_with("/.well-known/")
+            || path.starts_with("/static/")
+            || path.starts_with("/connectors/")
+            || matches!(
+                path.as_str(),
+                "/token"
+                    | "/authz"
+                    | "/userinfo"
+                    | "/jwks"
+                    | "/authorize"
+                    | "/metrics"
+                    | "/livez"
+                    | "/readyz"
+                    | "/login"
+                    | "/callback"
+                    | "/redirect"
+            )
+        {
+            return errors::not_found(&format!("no route for {path}"))
+                .into_response();
+        }
+        let web_dir =
+            ServeDir::new("dist").fallback(ServeFile::new("dist/index.html"));
+        match web_dir.oneshot(request).await {
+            Ok(response) => response.map(Body::new),
+            Err(error) => match error {},
+        }
     }
 }
 
@@ -189,37 +215,20 @@ use tracing::Span;
 #[derive(Clone, Copy)]
 pub struct MakeSpanWithTrace {
     level: Level,
-    include_headers: bool,
 }
 
 impl MakeSpanWithTrace {
-    /// Create a new `DefaultMakeSpan`.
     pub fn new() -> Self {
         Self {
             level: Level::DEBUG,
-            include_headers: false,
         }
     }
 
     /// Set the [`Level`] used for the [tracing span].
     ///
-    /// Defaults to [`Level::DEBUG`].
-    ///
     /// [tracing span]: https://docs.rs/tracing/latest/tracing/#spans
-    #[allow(dead_code)]
     pub fn level(mut self, level: Level) -> Self {
         self.level = level;
-        self
-    }
-
-    /// Include request headers on the [`Span`].
-    ///
-    /// By default headers are not included.
-    ///
-    /// [`Span`]: tracing::Span
-    #[allow(dead_code)]
-    pub fn include_headers(mut self, include_headers: bool) -> Self {
-        self.include_headers = include_headers;
         self
     }
 }
@@ -232,36 +241,23 @@ impl Default for MakeSpanWithTrace {
 
 impl<B> MakeSpan<B> for MakeSpanWithTrace {
     fn make_span(&mut self, request: &Request<B>) -> Span {
-        // 判断请求头里是否有trace_id
-        let unique_id = match request.headers().get("X-Trace-Id") {
-            Some(v) => v.to_str().unwrap_or_default(),
-            None => "",
-        };
-        // This ugly macro is needed, unfortunately, because `tracing::span!`
-        // required the level argument to be static. Meaning we can't just pass
-        // `self.level`.
+        // `trace_id` and `span_id` are `Empty` placeholders populated by
+        // the W3C trace-context middleware (`trace::trace_context`),
+        // which runs INSIDE this span and calls `Span::current()
+        // .record(...)` before any handler executes — so the values are
+        // present on the very first log line emitted under the span.
+        // tracing::span! requires a static level argument, hence the
+        // match over the configured level.
         macro_rules! make_span {
             ($level:expr) => {
-                if self.include_headers {
-                    tracing::span!(
-                        $level,
-                        "request",
-                        trace_id = %unique_id,
-                        method = %request.method(),
-                        uri = %request.uri(),
-                        version = ?request.version(),
-                        headers = ?request.headers(),
-                    )
-                } else {
-                    tracing::span!(
-                        $level,
-                        "request",
-                        trace_id = %unique_id,
-                        method = %request.method(),
-                        uri = %request.uri(),
-                        version = ?request.version(),
-                    )
-                }
+                tracing::span!(
+                    $level,
+                    "http_request",
+                    method = %request.method(),
+                    uri = %request.uri(),
+                    trace_id = tracing::field::Empty,
+                    span_id = tracing::field::Empty,
+                )
             }
         }
 
@@ -282,5 +278,153 @@ impl<B> MakeSpan<B> for MakeSpanWithTrace {
                 make_span!(Level::TRACE)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use axum::body::to_bytes;
+    use axum::body::Body;
+    use axum::http::Request as AxumRequest;
+    use axum::http::StatusCode;
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::App;
+    use crate::AppConfig;
+    use clap::Parser as _;
+
+    /// Router built against a lazily-connected pool pointing at an
+    /// unreachable database — construction stays offline, `/readyz`
+    /// deterministically reports the failed check.
+    fn test_router() -> Router {
+        let config = AppConfig::parse_from([
+            "server",
+            "--database-url",
+            "mysql://u:p@127.0.0.1:1/cim",
+            "--cors-origin",
+            "http://localhost:3000",
+        ]);
+        let pool = sqlx::mysql::MySqlPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy(&config.database_url)
+            .expect("lazy connect never dials");
+        let app = App::new(pool, config).expect("app constructs offline");
+        AppRouter::build(crate::AppState(Arc::new(app))).expect("router builds")
+    }
+
+    #[tokio::test]
+    async fn livez_mounted_publicly_and_answers_200() {
+        let response = test_router()
+            .oneshot(
+                AxumRequest::builder()
+                    .uri("/livez")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["status"], "ok");
+    }
+
+    #[tokio::test]
+    async fn readyz_mounted_publicly_and_reports_failed_database() {
+        let response = test_router()
+            .oneshot(
+                AxumRequest::builder()
+                    .uri("/readyz")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["failed"][0], "database");
+    }
+
+    #[tokio::test]
+    async fn metrics_endpoint_serves_prometheus_text() {
+        let router = test_router();
+        // Generate one tracked sample first: the counters register
+        // lazily on first use, and only matched API routes traverse
+        // track_metrics. GET on the POST-only /token route answers 405
+        // from inside the matched route, so it still counts.
+        let response = router
+            .clone()
+            .oneshot(
+                AxumRequest::builder()
+                    .uri("/token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        let response = router
+            .oneshot(
+                AxumRequest::builder()
+                    .uri("/metrics")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().get(CONTENT_TYPE).is_some());
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert!(
+            text.contains("http_requests_total"),
+            "prometheus families must be present, got: {text}"
+        );
+        assert!(
+            text.contains("path=\"/token\""),
+            "the tracked /token sample must be labeled, got: {text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn api_route_stamps_trace_headers_and_probes_do_not() {
+        let router = test_router();
+
+        // API surface: GET on the POST-only /token route answers 405
+        // from inside the matched route, so the request traverses the
+        // full API middleware stack — the trace-context middleware
+        // answers with a minted traceparent. (Unmatched paths fall
+        // through to the SPA fallback, which deliberately bypasses the
+        // API stack.)
+        let response = router
+            .clone()
+            .oneshot(
+                AxumRequest::builder()
+                    .uri("/token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert!(response.headers().get("traceparent").is_some());
+
+        // Public probes: no traceparent minted (they sit outside the
+        // traced stack).
+        let response = router
+            .oneshot(
+                AxumRequest::builder()
+                    .uri("/livez")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(response.headers().get("traceparent").is_none());
     }
 }

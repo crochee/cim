@@ -70,8 +70,4 @@ impl<I: Interface> Interface for WatchStore<I> {
     ) -> Result<()> {
         self.store.list(opts, output).await
     }
-
-    async fn count(&self, opts: &Self::L, unscoped: bool) -> Result<i64> {
-        self.store.count(opts, unscoped).await
-    }
 }

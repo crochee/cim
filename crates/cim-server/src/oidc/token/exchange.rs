@@ -145,13 +145,13 @@ where
             ..parent.clone()
         };
         claims.nbf = now;
-        let (access_token, exp) =
+        let (access_token, _exp) =
             self.token_creator.token_with_ttl(&claims, ttl).await?;
 
         Ok(token::TokenResponse {
             access_token,
             token_type: "bearer".to_owned(),
-            expires_in: Some(exp),
+            expires_in: Some(ttl),
             refresh_token: None,
             id_token: None,
             scopes: None,

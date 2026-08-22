@@ -20,6 +20,24 @@ fmt: ## fmt projects
 cli: ## install database cli
 	@cargo install sqlx-cli --no-default-features --features rustls,mysql
 
+##@ Web console
+
+.PHONY: web-install
+web-install: ## Install console + SDK dependencies (npm workspaces under frontend/)
+	@cd frontend && npm install
+
+.PHONY: web-dev
+web-dev: ## Serve the console in dev mode (proxies /apis,/token to :30050)
+	@cd frontend && CIM_BACKEND_PORT=$(or $(CIM_BACKEND_PORT),30050) npm run dev --workspace cim-web -- --port $(or $(WEB_PORT),3000)
+
+.PHONY: web-build
+web-build: ## Type-check + build the console into ./dist for the server to serve
+	@cd frontend && npm run build
+
+.PHONY: web-test
+web-test: ## Run the TypeScript SDK test suite
+	@cd frontend && npm test
+
 ##@ Test and Lint
 
 .PHONY: test

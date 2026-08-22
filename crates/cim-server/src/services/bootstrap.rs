@@ -1,10 +1,9 @@
 use rand::distr::SampleString;
 
-use cim_pim::{Effect, Statement};
 use cim_slo::{errors, next_id, Result};
 use cim_storage::{
-    account, client, connector, group, group_user, policy, policy_role, role,
-    role_assignment, user, Interface, List, Pagination, WatchInterface,
+    account, client, connector, user, Interface, List, Pagination,
+    WatchInterface,
 };
 
 use crate::AppState;
@@ -107,87 +106,16 @@ pub async fn create_user(
         })
         .await?;
 
-    let group_id = next_id().map_err(errors::any)?;
-    app.store
-        .group
-        .create(&group::Group {
-            id: group_id.to_string(),
-            account_id: account_id.to_string(),
-            name: "Admin".to_owned(),
-            desc: "platform admin".to_owned(),
-            ..Default::default()
-        })
-        .await?;
-
-    let group_user_id = next_id().map_err(errors::any)?;
-    app.store
-        .group_user
-        .create(&group_user::GroupUser {
-            id: group_user_id.to_string(),
-            group_id: group_id.to_string(),
-            user_id: user_id.to_string(),
-            ..Default::default()
-        })
-        .await?;
-
     // Platform administrator: global policy (account_id NULL) bound to
-    // the Admin group.
-    // Role discipline: policy -> role -> Admin group.
-    let role_id = next_id().map_err(errors::any)?;
-    app.store
-        .role
-        .create(&role::Role {
-            id: role_id.to_string(),
-            account_id: account_id.to_string(),
-            name: "PlatformAdmin".to_owned(),
-            desc: "platform administrator".to_owned(),
-            ..Default::default()
-        })
-        .await?;
-
-    let policy_id = next_id().map_err(errors::any)?;
-    app.store
-        .policy
-        .create(&policy::Policy {
-            id: policy_id.to_string(),
-            account_id: None,
-            desc: "platform admin".to_owned(),
-            version: "v1.0.0".to_owned(),
-            statement: vec![Statement {
-                effect: Effect::Allow,
-                subjects: vec!["<.*>".to_owned()],
-                actions: vec!["<.*>".to_owned()],
-                resources: vec!["<.*>".to_owned()],
-                conditions: None,
-                meta: None,
-            }],
-            ..Default::default()
-        })
-        .await?;
-
-    let policy_role_id = next_id().map_err(errors::any)?;
-    app.store
-        .policy_role
-        .create(&policy_role::PolicyRole {
-            id: policy_role_id.to_string(),
-            policy_id: policy_id.to_string(),
-            role_id: role_id.to_string(),
-            ..Default::default()
-        })
-        .await?;
-
-    let role_assignment_id = next_id().map_err(errors::any)?;
-    app.store
-        .role_assignment
-        .create(&role_assignment::RoleAssignment {
-            id: role_assignment_id.to_string(),
-            role_id: role_id.to_string(),
-            principal_type: role_assignment::PrincipalType::Group,
-            principal_id: group_id.to_string(),
-            condition: None,
-            ..Default::default()
-        })
-        .await?;
+    // the Admin group via the shared provisioning skeleton.
+    super::identity::provision_admin(
+        &app,
+        "platform",
+        &account_id.to_string(),
+        &user_id.to_string(),
+        None,
+    )
+    .await?;
 
     let connector_id = next_id().map_err(errors::any)?;
     app.store

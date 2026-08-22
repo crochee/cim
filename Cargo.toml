@@ -2,16 +2,13 @@
 resolver = "2"
 members = [
   "crates/cim-server",
-  "crates/cim-client",
+  "crates/cim-telemetry",
   "crates/cim-pim",
-  "crates/examples",
   "crates/cim-storage",
   "crates/cim-slo",
-  "crates/cim",
-  "crates/cim-macros",
   "crates/cim-watch",
-  "crates/cim-job",
-  "crates/cim-operator",
+  "crates/cim-client",
+  "crates/cim-cli",
 ]
 default-members = ["crates/cim-server"]
 
@@ -25,9 +22,14 @@ jsonwebkey = { version = "0.4", features = ["generate", "jwt-convert"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+opentelemetry = "0.32"
+opentelemetry_sdk = "0.32"
+opentelemetry-otlp = "0.32"
+tracing-opentelemetry = "0.33"
 anyhow = { version = "1.0", features = ["backtrace"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 serde = { version = "1.0", features = ["derive"] }
+tempfile = "3.27"
 chrono = { version = "0.4", features = ["serde"] }
 validator = { version = "0.21", features = ["derive"] }
 regex = "1.13"
@@ -37,18 +39,23 @@ axum = { version = "0.8", features = ["tracing", "ws"] }
 futures-util = { version = "0.3", default-features = false, features = [
   "alloc",
 ] }
-futures = "0.3"
 sqlx = { version = "0.9", features = [
   "mysql",
   "runtime-tokio",
   "tls-rustls",
   "chrono",
 ] }
-http = "1.5"
 lru = "0.18"
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "webpki-roots", "json"] }
+reqwest = { version = "0.13", default-features = false, features = [
+  "rustls",
+  "webpki-roots",
+  "json",
+  "form",
+] }
+http = "1.5"
 rand = "0.10"
-toml = "0.9"
+uuid = { version = "1.24", features = ["v4"] }
+toml = "1.1"
 utoipa = { version = "5.5", features = ["axum_extras", "chrono"] }
 
 [profile.release]

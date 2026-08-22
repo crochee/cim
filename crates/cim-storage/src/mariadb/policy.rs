@@ -179,25 +179,6 @@ impl Interface for PolicyImpl {
 
         Ok(())
     }
-
-    #[tracing::instrument]
-    async fn count(&self, opts: &Self::L, unscoped: bool) -> Result<i64> {
-        let mut wheres = String::new();
-        combine_param(&mut wheres, opts)?;
-        if !unscoped {
-            wheres.push_str(" AND ");
-            wheres.push_str(r#"`deleted` = 0"#);
-        }
-        let result = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT COUNT(*) as count FROM `policy`
-            WHERE {} LIMIT 1;"#,
-            wheres,
-        )))
-        .fetch_one(&self.pool)
-        .await
-        .map_err(errors::any)?;
-        result.try_get("count").map_err(errors::any)
-    }
 }
 
 fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
@@ -280,7 +261,15 @@ impl StatementStore for PolicyImpl {
         // account, one of its ancestors, or globally (account_id IS NULL)
         // apply. Policies can never affect sibling or parent accounts.
         let mut chain: Vec<u64> = Vec::new();
-        if let Some(v) = req.context.get("account_id") {
+        if let Some(v) = req
+            .context
+            .get("account_id")
+            .filter(|v| !v.get().trim_matches('"').is_empty())
+        {
+            // An empty account id carries no scoping information (e.g.
+            // a federated principal without a home account): treat it
+            // as absent so only global policies apply instead of
+            // failing the whole evaluation.
             let account_id: String =
                 serde_json::from_str(v.get()).map_err(errors::any)?;
             let id = account_id

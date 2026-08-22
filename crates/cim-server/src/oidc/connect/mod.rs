@@ -2,12 +2,9 @@ mod userpassword;
 
 use async_trait::async_trait;
 use axum::extract::Request;
-use cim::errors;
-use mockall::automock;
-use serde_json::value::RawValue;
-
-use cim_slo::Result;
+use cim_slo::{errors, Result};
 use cim_storage::Claim;
+use serde_json::value::RawValue;
 
 pub use userpassword::UserPassword;
 
@@ -19,8 +16,6 @@ pub use userpassword::UserPassword;
 /// email请求访问用户的电子邮件地址。
 /// address请求访问用户的地址信息。
 /// phone请求访问用户的电话号码。
-/// offline_access请求获取 Refresh Token，以便在 Access Token 过期后刷新令牌。
-#[automock]
 #[async_trait]
 pub trait CallbackConnector: Send + Sync {
     /// The initial URL to redirect the user to.

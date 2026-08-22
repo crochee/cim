@@ -187,27 +187,6 @@ impl Interface for RoleAssignmentImpl {
 
         Ok(())
     }
-
-    #[tracing::instrument]
-    async fn count(&self, opts: &Self::L, unscoped: bool) -> Result<i64> {
-        let mut wheres = String::new();
-        combine_param(&mut wheres, opts)?;
-        if !unscoped {
-            if !wheres.is_empty() {
-                wheres.push_str(" AND ");
-            }
-            wheres.push_str(r#"`deleted` = 0"#);
-        }
-        let result = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT COUNT(*) as count FROM `role_assignment`
-            WHERE {} LIMIT 1;"#,
-            wheres,
-        )))
-        .fetch_one(&self.pool)
-        .await
-        .map_err(errors::any)?;
-        result.try_get("count").map_err(errors::any)
-    }
 }
 
 fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {

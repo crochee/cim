@@ -131,7 +131,6 @@ impl<T> Drop for Remove<T> {
     fn drop(&mut self) {
         let mut watchers_ref = self.inner.watchers.write().unwrap();
         watchers_ref.retain(|h| !Arc::ptr_eq(h, &self.watcher));
-        println!("remove");
     }
 }
 

@@ -179,25 +179,6 @@ impl Interface for AuditEventImpl {
 
         Ok(())
     }
-
-    #[tracing::instrument]
-    async fn count(&self, opts: &Self::L, _unscoped: bool) -> Result<i64> {
-        let mut wheres = String::new();
-        combine_param(&mut wheres, opts)?;
-        let where_clause = if wheres.is_empty() {
-            String::new()
-        } else {
-            format!("WHERE {wheres}")
-        };
-        let result = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT COUNT(*) as count FROM `audit_event`
-            {where_clause} LIMIT 1;"#,
-        )))
-        .fetch_one(&self.pool)
-        .await
-        .map_err(errors::any)?;
-        result.try_get("count").map_err(errors::any)
-    }
 }
 
 fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {

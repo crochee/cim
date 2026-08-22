@@ -8,7 +8,6 @@ pub mod tokenx;
 use async_trait::async_trait;
 use chrono::Utc;
 use constant_time_eq::constant_time_eq;
-use mockall::automock;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
@@ -19,7 +18,6 @@ use cim_storage::{
 
 pub use tokenx::AccessToken;
 
-#[automock]
 #[async_trait]
 pub trait Token {
     async fn token(&self, claims: &Claims) -> Result<(String, i64)>;

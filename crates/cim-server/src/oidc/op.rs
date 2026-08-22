@@ -152,23 +152,6 @@ struct GrantOpts {
     grant_type: String,
 }
 
-/// Extract `client_id:client_secret` from an `Authorization: Basic`
-/// header (client_secret_basic).
-fn basic_client_credentials(headers: &HeaderMap) -> Option<(String, String)> {
-    use base64::engine::Engine;
-
-    let value = headers.get(http::header::AUTHORIZATION)?.to_str().ok()?;
-    let rest = value.strip_prefix("Basic ")?;
-    let decoded = String::from_utf8(
-        base64::engine::general_purpose::STANDARD
-            .decode(rest)
-            .ok()?,
-    )
-    .ok()?;
-    let (id, secret) = decoded.split_once(':')?;
-    Some((id.to_owned(), secret.to_owned()))
-}
-
 /// Client credentials come from the form (client_secret_post) or the
 /// Basic header, form first.
 fn resolve_client(
@@ -192,7 +175,7 @@ async fn token_handler(
 ) -> Result<(HeaderMap, Json<serde_json::Value>)> {
     let grant_opts: GrantOpts =
         serde_urlencoded::from_bytes(&bytes).map_err(errors::any)?;
-    let basic = basic_client_credentials(&headers);
+    let basic = crate::auth::basic_credentials(&headers);
     let toekn_result = match grant_opts.grant_type.as_str() {
         token::GRANT_TYPE_AUTHORIZATION_CODE => {
             let opts: token::code::CodeGrantOpts =
