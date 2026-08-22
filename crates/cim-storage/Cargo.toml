@@ -6,9 +6,9 @@ edition.workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-cim-slo = { path = "../cim-slo" }
-cim-pim = { path = "../cim-pim" }
-cim-watch = { path = "../cim-watch" }
+cim-slo = { workspace = true }
+cim-pim = { workspace = true }
+cim-watch = { workspace = true }
 
 anyhow = { workspace = true }
 async-trait = { workspace = true }

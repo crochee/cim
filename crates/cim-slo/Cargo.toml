@@ -21,7 +21,7 @@ askama = { workspace = true, optional = true }
 http = { workspace = true }
 rand = { workspace = true }
 
-lazy_static = "1.5"
+lazy_static = { workspace = true }
 backtrace = "0.3"
 thiserror = "2.0"
 sonyflake = "0.5"
