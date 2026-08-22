@@ -1,0 +1,2 @@
+DROP TABLE IF EXISTS `revocation`;
+DROP TABLE IF EXISTS `account`;

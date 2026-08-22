@@ -1,0 +1,128 @@
+use axum::{extract::Path, response::Response, routing::get, Json, Router};
+use http::StatusCode;
+
+use cim_slo::Result;
+use cim_storage::{user, user::User, Interface};
+
+use crate::api::list_watch;
+use crate::{
+    auth::{Info, OptionalInfo},
+    services::{self, authorization::account_context},
+    valid::{ListWatch, Valid},
+    AppState,
+};
+
+pub fn new_router(state: AppState) -> Router {
+    Router::new()
+        .route("/users", get(list_user).post(create_user))
+        .route(
+            "/users/{id}",
+            get(get_user).put(put_user).delete(delete_user),
+        )
+        .with_state(state)
+}
+
+async fn create_user(
+    app: AppState,
+    OptionalInfo(mut info): OptionalInfo,
+    Valid(Json(input)): Valid<Json<user::Content>>,
+) -> Result<(StatusCode, Json<services::bootstrap::Created>)> {
+    if let Some(info) = info.as_mut() {
+        // Scoped collection-level check: the new user's account when
+        // given, else the caller's home account.
+        let target = input
+            .account_id
+            .clone()
+            .unwrap_or_else(|| info.account_id.clone());
+        info.is_allow(&app, account_context(&target)).await?;
+    }
+    // No token: bootstrap path, only allowed while no account exists
+    // (enforced by services::user::create).
+    let created = services::bootstrap::create_user(app, input).await?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn list_user(
+    mut info: Info,
+    app: AppState,
+    mut list_params: ListWatch<user::ListParams>,
+) -> Result<Response> {
+    // Default the scope to the caller's (or restricted) account so tenant
+    // listings never leak across accounts.
+    let target = list_params
+        .param()
+        .and_then(|p| p.account_id.clone())
+        .unwrap_or_else(|| info.default_account());
+    if let Some(params) = list_params.param_mut() {
+        params.account_id = Some(target.clone());
+    }
+    info.is_allow(&app, account_context(&target)).await?;
+    list_watch(app.store.user.clone(), list_params, |value, opts| {
+        if let Some(v) = &opts.id {
+            if value.id.ne(v) {
+                return true;
+            }
+        }
+        if let Some(v) = &opts.account_id {
+            if value.account_id.ne(v) {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+}
+
+async fn get_user(
+    mut info: Info,
+    app: AppState,
+    Path(id): Path<String>,
+) -> Result<Json<User>> {
+    let mut result = User {
+        id: id.clone(),
+        ..Default::default()
+    };
+    app.store.user.get(&mut result).await?;
+    info.is_allow(&app, account_context(&result.account_id))
+        .await?;
+    result.secret = None;
+    result.password = None;
+    Ok(result.into())
+}
+
+async fn delete_user(
+    mut info: Info,
+    app: AppState,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    let mut result = User {
+        id: id.clone(),
+        ..Default::default()
+    };
+    app.store.user.get(&mut result).await?;
+    info.is_allow(&app, account_context(&result.account_id))
+        .await?;
+    app.store.user.delete(&result).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn put_user(
+    mut info: Info,
+    app: AppState,
+    Path(id): Path<String>,
+    Valid(Json(content)): Valid<Json<user::Content>>,
+) -> Result<StatusCode> {
+    let mut user = User {
+        id: id.clone(),
+        ..Default::default()
+    };
+    app.store.user.get(&mut user).await?;
+    info.is_allow(&app, account_context(&user.account_id))
+        .await?;
+    user.desc = content.desc;
+    user.claim = content.claim;
+    user.password = Some(content.password);
+    user.attrs = content.attrs;
+    app.store.user.put(&user).await?;
+    Ok(StatusCode::NO_CONTENT)
+}

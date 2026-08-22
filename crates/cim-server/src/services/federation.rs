@@ -1,0 +1,287 @@
+//! RFC 7523 federation: external workloads (CI/CD, other clouds)
+//! present a short-lived JWT from a trusted external IdP; cim verifies
+//! it against the provider's JWKS, evaluates the provider's trust
+//! policy against the assertion claims and — on Allow — issues
+//! temporary credentials bound to the provider's mapped role. This is
+//! the "AssumeRoleWithOIDC" flow; repositories and pipelines keep zero
+//! long-lived secrets.
+
+use rand::distr::SampleString;
+use std::collections::HashMap;
+
+use chrono::Utc;
+use jsonwebtoken as jwt;
+use serde::Deserialize;
+use tokio::sync::RwLock;
+
+use cim_slo::{crypto::password, errors, next_id, Result};
+use cim_storage::{
+    oidc_provider, oidc_provider::OidcProvider, sts_session::StsSession,
+    Interface, List, Pagination,
+};
+
+use crate::{
+    oidc::token::{tokenx::JwkKey, Claims, Token},
+    AppState,
+};
+
+#[derive(Debug, Deserialize)]
+pub struct AssertionOpts {
+    /// The external IdP JWT (RFC 7523 `assertion`).
+    pub assertion: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct FederationCredentials {
+    /// Short-lived session JWT: use as `Authorization: Bearer ...`.
+    pub access_token: String,
+    pub token_type: &'static str,
+    pub expires_in: i64,
+    /// Temporary credential triple (STS AK/SK). The session token is
+    /// what authorizes API calls; the AK/SK pair identifies the
+    /// session for tooling that expects AWS-style credentials.
+    pub access_key_id: String,
+    pub secret_access_key: String,
+}
+
+#[derive(Debug, Default)]
+struct JwksCache {
+    // issuer -> (keys, fetched_at)
+    entries: HashMap<String, (Vec<jsonwebkey::JsonWebKey>, i64)>,
+}
+
+static JWKS_CACHE: std::sync::OnceLock<RwLock<JwksCache>> =
+    std::sync::OnceLock::new();
+
+fn jwks_cache() -> &'static RwLock<JwksCache> {
+    JWKS_CACHE.get_or_init(|| RwLock::new(JwksCache::default()))
+}
+
+const JWKS_CACHE_TTL: i64 = 300;
+
+async fn provider_keys(
+    provider: &OidcProvider,
+) -> Result<Vec<jsonwebkey::JsonWebKey>> {
+    let now = Utc::now().timestamp();
+    if let Some((keys, fetched_at)) =
+        jwks_cache().read().await.entries.get(&provider.issuer)
+    {
+        if now - fetched_at < JWKS_CACHE_TTL {
+            return Ok(keys.clone());
+        }
+    }
+
+    let jwks_uri = match &provider.jwks_uri {
+        Some(uri) => uri.clone(),
+        None => discover_jwks_uri(&provider.issuer).await?,
+    };
+    let response = reqwest::get(&jwks_uri).await.map_err(errors::any)?;
+    let response = response.error_for_status().map_err(errors::any)?;
+    let text = response.text().await.map_err(errors::any)?;
+    #[derive(Deserialize)]
+    struct Jwks {
+        keys: Vec<jsonwebkey::JsonWebKey>,
+    }
+    let keys = serde_json::from_str::<Jwks>(&text)
+        .map_err(errors::any)?
+        .keys;
+    jwks_cache()
+        .write()
+        .await
+        .entries
+        .insert(provider.issuer.clone(), (keys.clone(), now));
+    Ok(keys)
+}
+
+async fn discover_jwks_uri(issuer: &str) -> Result<String> {
+    let url = format!(
+        "{}/.well-known/openid-configuration",
+        issuer.trim_end_matches('/')
+    );
+    let response = reqwest::get(&url).await.map_err(errors::any)?;
+    let response = response.error_for_status().map_err(errors::any)?;
+    let text = response.text().await.map_err(errors::any)?;
+    #[derive(Deserialize)]
+    struct Discovery {
+        jwks_uri: String,
+    }
+    let doc: Discovery = serde_json::from_str(&text).map_err(errors::any)?;
+    Ok(doc.jwks_uri)
+}
+
+/// Unverified claim peek to locate the provider by `iss`.
+fn assertion_issuer(assertion: &str) -> Result<(String, Option<String>)> {
+    let header = jwt::decode_header(assertion).map_err(errors::any)?;
+    let mut payload = assertion.split('.');
+    let _header = payload.next();
+    let Some(body) = payload.next() else {
+        return Err(errors::bad_request("malformed assertion"));
+    };
+    use base64::engine::Engine;
+    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(body)
+        .map_err(errors::any)?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&raw).map_err(errors::any)?;
+    Ok((
+        value
+            .get("iss")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_owned(),
+        header.kid,
+    ))
+}
+
+fn verify_assertion(
+    provider: &OidcProvider,
+    assertion: &str,
+    kid: Option<String>,
+    keys: &[jsonwebkey::JsonWebKey],
+) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let mut last_err = errors::forbidden("no matching key");
+    for key in keys.iter() {
+        if let Some(kid) = &kid {
+            if key.key_id.as_deref() != Some(kid.as_str()) {
+                continue;
+            }
+        }
+        let mut validation = jwt::Validation::new(jwt::Algorithm::RS256);
+        validation.validate_exp = true;
+        validation.validate_nbf = false;
+        validation.set_issuer(&[provider.issuer.as_str()]);
+        if let Some(aud) = &provider.audience {
+            validation.set_audience(&[aud]);
+        } else {
+            validation.validate_aud = false;
+        }
+        match jwt::decode::<serde_json::Map<String, serde_json::Value>>(
+            assertion,
+            &JwkKey(*key.key.clone()).to_decoding_key(),
+            &validation,
+        ) {
+            Ok(data) => return Ok(data.claims),
+            Err(err) => last_err = errors::any(err),
+        }
+    }
+    Err(last_err)
+}
+
+/// The AssumeRoleWithOIDC flow.
+pub async fn assume_role_with_oidc(
+    app: &AppState,
+    opts: &AssertionOpts,
+) -> Result<FederationCredentials> {
+    let (issuer, kid) = assertion_issuer(&opts.assertion)?;
+    if issuer.is_empty() {
+        return Err(errors::bad_request("assertion has no iss claim"));
+    }
+
+    let mut providers = List::<OidcProvider>::default();
+    app.store
+        .oidc_provider
+        .list(
+            &oidc_provider::ListParams {
+                id: None,
+                name: None,
+                pagination: Pagination {
+                    limit: 50,
+                    count_disable: true,
+                    ..Default::default()
+                },
+            },
+            &mut providers,
+        )
+        .await?;
+    let provider = providers
+        .data
+        .into_iter()
+        .find(|p| p.issuer == issuer)
+        .ok_or_else(|| errors::forbidden("untrusted identity provider"))?;
+
+    let keys = provider_keys(&provider).await?;
+    let claims = verify_assertion(&provider, &opts.assertion, kid, &keys)?;
+
+    // Trust policy: statements evaluated over the assertion claims.
+    let subject = claims
+        .get("sub")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let mut context = HashMap::new();
+    for (k, v) in claims.iter() {
+        if let Ok(raw) = serde_json::value::to_raw_value(v) {
+            context.insert(k.clone(), raw);
+        }
+    }
+    let req = cim_pim::Request {
+        resource: format!("oidc-provider:{}", provider.name),
+        action: "assume".to_owned(),
+        subject: subject.clone(),
+        context,
+    };
+    app.matcher
+        .is_allow(&provider.trust_policy, &req)
+        .map_err(|err| errors::forbidden(&err.to_string()))?;
+
+    issue_session(app, &provider, &subject, claims).await
+}
+
+async fn issue_session(
+    app: &AppState,
+    provider: &OidcProvider,
+    subject: &str,
+    claims: serde_json::Map<String, serde_json::Value>,
+) -> Result<FederationCredentials> {
+    let ttl = app.config.sts_ttl;
+    let session_subject = format!("oidc:{}:{}", provider.id, subject);
+
+    // Session JWT: synthetic principal carrying the mapped role.
+    let id_token_claims = Claims {
+        claim: cim_storage::Claim {
+            sub: session_subject.clone(),
+            ..Default::default()
+        },
+        roles: vec![provider.role_id.clone()],
+        act: Some(subject.to_owned()),
+        ..Default::default()
+    };
+    let (session_token, exp) = app
+        .access_token
+        .token_with_ttl(&id_token_claims, ttl)
+        .await?;
+
+    // Temporary AK/SK triple.
+    let access_key_id = format!(
+        "AS{}",
+        rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 20)
+    );
+    let secret_access_key =
+        rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 40);
+    let secret_hash = password::encrypt(&secret_access_key, "")?;
+
+    let id = next_id().map_err(errors::any)?;
+    app.store
+        .sts_session
+        .put(&StsSession {
+            id: id.to_string(),
+            account_id: provider.account_id.clone(),
+            provider_id: Some(provider.id.clone()),
+            role_id: Some(provider.role_id.clone()),
+            subject: session_subject,
+            access_key_id: access_key_id.clone(),
+            secret_hash,
+            expiry: exp,
+            ..Default::default()
+        })
+        .await?;
+
+    let _ = claims; // kept for future audit detail
+    Ok(FederationCredentials {
+        access_token: session_token,
+        token_type: "bearer",
+        expires_in: exp,
+        access_key_id,
+        secret_access_key,
+    })
+}

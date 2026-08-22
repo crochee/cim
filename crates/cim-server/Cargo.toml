@@ -1,0 +1,66 @@
+[package]
+name = "cim-server"
+edition.workspace = true
+version.workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+doctest = true
+
+[[bin]]
+name = "server"
+path = "src/bin/main.rs"
+
+[dependencies]
+cim = { path = "../cim" }
+cim-pim = { path = "../cim-pim" }
+cim-storage = { path = "../cim-storage" }
+cim-watch = { path = "../cim-watch" }
+cim-slo = { path = "../cim-slo", features = ["axum-resp"] }
+
+clap = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+serde_json = { workspace = true }
+serde = { workspace = true }
+chrono = { workspace = true }
+validator = { workspace = true }
+regex = { workspace = true }
+mockall = { workspace = true }
+axum = { workspace = true }
+async-trait = { workspace = true }
+jsonwebkey = { workspace = true }
+reqwest = { workspace = true }
+askama = { workspace = true }
+futures-util = { workspace = true }
+sqlx = { workspace = true }
+http = { workspace = true }
+rand = { workspace = true }
+lru = { workspace = true }
+toml = { workspace = true }
+utoipa = { workspace = true }
+
+tokio = { version = "1.53", features = ["full"] }
+axum-extra = { version = "0.12", features = ["typed-header"] }
+tower = { version = "0.5", features = ["full"] }
+tower-http = { version = "0.7", features = ["trace", "cors", "fs"] }
+uuid = { version = "1.24", features = ["v4"] }
+prometheus = { version = "0.14", default-features = false }
+lazy_static = "1.5"
+base64 = "0.23"
+jsonwebtoken = { version = "11.0", features = ["rust_crypto"] }
+sha2 = "0.11"
+rsa = { version = "0.9" }
+constant_time_eq = { version = "0.5" }
+serde_urlencoded = { version = "0.7" }
+async-stream = { version = "0.3" }
+bytes = { version = "1.12" }
+mime = { version = "0.3" }
+
+[target.'cfg(not(target_env = "msvc"))'.dependencies]
+jemallocator = { version = "0.7", package = "tikv-jemallocator" }
+
+[target.'cfg(target_env = "msvc")'.dependencies]
+mimalloc = { version = "0.1", default-features = false }

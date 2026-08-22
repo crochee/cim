@@ -1,0 +1,221 @@
+use async_trait::async_trait;
+use serde_json::value::RawValue;
+use sqlx::{MySqlPool, Row};
+
+use cim_slo::{errors, Result};
+
+use crate::{
+    audit_event::{AuditEvent, ListParams},
+    Interface, List,
+};
+
+#[derive(Clone, Debug)]
+pub struct AuditEventImpl {
+    pool: MySqlPool,
+}
+
+impl AuditEventImpl {
+    pub fn new(pool: MySqlPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl Interface for AuditEventImpl {
+    type T = AuditEvent;
+    type L = ListParams;
+
+    /// Append-only: plain INSERT, a second write with the same id fails
+    /// instead of overwriting.
+    #[tracing::instrument]
+    async fn put(&self, input: &Self::T) -> Result<()> {
+        let id = input
+            .id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        let account_id = match &input.account_id {
+            Some(v) => Some(
+                v.parse::<u64>().map_err(|err| errors::bad_request(&err))?,
+            ),
+            None => None,
+        };
+        sqlx::query(
+            r#"INSERT INTO `audit_event`
+            (`id`,`account_id`,`category`,`action`,`subject`,`ip`,`detail`)
+            VALUES(?,?,?,?,?,?,?);"#,
+        )
+        .bind(id)
+        .bind(account_id)
+        .bind(&input.category)
+        .bind(&input.action)
+        .bind(&input.subject)
+        .bind(&input.ip)
+        .bind(input.detail.as_ref().map(|v| v.get()))
+        .execute(&self.pool)
+        .await
+        .map_err(errors::any)?;
+
+        Ok(())
+    }
+
+    /// The audit trail is append-only; there is no delete path.
+    #[tracing::instrument]
+    async fn delete(&self, _input: &Self::T) -> Result<()> {
+        Err(errors::forbidden("audit events are append-only"))
+    }
+
+    #[tracing::instrument]
+    async fn get(&self, output: &mut Self::T) -> Result<()> {
+        let id = output
+            .id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        let row = match sqlx::query(
+            r#"SELECT `id`,`account_id`,`category`,`action`,`subject`,`ip`,`detail`,`created_at`
+                FROM `audit_event`
+                WHERE id = ?;"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        {
+            Ok(v) => match v {
+                Some(value) => Ok(value),
+                None => Err(errors::not_found("no rows")),
+            },
+            Err(err) => Err(errors::any(err)),
+        }?;
+
+        output.id = row
+            .try_get::<u64, _>("id")
+            .map_err(errors::any)?
+            .to_string();
+        output.account_id = row
+            .try_get::<Option<u64>, _>("account_id")
+            .map_err(errors::any)?
+            .map(|v| v.to_string());
+        output.category = row.try_get("category").map_err(errors::any)?;
+        output.action = row.try_get("action").map_err(errors::any)?;
+        output.subject = row.try_get("subject").map_err(errors::any)?;
+        output.ip = row.try_get("ip").map_err(errors::any)?;
+        output.detail = row
+            .try_get::<Option<String>, _>("detail")
+            .map_err(errors::any)?
+            .map(|v| RawValue::from_string(v).unwrap());
+        output.created_at = row.try_get("created_at").map_err(errors::any)?;
+        Ok(())
+    }
+
+    #[tracing::instrument]
+    async fn list(
+        &self,
+        opts: &Self::L,
+        output: &mut List<Self::T>,
+    ) -> Result<()> {
+        let mut wheres = String::new();
+        combine_param(&mut wheres, opts)?;
+        // this table has no soft-delete column, so wheres may be empty
+        let where_clause = if wheres.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {wheres}")
+        };
+
+        // 查询total
+        if !opts.pagination.count_disable {
+            let result = sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"SELECT COUNT(*) as count FROM `audit_event`
+                    {where_clause};"#,
+            )))
+            .fetch_one(&self.pool)
+            .await
+            .map_err(errors::any)?;
+
+            output.total = result.try_get("count").map_err(errors::any)?;
+        }
+
+        // 查询列表: pagination.convert appends ORDER BY/LIMIT/OFFSET to
+        // wheres; recombine with the predicate captured above.
+        let mut tail = String::new();
+        opts.pagination.convert(&mut tail);
+        let full_clause = match (where_clause.is_empty(), tail.is_empty()) {
+            (true, true) => String::new(),
+            (true, false) => tail,
+            (false, _) => format!("{where_clause} {tail}"),
+        };
+
+        output.limit = opts.pagination.limit;
+        output.offset = opts.pagination.offset;
+
+        let rows = sqlx::query(sqlx::AssertSqlSafe( format!(
+                r#"SELECT `id`,`account_id`,`category`,`action`,`subject`,`ip`,`detail`,`created_at`
+                FROM `audit_event`
+                {full_clause};"#,
+            )))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(errors::any)?;
+        for row in rows.iter() {
+            output.data.push(Self::T {
+                id: row
+                    .try_get::<u64, _>("id")
+                    .map_err(errors::any)?
+                    .to_string(),
+                account_id: row
+                    .try_get::<Option<u64>, _>("account_id")
+                    .map_err(errors::any)?
+                    .map(|v| v.to_string()),
+                category: row.try_get("category").map_err(errors::any)?,
+                action: row.try_get("action").map_err(errors::any)?,
+                subject: row.try_get("subject").map_err(errors::any)?,
+                ip: row.try_get("ip").map_err(errors::any)?,
+                detail: row
+                    .try_get::<Option<String>, _>("detail")
+                    .map_err(errors::any)?
+                    .map(|v| RawValue::from_string(v).unwrap()),
+                created_at: row.try_get("created_at").map_err(errors::any)?,
+            });
+        }
+
+        Ok(())
+    }
+
+    #[tracing::instrument]
+    async fn count(&self, opts: &Self::L, _unscoped: bool) -> Result<i64> {
+        let mut wheres = String::new();
+        combine_param(&mut wheres, opts)?;
+        let where_clause = if wheres.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {wheres}")
+        };
+        let result = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT COUNT(*) as count FROM `audit_event`
+            {where_clause} LIMIT 1;"#,
+        )))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(errors::any)?;
+        result.try_get("count").map_err(errors::any)
+    }
+}
+
+fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
+    if let Some(v) = &opts.category {
+        if !wheres.is_empty() {
+            wheres.push_str(" AND ");
+        }
+        wheres.push_str(r#"`category` = "#);
+        crate::convert::convert_param(wheres, v);
+    }
+
+    if let Some(v) = &opts.subject {
+        if !wheres.is_empty() {
+            wheres.push_str(" AND ");
+        }
+        wheres.push_str(r#"`subject` = "#);
+        crate::convert::convert_param(wheres, v);
+    }
+
+    Ok(())
+}
