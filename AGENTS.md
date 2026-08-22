@@ -8,9 +8,10 @@
 
 - 真实 LLM API 配置位于仓库根目录的 `.env` 文件中。
 
-## 1.1 OTel（可选）
+## 1.1 OTel（配置驱动）
 
-启用 `cim-server` 的 `otel` cargo feature（转发到 `cim-telemetry`）后，通过环境变量配置 OpenTelemetry tracing：
+OTLP 导出管道始终编译（无 cargo feature 开关），运行期由环境变量选择 sink：
+设置了 `OTLP_ENDPOINT` 走 OTLP 导出，未设置退化为 console tracing。
 
 - `OTLP_ENDPOINT` — OTLP collector 地址，scheme 自动选择 gRPC/HTTP
   （`grpc://` / `https://` / 无 scheme → gRPC；`http://` → HTTP，4317 端口例外走 gRPC）
@@ -20,7 +21,11 @@
 - `CIM_LOG_DIR` — 设置后额外写文件日志 `{CIM_LOG_DIR}/cim.log`（追加模式、无 ANSI），
   与 console / OTLP 叠加组合（单次 `try_init` 原子装配）。
 
-构建方式：`cargo build -p cim-server --features cim-server/otel`。
+遥测栈依赖（tracing / tracing-subscriber / opentelemetry 系列 /
+tracing-opentelemetry / prometheus）统一收口在根 `Cargo.toml`
+`[workspace.dependencies]`，全部 `default-features = false`，只启用实际用到的
+feature（OTel metrics/logs 信号关闭 —— metrics 走 prometheus；`tls-ring` +
+`tls-webpki-roots` 支撑 `https://` gRPC 端点的 TLS）。
 
 服务器观测面（`cim-server` 内置）：
 

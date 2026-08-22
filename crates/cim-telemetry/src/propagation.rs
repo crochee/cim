@@ -114,9 +114,8 @@ impl InjectedTraceContext {
 /// Install the W3C [`TraceContextPropagator`] as the OpenTelemetry global
 /// propagator. Subsequent calls to
 /// [`opentelemetry::global::get_text_map_propagator`] return this
-/// implementation; the OTel SDK tracer layer (when the `otel` feature is
-/// enabled) uses the same propagator to extract the parent span context
-/// from incoming requests.
+/// implementation; the OTel SDK tracer layer uses the same propagator to
+/// extract the parent span context from incoming requests.
 ///
 /// Calling this more than once is safe — `set_text_map_propagator` simply
 /// replaces the global instance.

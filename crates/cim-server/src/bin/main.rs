@@ -1,14 +1,11 @@
 use std::{env, net::SocketAddr, sync::Arc};
 
 use anyhow::{Context, Result};
-#[cfg(feature = "otel")]
 use cim_telemetry::TracerInitResult;
 use cim_telemetry::{init_tracing, TelemetryConfig};
 use clap::Parser;
 use tokio::net::TcpListener;
-#[cfg(feature = "otel")]
-use tracing::warn;
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 use cim_storage::connection_manager;
 
@@ -42,14 +39,11 @@ async fn main() -> Result<()> {
 
     // Flush pending OTLP spans on exit; the console pipeline has no
     // shutdown work.
-    #[cfg(feature = "otel")]
     if let TracerInitResult::Otlp(provider) = telemetry {
         if let Err(e) = provider.shutdown() {
             warn!("OTLP tracer provider shutdown failed: {e}");
         }
     }
-    #[cfg(not(feature = "otel"))]
-    let _ = telemetry;
 
     result
 }

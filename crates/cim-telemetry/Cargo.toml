@@ -3,20 +3,12 @@ name = "cim-telemetry"
 edition.workspace = true
 version.workspace = true
 
-[features]
-# OpenTelemetry OTLP export (default disabled). Enables the OTLP tracing
-# pipeline in `tracer`. The OTel core crates (`opentelemetry`,
-# `opentelemetry_sdk`) are always-on dependencies — needed for the W3C
-# TraceContext propagator used by `cim-server` to honor the standard
-# `traceparent` / `tracestate` HTTP headers without the feature.
-otel = [
-    "dep:opentelemetry-otlp",
-    "dep:tracing-opentelemetry",
-    "opentelemetry-otlp/grpc-tonic",
-    "opentelemetry-otlp/http-proto",
-    "opentelemetry-otlp/reqwest-client",
-    "opentelemetry_sdk/rt-tokio",
-]
+# No cargo feature gates the OTLP pipeline: it is always compiled, and the
+# runtime sink is selected purely by configuration — `OTLP_ENDPOINT` set →
+# OTLP export (gRPC via tonic or HTTP via reqwest, auto-selected from the
+# URL scheme), unset → console(+file) tracing. Feature selection for every
+# OTel crate is centralized in the workspace `[workspace.dependencies]`
+# (minimal, default-features = false).
 
 [dependencies]
 anyhow.workspace = true
@@ -25,8 +17,8 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
-opentelemetry-otlp = { workspace = true, optional = true }
-tracing-opentelemetry = { workspace = true, optional = true }
+opentelemetry-otlp.workspace = true
+tracing-opentelemetry.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

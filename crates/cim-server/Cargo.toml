@@ -12,15 +12,11 @@ doctest = true
 name = "server"
 path = "src/bin/main.rs"
 
-[features]
-# OpenTelemetry OTLP export, forwarded to cim-telemetry.
-otel = ["cim-telemetry/otel"]
-
 [dependencies]
-cim-pim = { path = "../cim-pim" }
-cim-storage = { path = "../cim-storage" }
-cim-slo = { path = "../cim-slo", features = ["axum-resp"] }
-cim-telemetry = { path = "../cim-telemetry" }
+cim-pim = { workspace = true }
+cim-storage = { workspace = true }
+cim-slo = { workspace = true, features = ["axum-resp"] }
+cim-telemetry = { workspace = true }
 
 clap = { workspace = true }
 anyhow = { workspace = true }
@@ -42,19 +38,19 @@ rand = { workspace = true }
 toml = { workspace = true }
 opentelemetry = { workspace = true }
 
-tokio = { version = "1.53", features = ["full"] }
+tokio = { workspace = true, features = ["full"] }
 axum-extra = { version = "0.12", features = ["typed-header"] }
 tower = { version = "0.5", features = ["full"] }
 tower-http = { version = "0.7", features = ["trace", "cors", "fs"] }
-uuid = { version = "1.24", features = ["v4"] }
-prometheus = { version = "0.14", default-features = false }
-lazy_static = "1.5"
+uuid = { workspace = true }
+prometheus = { workspace = true }
+lazy_static = { workspace = true }
 base64 = "0.23"
 jsonwebtoken = { version = "11.0", features = ["rust_crypto"] }
 sha2 = "0.11"
 rsa = { version = "0.9" }
 constant_time_eq = { version = "0.5" }
-serde_urlencoded = { version = "0.7" }
+serde_urlencoded = { workspace = true }
 async-stream = { version = "0.3" }
 
 [dev-dependencies]

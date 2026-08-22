@@ -1,17 +1,16 @@
 //! Observability primitives for the cim identity server: tracing setup
-//! (console, file, optional OTLP) and W3C TraceContext propagation
-//! helpers.
+//! (console, file, OTLP) and W3C TraceContext propagation helpers.
+//!
+//! The OTLP pipeline is always compiled; the sink is chosen at runtime —
+//! `OTLP_ENDPOINT` set → OTLP export, unset → console(+file) output.
 //!
 //! # Quick start
 //!
 //! ```no_run
-//! # #[cfg(feature = "otel")]
-//! # {
 //! use cim_telemetry::{TelemetryConfig, TracerInitResult, init_tracing};
 //!
 //! // Enable OTLP export by setting OTLP_ENDPOINT before calling this.
-//! // Without the env var (or without the `otel` feature), falls back to
-//! // console(+file) output.
+//! // Without the env var, falls back to console(+file) output.
 //! match init_tracing(&TelemetryConfig::default()).unwrap() {
 //!     TracerInitResult::Otlp(provider) => {
 //!         // spans are exported to the OTLP collector; keep `provider`
@@ -23,7 +22,6 @@
 //!         // tracing-subscriber fmt layer writes to stdout
 //!     }
 //! }
-//! # }
 //! ```
 //!
 //! Doctests run in their own process, so the global `try_init` above is
@@ -83,9 +81,9 @@ impl Default for TelemetryConfig {
 ///
 /// Reads three environment variables:
 ///
-/// - `OTLP_ENDPOINT` — when set (and the `otel` cargo feature is on),
-///   spans are exported to the OTLP collector; the transport (gRPC via
-///   tonic or HTTP via reqwest) is auto-selected from the URL scheme.
+/// - `OTLP_ENDPOINT` — when set, spans are exported to the OTLP
+///   collector; the transport (gRPC via tonic or HTTP via reqwest) is
+///   auto-selected from the URL scheme.
 /// - `OTEL_SAMPLER` — sampler override (`always_on` / `always_off` /
 ///   `trace_id_ratio:<f64>`, default `ParentBased(AlwaysOn)`).
 /// - `CIM_LOG_DIR` — when set, a file layer writing to
@@ -123,7 +121,6 @@ pub fn init_tracing(config: &TelemetryConfig) -> Result<TracerInitResult> {
     // middleware can extract/inject `traceparent` with or without OTLP.
     register_global_propagator();
 
-    #[cfg(feature = "otel")]
     if let Some(endpoint) = otlp_endpoint() {
         return tracer::init_otlp_tracing(config, &endpoint, file_layer);
     }
@@ -132,9 +129,7 @@ pub fn init_tracing(config: &TelemetryConfig) -> Result<TracerInitResult> {
     Ok(TracerInitResult::Console)
 }
 
-/// Read a non-empty `OTLP_ENDPOINT` (trimmed) when the `otel` feature is
-/// enabled.
-#[cfg(feature = "otel")]
+/// Read a non-empty `OTLP_ENDPOINT` (trimmed).
 fn otlp_endpoint() -> Option<String> {
     std::env::var(tracer::OTLP_ENDPOINT_ENV)
         .ok()

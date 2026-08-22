@@ -2,7 +2,7 @@
 //!
 //! Three composable sinks behind [`crate::init_tracing`]:
 //!
-//! - **OTLP export** (`otel` cargo feature + `OTLP_ENDPOINT` env): spans
+//! - **OTLP export** (`OTLP_ENDPOINT` env): spans
 //!   flow to an OpenTelemetry collector over gRPC (tonic) or HTTP
 //!   (reqwest), auto-selected from the endpoint URL scheme by
 //!   [`detect_protocol`].
@@ -15,26 +15,18 @@
 
 use std::path::Path;
 use std::sync::Mutex;
-#[cfg(feature = "otel")]
 use std::time::Duration;
 
 use anyhow::anyhow;
 use anyhow::Result;
-#[cfg(feature = "otel")]
 use opentelemetry::global;
-#[cfg(feature = "otel")]
 use opentelemetry::trace::TracerProvider;
-#[cfg(feature = "otel")]
 use opentelemetry_otlp::SpanExporter;
-#[cfg(feature = "otel")]
 use opentelemetry_otlp::WithExportConfig;
-#[cfg(feature = "otel")]
-use opentelemetry_sdk::trace::BatchSpanProcessor;
-#[cfg(feature = "otel")]
+use opentelemetry_sdk::runtime::Tokio;
+use opentelemetry_sdk::trace::span_processor_with_async_runtime::BatchSpanProcessor;
 use opentelemetry_sdk::trace::Sampler;
-#[cfg(feature = "otel")]
 use opentelemetry_sdk::trace::SdkTracerProvider;
-#[cfg(feature = "otel")]
 use opentelemetry_sdk::Resource;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -51,17 +43,16 @@ pub const OTLP_ENDPOINT_ENV: &str = "OTLP_ENDPOINT";
 
 /// Environment variable for the OTel sampler configuration.
 ///
-/// Read at tracer initialization time by [`init_otlp_tracing`] (with the
-/// `otel` feature). See [`parse_sampler`] for supported values.
+/// Read at tracer initialization time by [`init_otlp_tracing`]. See
+/// [`parse_sampler`] for supported values.
 pub const OTEL_SAMPLER_ENV: &str = "OTEL_SAMPLER";
 
 /// Environment variable for the local log file directory.
 ///
 /// When set, [`crate::init_tracing`] composes a file logging layer
 /// (writing to `{CIM_LOG_DIR}/cim.log` in append mode, ANSI codes
-/// disabled) alongside the console layer — and, with the `otel` feature
-/// enabled and an endpoint configured, alongside the OTLP layer. File
-/// logging is independent of the `otel` cargo feature.
+/// disabled) alongside the console layer — and, when an OTLP endpoint
+/// is configured, alongside the OTLP layer.
 pub const CIM_LOG_DIR_ENV: &str = "CIM_LOG_DIR";
 
 /// Log file name inside [`CIM_LOG_DIR_ENV`].
@@ -71,7 +62,6 @@ pub const LOG_FILE_NAME: &str = "cim.log";
 ///
 /// Selected automatically by [`detect_protocol`] based on the endpoint
 /// URL scheme and (for `http://`) the gRPC/HTTP standard ports.
-#[cfg(feature = "otel")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OtlpProtocol {
     /// OTLP over gRPC (tonic transport).
@@ -90,7 +80,6 @@ pub enum OtlpProtocol {
 ///    - port `4317` (gRPC standard) → gRPC.
 ///    - port `4318` (HTTP standard), any other port, or no port → HTTP.
 /// 4. No scheme or any other scheme → gRPC (backward compatible).
-#[cfg(feature = "otel")]
 pub fn detect_protocol(endpoint: &str) -> OtlpProtocol {
     let trimmed = endpoint.trim();
 
@@ -113,7 +102,6 @@ pub fn detect_protocol(endpoint: &str) -> OtlpProtocol {
 /// Extract the port from an authority string like `host:port`.
 ///
 /// Returns `None` when no port is present or it is not a valid `u16`.
-#[cfg(feature = "otel")]
 fn extract_port(authority: &str) -> Option<u16> {
     let port_str = authority.rsplit(':').next()?;
     if !port_str.is_empty() && port_str.bytes().all(|b| b.is_ascii_digit()) {
@@ -137,7 +125,6 @@ fn extract_port(authority: &str) -> Option<u16> {
 /// This is the "inner" sampler; [`build_sampler`] wraps it in
 /// `Sampler::ParentBased` so a parent trace's sampling decision is
 /// honored.
-#[cfg(feature = "otel")]
 pub fn parse_sampler(spec: &str) -> Sampler {
     let trimmed = spec.trim();
     match trimmed {
@@ -158,7 +145,6 @@ pub fn parse_sampler(spec: &str) -> Sampler {
 /// parent trace's sampling decision is honored (matching the SDK default
 /// behavior). When `spec` is `None` (env var unset) the inner sampler
 /// defaults to `AlwaysOn`, yielding `ParentBased(AlwaysOn)`.
-#[cfg(feature = "otel")]
 pub fn build_sampler(spec: Option<&str>) -> Sampler {
     let inner = match spec {
         Some(s) => parse_sampler(s),
@@ -173,7 +159,6 @@ pub enum TracerInitResult {
     /// OTLP tracing was successfully initialized. Keep the provider alive
     /// for the duration of the process; call `shutdown()` on exit to
     /// flush pending spans.
-    #[cfg(feature = "otel")]
     Otlp(SdkTracerProvider),
     /// Fell back to console(+file) tracing (no OTLP endpoint configured).
     Console,
@@ -194,7 +179,6 @@ fn env_filter(config: &TelemetryConfig) -> EnvFilter {
 /// auto-selected from the endpoint URL scheme by [`detect_protocol`]:
 /// `grpc://` / `https://` / no scheme → gRPC; `http://` → HTTP, except
 /// port 4317 which stays gRPC for backward compatibility.
-#[cfg(feature = "otel")]
 pub fn init_otlp_tracing(
     config: &TelemetryConfig,
     endpoint: &str,
@@ -215,7 +199,7 @@ pub fn init_otlp_tracing(
             .map_err(|e| anyhow!("failed to build OTLP gRPC exporter: {e}"))?,
         OtlpProtocol::Http => SpanExporter::builder()
             .with_http()
-            .with_endpoint(endpoint_owned)
+            .with_endpoint(http_traces_endpoint(&endpoint_owned))
             .with_timeout(Duration::from_secs(5))
             .build()
             .map_err(|e| anyhow!("failed to build OTLP HTTP exporter: {e}"))?,
@@ -225,11 +209,17 @@ pub fn init_otlp_tracing(
     let sampler = build_sampler(sampler_spec.as_deref());
 
     // Assembly order: resource → sampler → batch exporter (span processor)
-    // → build(). The batch processor handles async export on `on_end`.
+    // → build(). The async-runtime batch processor drives exports as tokio
+    // tasks; the thread-based one would poll the async tonic/reqwest
+    // exporters off-runtime and panic ("no reactor running"), so this
+    // function MUST be called from within a tokio runtime (the server's
+    // `#[tokio::main]`).
     let tracer_provider = SdkTracerProvider::builder()
         .with_resource(resource)
         .with_sampler(sampler)
-        .with_span_processor(BatchSpanProcessor::builder(exporter).build())
+        .with_span_processor(
+            BatchSpanProcessor::builder(exporter, Tokio).build(),
+        )
         .build();
 
     // Set as the global tracer provider first...
@@ -263,6 +253,26 @@ pub fn init_otlp_tracing(
     );
 
     Ok(TracerInitResult::Otlp(tracer_provider))
+}
+
+/// Default the OTLP/HTTP signal path for endpoints without one.
+///
+/// `opentelemetry-otlp` uses the builder endpoint verbatim — the signal
+/// path `/v1/traces` is only appended for env-var-provided endpoints —
+/// so a bare `http://collector:4318` would POST to `/` and 404 on a
+/// real collector. Endpoints with an explicit path (e.g. proxy
+/// prefixes) are kept as-is.
+fn http_traces_endpoint(endpoint: &str) -> String {
+    let trimmed = endpoint.trim_end_matches('/');
+    let without_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    if without_scheme.contains('/') {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/v1/traces")
+    }
 }
 
 /// Initialize console(+file) tracing as the fallback pipeline.
@@ -310,8 +320,6 @@ pub fn init_console_tracing(
 /// layer) by the caller via a single `try_init` call — this avoids the
 /// "global subscriber already set" conflict that would arise if file
 /// logging called `try_init` separately from the other pipelines.
-///
-/// File logging is independent of the `otel` cargo feature.
 pub fn make_file_layer(log_dir: &Path) -> Result<FileLayer> {
     std::fs::create_dir_all(log_dir).map_err(|e| {
         anyhow!("failed to create log dir {}: {e}", log_dir.display())
@@ -405,7 +413,6 @@ mod tests {
         let _ = make_file_layer(&blocker).unwrap();
     }
 
-    #[cfg(feature = "otel")]
     mod otel {
         use super::super::*;
 
@@ -507,6 +514,26 @@ mod tests {
             assert_eq!(
                 detect_protocol("collector.example:4317"),
                 OtlpProtocol::Grpc
+            );
+        }
+
+        #[test]
+        fn http_traces_endpoint_appends_signal_path_when_missing() {
+            assert_eq!(
+                http_traces_endpoint("http://collector:4318"),
+                "http://collector:4318/v1/traces"
+            );
+            assert_eq!(
+                http_traces_endpoint("https://collector.example.com/"),
+                "https://collector.example.com/v1/traces"
+            );
+        }
+
+        #[test]
+        fn http_traces_endpoint_keeps_explicit_path() {
+            assert_eq!(
+                http_traces_endpoint("http://collector:4318/otel/v1/traces"),
+                "http://collector:4318/otel/v1/traces"
             );
         }
     }

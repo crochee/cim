@@ -17,15 +17,54 @@ version = "0.1.0"
 edition = "2021"
 
 [workspace.dependencies]
+# internal crates
+cim-pim = { path = "crates/cim-pim" }
+cim-storage = { path = "crates/cim-storage" }
+cim-slo = { path = "crates/cim-slo" }
+cim-watch = { path = "crates/cim-watch" }
+cim-client = { path = "crates/cim-client" }
+cim-telemetry = { path = "crates/cim-telemetry" }
+
 askama = { version = "0.16" }
 jsonwebkey = { version = "0.4", features = ["generate", "jwt-convert"] }
 clap = { version = "4.6", features = ["derive", "env"] }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-opentelemetry = "0.32"
-opentelemetry_sdk = "0.32"
-opentelemetry-otlp = "0.32"
-tracing-opentelemetry = "0.33"
+# Telemetry pillars, feature sets deliberately minimal (each crate declares
+# default-features = false and opts in to exactly what the code uses):
+#   - logging  → tracing + tracing-subscriber (fmt/ansi console, env filter)
+#   - traces   → opentelemetry OTLP (tonic gRPC + reqwest HTTP transports,
+#                TLS for `https://` gRPC endpoints)
+#   - metrics  → prometheus (text exposition only; protobuf/push off)
+# Known upstream coupling: `opentelemetry-otlp/http-proto` hard-enables the
+# OTel `metrics` signal (no trace-only HTTP transport exists upstream); it
+# compiles inert SDK metrics code — no metrics exporter is ever wired.
+tracing = { version = "0.1", default-features = false, features = [
+  "std",
+  "attributes",
+] }
+tracing-subscriber = { version = "0.3", default-features = false, features = [
+  "fmt",
+  "ansi",
+  "env-filter",
+] }
+opentelemetry = { version = "0.32", default-features = false, features = [
+  "trace",
+] }
+opentelemetry_sdk = { version = "0.32", default-features = false, features = [
+  "trace",
+  "rt-tokio",
+  "experimental_trace_batch_span_processor_with_async_runtime",
+] }
+opentelemetry-otlp = { version = "0.32", default-features = false, features = [
+  "trace",
+  "internal-logs",
+  "grpc-tonic",
+  "http-proto",
+  "reqwest-client",
+  "tls-ring",
+  "tls-webpki-roots",
+] }
+tracing-opentelemetry = { version = "0.33", default-features = false }
+prometheus = { version = "0.14", default-features = false }
 anyhow = { version = "1.0", features = ["backtrace"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -57,6 +96,10 @@ rand = "0.10"
 uuid = { version = "1.24", features = ["v4"] }
 toml = "1.1"
 utoipa = { version = "5.5", features = ["axum_extras", "chrono"] }
+tokio = "1.53"
+lazy_static = "1.5"
+serde_urlencoded = "0.7"
+parking_lot = "0.12"
 
 [profile.release]
 codegen-units = 16

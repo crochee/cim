@@ -5,28 +5,21 @@ Observability primitives for the cim identity server: tracing setup
 
 ## OTel Integration
 
-The `otel` cargo feature (default disabled) enables OpenTelemetry tracing
-with OTLP export. When the feature is off, the crate compiles with **zero
-OTLP export dependencies** and [`init_tracing`] falls back to console-only
-output. The OTel core crates (`opentelemetry`, `opentelemetry_sdk`) stay
-always-on — the W3C TraceContext propagator they provide is used by
-`cim-server` to honor the standard `traceparent` / `tracestate` HTTP
-headers regardless of the feature.
+The OTLP export pipeline is always compiled — there is no cargo feature
+to toggle it. The sink is selected at runtime by [`init_tracing`]:
+`OTLP_ENDPOINT` set → OTLP export (gRPC via tonic or HTTP via reqwest,
+auto-selected from the URL scheme); unset → console(+file) tracing.
+The OTel core crates (`opentelemetry`, `opentelemetry_sdk`) provide the
+W3C TraceContext propagator used by `cim-server` to honor the standard
+`traceparent` / `tracestate` HTTP headers.
 
-### Enabling OTel
-
-```toml
-[dependencies]
-cim-telemetry = { version = "...", features = ["otel"] }
-```
-
-`cim-server` exposes its own `otel` feature that forwards to this one:
-
-```sh
-cargo build -p cim-server --features cim-telemetry/otel
-# or, from the server crate:
-cargo build -p cim-server --features cim-server/otel
-```
+Dependency features for the whole telemetry stack (tracing,
+tracing-subscriber, opentelemetry, opentelemetry-otlp,
+tracing-opentelemetry, prometheus) are centralized in the workspace
+`[workspace.dependencies]` with `default-features = false` — every crate
+opts in to exactly the features the code uses (OTel metrics/logs signals
+off; prometheus text exposition only; `tls-ring` + `tls-webpki-roots` so
+`https://` gRPC endpoints actually negotiate TLS).
 
 ### OTLP Endpoint Configuration
 
@@ -93,8 +86,7 @@ owns the tracing / propagation pipeline.
 use cim_telemetry::{TelemetryConfig, TracerInitResult, init_tracing};
 
 // Enable OTLP export by setting OTLP_ENDPOINT before calling this.
-// Without the env var (or without the `otel` feature), falls back to
-// console(+file) output.
+// Without the env var, falls back to console(+file) output.
 match init_tracing(&TelemetryConfig::default())? {
     TracerInitResult::Otlp(provider) => {
         // spans are exported to the OTLP collector; keep `provider`
