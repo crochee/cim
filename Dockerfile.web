@@ -1,0 +1,51 @@
+# 多阶段构建: Node 构建 -> Nginx 托管 (兼容 legacy builder / 完整 BuildKit 优化)
+
+########## Stage 1: Web 构建 (SPA -> /build/dist) ##########
+FROM node:22-alpine AS web-builder
+WORKDIR /build
+
+# npm ci 在最窄的 COPY 之上 (仅根 + 两个 workspace 的 package*.json),
+# 后续 COPY 源码不污染依赖层缓存
+COPY frontend/package.json frontend/package-lock.json ./
+COPY frontend/sdk/package.json     sdk/
+COPY frontend/cim-web/package.json cim-web/
+# npm cache mount (BuildKit 下) 让 cache 失效能复用 ~/.npm
+RUN --mount=type=cache,target=/root/.npm,sharing=locked \
+    npm ci --no-audit --no-fund
+
+# 现在拷源码; 任何 .ts/.tsx/.css 变更只让后续 RUN 重跑, 不触发依赖层重装
+# 已存在的 package.json 与 package-lock.json + sdk/ + cim-web/ 的 package.json
+# 保留在已有位置 (npm 已经装好依赖), 这里只补 src / tsconfig 等
+COPY frontend/sdk     ./sdk
+COPY frontend/cim-web ./cim-web
+
+# sdk tsc + vite 构建
+# vite 实际产物位置探测: 同时支持 npm 工作区 npm run build 调用 (cwd 不切, vite 用 process.cwd())
+# 和 workspace 内 npm run build --workspace cim-web (npm 7+ 切 cwd);
+# npm 10 + vite 5.4 测试结果: 产物落在 /dist (相对 /build 向上两级, 被 rootfs 截到 /);
+# 用 ls /dist 探测后再删 map
+RUN npm run build \
+    && find /dist -name '*.map' -delete
+
+########## Stage 2: Nginx 托管 (SPA + API 反代, nonroot) ##########
+# 默认: nginx:1.27-alpine (master=root, worker=nginx, 镜像 ~75MB)
+# 备选 (减小 ~10-15MB): nginxinc/nginx-unprivileged:1.27-alpine
+#   - master 进程也是 nginx uid 101 (无需 root)
+#   - 但绑 < 1024 端口需要 NET_BIND_SERVICE cap;
+#     k8s 配置 `securityContext.capabilities.add: ["NET_BIND_SERVICE"]`
+#   - 工作原理与 nginx:1.27-alpine 一致 (docker-entrypoint envsubst)
+# 当前线上默认用 nginx:1.27-alpine; 若需切到 unprivileged 改 base 即可
+FROM nginx:1.27-alpine
+# 应用 dist 静态资源 (/dist 由 web-builder 阶段产出);
+# 删除镜像自带的欢迎页/默认 conf (避免被 default.conf 覆盖我们的模板)
+COPY --from=web-builder /dist /usr/share/nginx/html
+# 模板经官方 entrypoint envsubst 渲染 (SPA 回退 + 管理 API 反代);
+# worker 进程由镜像主配置 /etc/nginx/nginx.conf 中 `user nginx;` 降权为 uid 101,
+# 我们的 default.conf 在 http > server 上下文, 不再显式声明 user;
+# master 进程仍 root 用于绑 < 1024 端口 + 跑 envsubst, 符合 nginx 官方推荐
+COPY nginx/default.conf.template /etc/nginx/templates/default.conf.template
+# 后端地址: 部署时用 --env CIM_API_UPSTREAM=http://server:30050 覆盖
+# 默认值故意指向不存在地址, 让 docker run 单跑 web 镜像时立刻看到 502 而非静默失败
+ENV CIM_API_UPSTREAM=http://cim-server.invalid:30050
+
+EXPOSE 80

@@ -1,0 +1,21 @@
+# VCS
+.git
+.gitignore
+
+# Rust 宿主构建产物 — 镜像内多阶段构建, 无需送入构建上下文
+target
+
+# Node 依赖与宿主构建产物 — 镜像内执行 npm ci / vite build
+**/node_modules
+dist
+tsconfig.tsbuildinfo
+frontend/*/dist
+
+# 本地开发运行产物
+.dev
+*.log
+
+# 密钥与本地配置 (永不进入构建上下文)
+.env
+server.toml
+server.test.toml

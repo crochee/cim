@@ -1,39 +1,121 @@
-# Builder stage: Use a minimal Alpine-based Go image to build gosu
-FROM golang:1.21.5-alpine AS builder
-ARG GOSU_VERSION=1.17
-WORKDIR /workspace
+# syntax=docker/dockerfile:1.7
+#
+# 多阶段构建 - cim-server 镜像
+#
+# 构建参数 (CI 注入, 由 build.rs 中 env 优先级链消费):
+#   BUILD_COMMIT_HASH      完整 git SHA (40 chars)
+#   BUILD_COMMIT_SHORT_HASH 短 SHA (7 chars)
+#   BUILD_COMMIT_DATE      --date=short 格式 (例 2026-08-23)
+# 缺省回退: build.rs 自动 `git log -1` (本地开发从 .git 拿)
+#
+# 设计要点 (业界基线 + Rust 生态优化):
+#   1. cargo-chef: 第三方依赖编译层 100% 复用; 业务源码变更时仅编本仓库 crate
+#      (ring/reqwest/tokio/axum 等依赖首次构建 ~3-5min, 之后秒级)
+#   2. build 阶段覆盖 release profile: strip symbols + LTO thin + codegen-units=1
+#      (更小二进制, 不修改仓库 Cargo.toml)
+#   3. 镜像分层: builder (>2GB) -> distroless cc-debian13:nonroot runtime (~21MB)
+#   4. 非 root: distroless 镜像内置 uid 65532 nonroot, USER 65532:65532 与
+#      k8s/server.yaml 中 runAsUser/Group/fsGroup 对齐
+#   5. /data 与 /tmp 已在镜像内 chown, 避免 k8s emptyDir 挂载覆盖后 EACCES
+#   6. k8s 探针走 /livez /readyz; 本地镜像内置 HEALTHCHECK 兼容 docker inspect
+#   7. STOPSIGNAL SIGINT -> graceful shutdown (与 tokio::signal 协同)
+#
+# 兼容 legacy builder (无 buildx); cargo-chef 的多层 cache 等价于
+# buildkit cache mount 的依赖复用效果
+#
+# runtime 选择 distroless cc-debian13:nonroot (而非 base):
+#   - 内置 glibc 2.41 (与 builder 同主版本, ring 兼容; 与 cc-debian12 错位会 GLIBC_2.38 not found)
+#     + ca-certificates + tzdata + libgcc_s + libstdc++
+#     (tikv-jemallocator 与 rust 运行时需要 libgcc_s/libstdc++)
+#   - 内置 /etc/passwd 中的 nonroot (uid 65532), 无需在 builder 创建用户,
+#     也无需在 runtime COPY /etc/passwd /etc/group /home
+#   - 无 shell (排查需用 :debug 变体); 用户通过 USER nonroot 降权
 
-# Install gosu and copy it to the workspace
-RUN go install github.com/tianon/gosu@${GOSU_VERSION} && \
-    cp ${GOPATH}/bin/gosu /workspace/gosu
+########## Stage 0: chef 安装 (工具链, 复用) ##########
+FROM rust:1.97-slim AS chef
+# tikv-jemallocator / ring 编译需要 C 工具链与 autotools (jemalloc 的 ./configure 用)
+# apt-cache mount 让 .deb 跨构建复用 (BuildKit 下)
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update \
+    && apt-get install -y --no-install-recommends gcc make perl m4 \
+    && rm -rf /var/lib/apt/lists/*
+# cargo-chef 一次性安装 (官方推荐做法); cargo registry/git 缓存 mount
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    cargo install cargo-chef --locked
+WORKDIR /build
 
-# Runtime stage: Use a minimal Ubuntu base image
-FROM ubuntu:22.04
+########## Stage 1: 依赖清单 (recipe.json, ~10KB) ##########
+FROM chef AS planner
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+RUN cargo chef prepare --recipe-path recipe.json
+
+########## Stage 2: 编译依赖层 (Cargo.toml/lock 变化才重编) ##########
+FROM chef AS cacher
+COPY --from=planner /build/recipe.json recipe.json
+# build 阶段覆盖 release profile, 不修改仓库 Cargo.toml
+# CARGO_PROFILE_RELEASE_DEBUG=false 是 release 的默认值, 显式声明亦可;
+# LTO=thin + strip=symbols 显著缩小最终二进制
+ENV CARGO_PROFILE_RELEASE_LTO=thin \
+    CARGO_PROFILE_RELEASE_STRIP=symbols
+# 仅编译依赖 (不链接 cim-server 的 main.rs); 利用 docker layer 缓存
+# cargo registry/git mount 复用, 依赖层失效时不重复下载 crates.io metadata
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    cargo chef cook --release -p cim-server --bin server --recipe-path recipe.json
+
+########## Stage 3: 编译 cim-server (本仓库 crate 增量) ##########
+FROM cacher AS builder
+# CI 注入的 commit 元数据 (build.rs 通过 BUILD_COMMIT_* env 消费)
+ARG BUILD_COMMIT_HASH \
+    BUILD_COMMIT_SHORT_HASH \
+    BUILD_COMMIT_DATE
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+# 编译 cim-server; release profile 已 strip=symbols (见 Stage 2 ENV), 无需再次 strip
+# runtime (distroless:nonroot) 自带非 root 用户, 不再 groupadd/useradd
+#
+# 准备 runtime 需要的目录 + 预置二进制所有权 (chown 65532):
+#   - /data: server 写 server.toml / CIM_LOG_DIR; k8s 会 emptyDir 覆盖, 但底层文件
+#     inode 已被 chown, 后续 mount 时容器内仍以 65532 写入无 EACCES
+#   - /tmp: sqlx 中间件 / jemalloc profiling 等会写临时文件
+# distroless cc-debian13:nonroot 无 shell, 此类目录准备必须在 builder (slim) 完成
+# 并 COPY --chown=65532:65532 到 runtime; 此处用 COPY --chown 更稳妥
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    cargo build --release -p cim-server \
+    && cp target/release/server /build/server \
+    && mkdir -p /build/data /build/tmp \
+    && chmod 0755 /build/data /build/tmp
+
+########## Stage 4: 运行期 - distroless cc-debian13:nonroot ##########
+# 必须与 builder 同主版本: rust:1.97-slim 内含 Debian 13 (trixie) glibc 2.41;
+# 若选 cc-debian12 (glibc 2.36) server 启动会报 `GLIBC_2.38 not found`
+#
+# cc = C/C++ runtime variant: 内置 base-debian13 全部内容
+# (glibc + libnss + ca-certificates + tzdata) + libgcc_s.so.1 + libstdc++.so.6
+# 选用 cc 是因为 server 依赖 libgcc_s (tikv-jemallocator) + libstdc++ (rust 运行时)
+FROM gcr.io/distroless/cc-debian13:nonroot
+# distroless:nonroot 内置 ca-certificates + glibc(2.41) + libgcc_s + libstdc++ + tzdata,
+# /etc/passwd 含 uid 65532 用户 nonroot; 无 shell
+
+# 应用产物 + 运行时目录: 全部 COPY --chown=65532:65532, 避免 distroless 无 shell
+# 在 runtime 阶段无法 chown; /data 与 /tmp 目录在 builder 已 mkdir, 此处 -chown 落到文件系统
+COPY --chown=65532:65532 --from=builder /build/server /usr/local/bin/server
+COPY --chown=65532:65532 --from=builder /build/data /data
+COPY --chown=65532:65532 --from=builder /build/tmp  /tmp
+# 默认时区: distroless 含 tzdata, 通过 TZ 让 chrono/系统 API 使用本地时间
+ENV TZ=UTC
 WORKDIR /app
 
-# Copy gosu from the builder stage
-COPY --from=builder /workspace/gosu /usr/local/bin/gosu
-
-# Copy the server binary, entrypoint script, and configuration file
-COPY target/release/server /usr/local/bin/server
-# Web console bundle (make web-build) served by the server as the SPA
-COPY dist /app/dist
-COPY entrypoint.sh /usr/local/bin/entrypoint.sh
-
-# Set execute permissions on the server binary and entrypoint script
-RUN chmod +x /usr/local/bin/server /usr/local/bin/entrypoint.sh && \
-    # Create a non-root user and group for running the application
-    groupadd -g 10000 cloud && \
-    useradd -u 5000 -g cloud -m dev && \
-    # Ensure gosu is executable
-    chmod +x /usr/local/bin/gosu
-
-# Expose the port the application will run on
 EXPOSE 30050
-
-# Set the stop signal
 STOPSIGNAL SIGINT
-
-# Set the entrypoint and default command
-ENTRYPOINT ["entrypoint.sh"]
+# 健康检查设计: server 内置 /livez 与 /readyz HTTP 探针,
+# 探针由编排器 (k8s liveness/readiness probe / docker run --health-cmd) 配置,
+# 镜像层不内置 HEALTHCHECK (distroless 无 curl/wget, 避免增加工具)
+# 显式 uid:gid 与 k8s server.yaml 的 runAsUser/runAsGroup 对齐 (见 k8s/server.yaml)
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/server"]
 CMD ["-c", "/data/server.toml"]

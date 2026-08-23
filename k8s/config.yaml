@@ -1,0 +1,16 @@
+# k8s 配置 - server 运行时非密文配置
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cim-server-config
+  labels:
+    app.kubernetes.io/name: cim-server
+data:
+  # 与仓库 server.example.toml 对齐, 按集群实际调整
+  rust-log: "server=info,cim_server=info,cim_pim=info,cim_storage=warn,sqlx=warn,tower_http=warn"
+  cors-origin: "https://cim.example.com"
+  server.toml: |
+    rust_log = "server=info,cim_server=info,cim_pim=info,cim_storage=warn,sqlx=warn,tower_http=warn"
+    cors_origin = "https://cim.example.com"
+    issuer = "cim.example.com"
+    port = 30050

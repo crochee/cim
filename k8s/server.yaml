@@ -1,0 +1,184 @@
+# k8s 部署清单 - cim-server
+#
+# 设计要点 (k8s 业界基线):
+#   1. Deployment 1 副本起步 + HorizontalPodAutoscaler (后续按负载扩缩)
+#   2. SecurityContext 全开: nonRoot + readOnlyRootFilesystem + runAsUser 65532
+#      (与 distroless cc-debian13:nonroot 内置 nonroot uid 对齐)
+#      + 禁用特权 + seccomp RuntimeDefault
+#   3. 探针用 server 内置的 /livez (存活) 与 /readyz (就绪), 都走同一端口
+#   4. ConfigMap 存放 server.toml (非密文); 数据库密码走 Secret
+#   5. 空目录卷挂载 /data 与 /tmp, 配合 readOnlyRootFilesystem
+#   6. PodDisruptionBudget 防止滚动升级期间可用副本被全部排空
+#   7. Service: ClusterIP (仅集群内访问; web 镜像反向代理到该 Service)
+#
+# 应用镜像 tag 由 CI 替换 (例如 {{IMAGE_TAG}}); 镜像仓库按集群调整
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cim-server
+  labels:
+    app.kubernetes.io/name: cim-server
+    app.kubernetes.io/component: api
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cim-server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cim-server
+        app.kubernetes.io/component: api
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        # 与 Dockerfile.server 中 `USER 65532:65532` 完全一致
+        # (distroless base-debian12:nonroot 内置 nonroot = uid/gid 65532)
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: server
+          image: cim-server:{{IMAGE_TAG}}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 30050
+              protocol: TCP
+          # STOPSIGNAL SIGINT: 触发 server 的 graceful shutdown (最长 30s)
+          terminationGracePeriodSeconds: 30
+          args:
+            - -c
+            - /etc/cim/server.toml
+          env:
+            # 外部数据库 / OTLP 等敏感配置通过 Secret 注入
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: cim-server-secret
+                  key: database-url
+            - name: RUN_MIGRATIONS
+              value: "true"
+            - name: RUST_LOG
+              valueFrom:
+                configMapKeyRef:
+                  name: cim-server-config
+                  key: rust-log
+            - name: CORS_ORIGIN
+              valueFrom:
+                configMapKeyRef:
+                  name: cim-server-config
+                  key: cors-origin
+            - name: OTLP_ENDPOINT
+              valueFrom:
+                secretKeyRef:
+                  name: cim-server-secret
+                  key: otlp-endpoint
+                  optional: true
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "2"
+              memory: 1Gi
+          startupProbe:
+            # 启动期最长 60s, 给 sqlx 迁移与 bootstrap 留余量
+            httpGet:
+              path: /livez
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            failureThreshold: 12
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/cim
+              readOnly: true
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: cim-server-config
+        - name: data
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cim-server
+  labels:
+    app.kubernetes.io/name: cim-server
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: cim-server
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: cim-server
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: cim-server
+  minReplicas: 1
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: cim-server
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cim-server

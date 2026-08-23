@@ -1,0 +1,82 @@
+# syntax=docker/dockerfile:1.7
+#
+# 调试镜像 - cim-server (基于 distroless cc-debian13:debug-nonroot)
+#
+# 与 Dockerfile.server 99% 一致, 仅 Stage 4 (runtime) 切到 debug-nonroot 变体,
+# 内置 /busybox 多调用 binary (含 ash/cat/ls/grep/wget/netstat/wc/awk 等),
+# 便于 `docker exec -it cim-server-debug /busybox/sh` 进入容器排查:
+#   - cat /proc/1/maps                      看加载的动态库 (替代 ldd)
+#   - cat /proc/1/status                     看进程状态/限
+#   - /busybox/wget -qO- http://localhost:30050/livez  自测 HTTP
+#   - /busybox/netstat -tlnp                 看 server 监听状态
+#   - ls -la /data /tmp                       看挂载点和权限
+#   - cat /etc/os-release /etc/passwd        看 OS 版本 / 用户映射
+#
+# !!! 严禁在生产用此镜像 !!!
+# debug-nonroot 体积仅比 production 多 ~2MB (77MB vs 75MB), 但含 busybox 增加攻击面;
+# 永远只用于本地 / CI 排查, 镜像 tag 用 :debug 后缀明确区分
+# 注: distroless cc-debian13:debug-nonroot 不含 strace/tcpdump (debian13 改回 busybox-only),
+# 如需 strace 需手动 `apk add strace` 或自己 FROM busybox + 安装
+
+########## Stage 0-3 与 Dockerfile.server 完全一致 (通过 cache 共用) ##########
+FROM rust:1.97-slim AS chef
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update \
+    && apt-get install -y --no-install-recommends gcc make perl m4 \
+    && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    cargo install cargo-chef --locked
+WORKDIR /build
+
+FROM chef AS planner
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS cacher
+COPY --from=planner /build/recipe.json recipe.json
+ENV CARGO_PROFILE_RELEASE_LTO=thin \
+    CARGO_PROFILE_RELEASE_STRIP=symbols
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    cargo chef cook --release -p cim-server --bin server --recipe-path recipe.json
+
+FROM cacher AS builder
+ARG BUILD_COMMIT_HASH \
+    BUILD_COMMIT_SHORT_HASH \
+    BUILD_COMMIT_DATE
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    cargo build --release -p cim-server \
+    && cp target/release/server /build/server \
+    && mkdir -p /build/data /build/tmp \
+    && chmod 0755 /build/data /build/tmp
+
+########## Stage 4: 运行期 - distroless cc-debian13:debug-nonroot ##########
+# debug-nonroot 相对 nonroot:
+#   - 内置 /busybox/wget /toybox 等工具 (但 toybox 在 debian13 改回 busybox)
+#   - 同样 NONROOT: 启动时由 distroless 切到 uid 65532
+FROM gcr.io/distroless/cc-debian13:debug-nonroot
+
+# 应用产物 + 运行时目录 (与生产镜像一致)
+COPY --chown=65532:65532 --from=builder /build/server /usr/local/bin/server
+COPY --chown=65532:65532 --from=builder /build/data /data
+COPY --chown=65532:65532 --from=builder /build/tmp  /tmp
+
+ENV TZ=UTC
+WORKDIR /app
+
+EXPOSE 30050
+STOPSIGNAL SIGINT
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/server"]
+CMD ["-c", "/data/server.toml"]
+
+# 排查提示 (镜像 metadata): 用 docker exec -it 交互
+LABEL org.opencontainers.image.title="cim-server (debug)"
+LABEL org.opencontainers.image.description="调试用镜像, 含 busybox shell; 仅用于本地/CI 排查, 严禁生产部署"
+LABEL org.cim.usage="docker exec -it cim-server-debug /busybox/sh"

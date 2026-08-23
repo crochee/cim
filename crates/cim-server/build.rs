@@ -6,21 +6,48 @@ fn main() {
     set_commit_info();
 }
 
+/// 注入三个 commit 元数据到 rustc-env:
+///   COMMIT_HASH / COMMIT_SHORT_HASH / COMMIT_DATE
+///
+/// 来源优先级 (env 优先于 git, 因为 Docker 构建上下文通常排除 .git,
+/// CI 也无法依赖 git CLI):
+///   1. 显式环境变量 BUILD_COMMIT_HASH / BUILD_COMMIT_SHORT_HASH / BUILD_COMMIT_DATE
+///      (Makefile 与 Dockerfile 通过 ARG 透传, 由 CI 注入)
+///   2. `git log -1 --date=short --format=%H %h %cd` (本地开发从 .git 取)
+///   3. 全部缺失: 静默不注入, runtime `option_env!()` 全部返回 None
 fn set_commit_info() {
-    let output = match Command::new("git")
-        .arg("log")
-        .arg("-1")
-        .arg("--date=short")
-        .arg("--format=%H %h %cd")
+    let hash = std::env::var("BUILD_COMMIT_HASH")
+        .ok()
+        .or_else(|| git_field(0))
+        .unwrap_or_default();
+    let short_hash = std::env::var("BUILD_COMMIT_SHORT_HASH")
+        .ok()
+        .or_else(|| git_field(1))
+        .unwrap_or_default();
+    let date = std::env::var("BUILD_COMMIT_DATE")
+        .ok()
+        .or_else(|| git_field(2))
+        .unwrap_or_default();
+
+    if hash.is_empty() || short_hash.is_empty() || date.is_empty() {
+        // 任一缺失即不注入, 让 option_env! 在 version.rs 中走 None 分支
+        return;
+    }
+
+    println!("cargo:rustc-env=COMMIT_HASH={}", hash);
+    println!("cargo:rustc-env=COMMIT_SHORT_HASH={}", short_hash);
+    println!("cargo:rustc-env=COMMIT_DATE={}", date);
+}
+
+/// 调 `git log -1 --format=%H %h %cd`, 取第 `idx` 个空格分隔字段 (0/1/2)
+fn git_field(idx: usize) -> Option<String> {
+    let output = Command::new("git")
+        .args(["log", "-1", "--date=short", "--format=%H %h %cd"])
         .output()
-    {
-        Ok(output) if output.status.success() => output,
-        _ => return,
-    };
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let mut parts = stdout.split_whitespace();
-    let mut next = || parts.next().unwrap();
-    println!("cargo:rustc-env=COMMIT_HASH={}", next());
-    println!("cargo:rustc-env=COMMIT_SHORT_HASH={}", next());
-    println!("cargo:rustc-env=COMMIT_DATE={}", next())
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8(output.stdout).ok()?;
+    stdout.split_whitespace().nth(idx).map(str::to_owned)
 }

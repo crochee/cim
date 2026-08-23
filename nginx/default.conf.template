@@ -1,0 +1,46 @@
+server {
+    listen       80;
+    listen       [::]:80;
+    server_name  _;
+
+    # worker 降权为 nginx:nginx (uid 101) 由镜像主配置 /etc/nginx/nginx.conf 中
+    # 的 `user nginx;` 控制 (main 上下文, 我们 default.conf 在 http > server 上下文
+    # 不能再次声明 user); 满足 k8s runAsNonRoot: true + readOnlyRootFilesystem
+
+    root   /usr/share/nginx/html;
+    index  index.html;
+
+    # SPA 入口 index.html 必须 no-cache, 避免新版本发布后被旧 HTML 缓存截胡
+    location = /index.html {
+        add_header Cache-Control "no-cache, no-store, must-revalidate";
+        add_header Pragma "no-cache";
+        expires -1;
+    }
+
+    # 带 hash 的静态资源长缓存
+    location ~* \.(?:js|css|png|jpg|jpeg|gif|svg|ico|woff2?)$ {
+        expires 7d;
+        add_header Cache-Control "public, immutable";
+        try_files $uri =404;
+    }
+
+    # 管理 API / OAuth / 健康检查 反代到后端 (部署时用 CIM_API_UPSTREAM 指定);
+    # /livez 与 /readyz 由 cim-server 直返 (k8s probe 用), 同时供 web 容器自身探针使用
+    location ~ ^/(apis|token|authz|userinfo|livez|readyz)(/|$) {
+        proxy_pass ${CIM_API_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # 长连接复用, 减轻后端连接风暴
+        proxy_connect_timeout 2s;
+        proxy_send_timeout    3s;
+        proxy_read_timeout    3s;
+    }
+
+    # SPA 路由回退
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

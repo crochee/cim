@@ -165,22 +165,113 @@ check: ## cargo check --all
 
 ##@ 容器部署 (Docker deploy)
 
-.PHONY: rs
-rs: build ## 构建镜像并运行 server 容器 (:30050)
-	docker build -f Dockerfile.server -t server:latest . && \
-	docker run -itd -p 30050:30050 --restart=always --name server server:latest
+# 镜像 tag (CI 注入真实版本)
+IMAGE_TAG       ?= dev
+SERVER_IMAGE    ?= cim-server:$(IMAGE_TAG)
+WEB_IMAGE       ?= cim-web:$(IMAGE_TAG)
+# 调试镜像: 内置 busybox shell, 仅用于本地/CI 排查
+SERVER_DEBUG_IMAGE ?= cim-server:$(IMAGE_TAG)-debug
+
+# commit 信息 (CI 注入: GITHUB_SHA / CI_COMMIT_SHORT_SHA / CI_COMMIT_TIMESTAMP);
+# 缺省时 .git 在构建上下文外, build.rs 会看到空 env, server version 不含 commit
+BUILD_COMMIT_HASH        ?= $(shell git rev-parse HEAD 2>/dev/null)
+BUILD_COMMIT_SHORT_HASH  ?= $(shell git rev-parse --short HEAD 2>/dev/null)
+BUILD_COMMIT_DATE        ?= $(shell git log -1 --date=short --format=%cd 2>/dev/null)
+BUILD_ARGS               := \
+	--build-arg BUILD_COMMIT_HASH="$(BUILD_COMMIT_HASH)" \
+	--build-arg BUILD_COMMIT_SHORT_HASH="$(BUILD_COMMIT_SHORT_HASH)" \
+	--build-arg BUILD_COMMIT_DATE="$(BUILD_COMMIT_DATE)"
+
+# Dockerfile 使用 # syntax=docker/dockerfile:1.7 + --mount=type=cache (BuildKit 特性);
+# 旧版 docker daemon (legacy builder) 不识别 --mount 会整 stage 失败.
+# 优先 docker buildx (默认 docker 20.10+ 自带 buildkit), 旧版自动回退 DOCKER_BUILDKIT=1
+DOCKER_BUILDX := $(shell docker buildx version >/dev/null 2>&1 && echo "yes")
+ifdef DOCKER_BUILDX
+  DOCKER_BUILD = docker buildx build --load
+else
+  DOCKER_BUILD = DOCKER_BUILDKIT=1 docker build
+endif
 
 .PHONY: image
-image: build ## 构建镜像并用 slim 收缩后运行 (需要 docker-slim)
-	docker build -f Dockerfile.server -t server:latest . && \
-	slim build --http-probe=false --image-build-engine docker --target server:latest && \
-	docker tag server.slim:latest server:latest && \
-	docker run -itd -p 30050:30050 --restart=always --name server server:latest
+image: server-image web-image ## 多阶段构建 server + web 镜像 (无需宿主 cargo, 全在镜像内)
+
+.PHONY: rs
+rs: ## 构建 server 镜像并以 root-less 容器运行 (:30050), 自动 /livez 冒烟
+	$(DOCKER_BUILD) $(BUILD_ARGS) -f Dockerfile.server -t $(SERVER_IMAGE) . && \
+	docker rm -f cim-server >/dev/null 2>&1 || true && \
+	docker run -d -p 30050:30050 --restart=unless-stopped --name cim-server $(SERVER_IMAGE)
+	@echo "等待 /livez 就绪..."
+	@for i in $$(seq 1 20); do \
+		if curl -sfm2 http://127.0.0.1:30050/livez >/dev/null 2>&1; then \
+			echo "✓ /livez up after $${i}s"; \
+			break; \
+		fi; \
+		sleep 1; \
+	done
+	@if ! curl -sfm2 http://127.0.0.1:30050/livez >/dev/null 2>&1; then \
+		echo "✗ /livez 失败 (20s 内未就绪, 查看 docker logs): "; \
+		docker logs --tail 30 cim-server; \
+		exit 1; \
+	fi
+	@echo ""
+	@echo "  容器运行:     docker ps -f name=cim-server"
+	@echo "  看 logs:      docker logs -f cim-server"
+	@echo "  自测 readyz:  curl http://127.0.0.1:30050/readyz"
+	@echo "  停止:         docker rm -f cim-server"
+
+.PHONY: web-image
+web-image: ## 多阶段构建前端控制台镜像 (nginx 托管 dist, ~50MB)
+	$(DOCKER_BUILD) -f Dockerfile.web -t $(WEB_IMAGE) .
+
+.PHONY: server-image
+server-image: ## 多阶段构建 server 镜像 (distroless cc-debian13:nonroot)
+	$(DOCKER_BUILD) $(BUILD_ARGS) -f Dockerfile.server -t $(SERVER_IMAGE) .
+
+.PHONY: server-debug-image
+server-debug-image: ## 构建 server 调试镜像 (distroless cc-debian13:debug-nonroot, 内含 busybox shell)
+	$(DOCKER_BUILD) $(BUILD_ARGS) -f Dockerfile.server.debug -t $(SERVER_DEBUG_IMAGE) .
+
+.PHONY: server-debug
+server-debug: server-debug-image ## 构建并以调试模式启动 server (:30050), 可 docker exec 进 shell
+	docker rm -f cim-server-debug 2>/dev/null || true
+	docker run -d --name cim-server-debug \
+		-p 30050:30050 \
+		-e DATABASE_URL='$$DATABASE_URL' \
+		-e CORS_ORIGIN='*' \
+		-e RUN_MIGRATIONS=false \
+		-e RUST_LOG='$${RUST_LOG:-info,cim_server=debug}' \
+		$(SERVER_DEBUG_IMAGE)
+	@echo "调试容器已启动: cim-server-debug"
+	@echo ""
+	@echo "  进去排查    docker exec -it cim-server-debug /busybox/sh"
+	@echo "  查看动态库  docker exec cim-server-debug /busybox/sh -c 'cat /proc/1/maps | head'"
+	@echo "  查看挂载点  docker exec cim-server-debug /busybox/ls -la /data /tmp"
+	@echo "  测试内部端口 docker exec cim-server-debug /busybox/wget -qO- http://localhost:30050/livez"
+	@echo "  抓进程      docker exec cim-server-debug /busybox/sh -c 'cat /proc/1/status'"
+	@echo "  网络连接    docker exec cim-server-debug /busybox/netstat -tlnp"
+	@echo "  停止        docker rm -f cim-server-debug"
+
+.PHONY: server-debug-shell
+server-debug-shell: ## 进入调试容器的交互 shell (/busybox/sh)
+	docker exec -it cim-server-debug /busybox/sh
 
 .PHONY: ds
-ds: ## 删除 server 容器与镜像
-	docker rm server -f && \
-	docker rmi server
+ds: ## 删除 server 与 web 容器 + 镜像
+	docker rm -f cim-server cim-web 2>/dev/null || true; \
+	docker rmi -f $(SERVER_IMAGE) $(WEB_IMAGE) 2>/dev/null || true
+
+##@ k8s 部署 (Production k8s)
+
+.PHONY: k8s-apply
+k8s-apply: ## 渲染 IMAGE_TAG 占位符并 apply (CI 注入真实 tag)
+	@sed "s/{{IMAGE_TAG}}/$(IMAGE_TAG)/g" k8s/server.yaml k8s/web.yaml k8s/config.yaml \
+		| kubectl apply -f -
+
+.PHONY: k8s-delete
+k8s-delete: ## 删除 k8s 部署 (保留 Secret)
+	kubectl delete -f k8s/server.yaml --ignore-not-found; \
+	kubectl delete -f k8s/web.yaml    --ignore-not-found; \
+	kubectl delete -f k8s/config.yaml --ignore-not-found
 
 ##@ 清理 (Clean)
 

@@ -1,0 +1,143 @@
+# k8s 部署清单 - cim-web (前端控制台)
+#
+# 设计要点:
+#   1. nginx 镜像, 通过 env CIM_API_UPSTREAM 反代到 cim-server Service
+#   2. ConfigMap 提供 nginx.conf (渲染后); 默认配置模板内置于镜像,
+#      CIM_API_UPSTREAM 走 env 注入
+#   3. Ingress (集群内) 暴露 HTTPS; Service 仅 ClusterIP
+#   4. 同样的 SecurityContext: nonRoot + readOnlyRootFilesystem
+#   5. 探针改成 GET /livez 反代到 cim-server:
+#      - 原先 GET / 只能验证 nginx 自身, 无法感知后端健康
+#      - 现在 GET /livez 通过 nginx 反代到 cim-server/livez,
+#        后端挂了 readiness 会立即 5xx, k8s 会触发 Pod 漂移/告警
+#   6. nginx 通过 lua/PHP 不存在 -> 静态 SPA + 反代; 探针用 wget 镜像自带工具
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cim-web
+  labels:
+    app.kubernetes.io/name: cim-web
+    app.kubernetes.io/component: console
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cim-web
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cim-web
+        app.kubernetes.io/component: console
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101   # nginx 用户
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: web
+          image: cim-web:{{IMAGE_TAG}}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 80
+              protocol: TCP
+          env:
+            # nginx 官方镜像 entrypoint 通过 envsubst 渲染 default.conf.template
+            - name: CIM_API_UPSTREAM
+              value: http://cim-server:80
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 64Mi
+          livenessProbe:
+            # 反代到 cim-server/livez (stage4 nginx.conf.template 已配置);
+            # 后端崩了 web 也跟着 trigger 重启, 实现端到端健康
+            httpGet:
+              path: /livez
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            # /readyz 失败说明 DB / 依赖不健康, 摘流量但保留 pod
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: var-cache-nginx
+              mountPath: /var/cache/nginx
+            - name: var-run
+              mountPath: /var/run
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: var-cache-nginx
+          emptyDir: {}
+        - name: var-run
+          emptyDir: {}
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cim-web
+  labels:
+    app.kubernetes.io/name: cim-web
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: cim-web
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+
+---
+# Ingress: HTTPS 终止 + 路由到 cim-web
+# spec.tls / rules 由集群 Ingress Controller (ingress-nginx / traefik / cilium) 适配
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: cim-web
+  labels:
+    app.kubernetes.io/name: cim-web
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: "8m"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "60"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: cim.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: cim-web
+                port:
+                  number: 80
