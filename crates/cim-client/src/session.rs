@@ -6,8 +6,8 @@ use chrono::{DateTime, Utc};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::client::lift_error_response;
-use crate::error::{CimError, SdkResult};
 use crate::types::TokenResponse;
+use crate::{Error, Result};
 
 /// Refresh this long before actual expiry so an in-flight request never
 /// races the clock.
@@ -59,9 +59,9 @@ impl SessionManager {
         base_url: &str,
         client_id: Option<&str>,
         client_secret: Option<&str>,
-    ) -> SdkResult<Self> {
+    ) -> Result<Self> {
         let base = reqwest::Url::parse(base_url.trim_end_matches('/'))
-            .map_err(|_| CimError::InvalidBase(base_url.to_string()))?;
+            .map_err(|_| Error::invalid_base(base_url.to_string()))?;
         let credentials = client_id.map(|id| ClientCredentials {
             client_id: id.to_string(),
             client_secret: client_secret.unwrap_or_default().to_string(),
@@ -102,7 +102,7 @@ impl SessionManager {
         &self,
         username: &str,
         password: &str,
-    ) -> SdkResult<SessionState> {
+    ) -> Result<SessionState> {
         let nonce = uuid::Uuid::new_v4().to_string();
         let mut form = vec![
             ("grant_type", "password"),
@@ -124,7 +124,7 @@ impl SessionManager {
         &self,
         response: TokenResponse,
         subject: Option<&str>,
-    ) -> SdkResult<SessionState> {
+    ) -> Result<SessionState> {
         let state = SessionState {
             access_token: response.access_token,
             refresh_token: response.refresh_token,
@@ -142,9 +142,13 @@ impl SessionManager {
     /// A non-expired access token, refreshing transparently when inside
     /// the skew margin. Falls back to the stale token when refresh is
     /// impossible so the transport's 401 path can drive logout.
-    pub async fn access_token(&self) -> SdkResult<String> {
-        let snapshot =
-            self.state.read().await.clone().ok_or(CimError::NoSession)?;
+    pub async fn access_token(&self) -> Result<String> {
+        let snapshot = self
+            .state
+            .read()
+            .await
+            .clone()
+            .ok_or_else(Error::no_session)?;
         if expiry_skew(&snapshot) <= REFRESH_MARGIN {
             if let Ok(refreshed) = self.force_refresh().await {
                 return Ok(refreshed.access_token);
@@ -156,12 +160,20 @@ impl SessionManager {
     /// Always mint a fresh pair; errors when the refresh token is dead.
     /// Concurrent callers coalesce: whoever holds the gate refreshes, the
     /// others reuse its result instead of replaying a rotated token.
-    pub async fn force_refresh(&self) -> SdkResult<SessionState> {
-        let before =
-            self.state.read().await.clone().ok_or(CimError::NoSession)?;
+    pub async fn force_refresh(&self) -> Result<SessionState> {
+        let before = self
+            .state
+            .read()
+            .await
+            .clone()
+            .ok_or_else(Error::no_session)?;
         let _gate = self.refresh_gate.lock().await;
-        let current =
-            self.state.read().await.clone().ok_or(CimError::NoSession)?;
+        let current = self
+            .state
+            .read()
+            .await
+            .clone()
+            .ok_or_else(Error::no_session)?;
         // Another task refreshed while this one waited on the gate —
         // its pair is newer, reuse it instead of rotating again.
         if current.access_token != before.access_token {
@@ -170,7 +182,7 @@ impl SessionManager {
         let refresh_token = current
             .refresh_token
             .clone()
-            .ok_or(CimError::NoRefreshToken)?;
+            .ok_or_else(Error::no_refresh_token)?;
         let mut form = vec![
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token.as_str()),
@@ -187,17 +199,17 @@ impl SessionManager {
     async fn token_request(
         &self,
         form: &[(&str, &str)],
-    ) -> SdkResult<TokenResponse> {
+    ) -> Result<TokenResponse> {
         let url = self
             .base
             .join("token")
-            .map_err(|_| CimError::InvalidBase(self.base.to_string()))?;
+            .map_err(|_| Error::invalid_base(self.base.to_string()))?;
         let response = self.http.post(url).form(form).send().await?;
         if !response.status().is_success() {
             return Err(lift_error_response(response).await);
         }
         let text = response.text().await?;
-        serde_json::from_str(&text).map_err(CimError::Parse)
+        serde_json::from_str(&text).map_err(Error::from)
     }
 }
 

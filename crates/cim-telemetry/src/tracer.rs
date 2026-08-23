@@ -17,8 +17,6 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use anyhow::anyhow;
-use anyhow::Result;
 use opentelemetry::global;
 use opentelemetry::trace::TracerProvider;
 use opentelemetry_otlp::SpanExporter;
@@ -33,6 +31,9 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::Layer;
 use tracing_subscriber::Registry;
+
+use cim_slo::errors::Error;
+use cim_slo::Result;
 
 use crate::propagation::register_global_propagator;
 use crate::FileLayer;
@@ -196,13 +197,13 @@ pub fn init_otlp_tracing(
             .with_endpoint(endpoint_owned)
             .with_timeout(Duration::from_secs(5))
             .build()
-            .map_err(|e| anyhow!("failed to build OTLP gRPC exporter: {e}"))?,
+            .map_err(|e| Error::otlp_exporter("grpc", e))?,
         OtlpProtocol::Http => SpanExporter::builder()
             .with_http()
             .with_endpoint(http_traces_endpoint(&endpoint_owned))
             .with_timeout(Duration::from_secs(5))
             .build()
-            .map_err(|e| anyhow!("failed to build OTLP HTTP exporter: {e}"))?,
+            .map_err(|e| Error::otlp_exporter("http", e))?,
     };
 
     let sampler_spec = std::env::var(OTEL_SAMPLER_ENV).ok();
@@ -242,7 +243,7 @@ pub fn init_otlp_tracing(
         .with(tracing_subscriber::fmt::layer().with_target(true))
         .with(telemetry_layer)
         .try_init()
-        .map_err(|e| anyhow!("failed to init tracing: {e}"))?;
+        .map_err(|e| Error::subscriber_init(e.to_string()))?;
 
     tracing::info!(
         endpoint = endpoint.trim(),
@@ -302,7 +303,7 @@ pub fn init_console_tracing(
                 ),
         )
         .try_init()
-        .map_err(|e| anyhow!("failed to init tracing: {e}"))?;
+        .map_err(|e| Error::subscriber_init(e.to_string()))?;
 
     tracing::info!(
         service = config.service_name,
@@ -321,18 +322,15 @@ pub fn init_console_tracing(
 /// "global subscriber already set" conflict that would arise if file
 /// logging called `try_init` separately from the other pipelines.
 pub fn make_file_layer(log_dir: &Path) -> Result<FileLayer> {
-    std::fs::create_dir_all(log_dir).map_err(|e| {
-        anyhow!("failed to create log dir {}: {e}", log_dir.display())
-    })?;
+    std::fs::create_dir_all(log_dir)
+        .map_err(|e| Error::create_log_dir(log_dir.display().to_string(), e))?;
 
     let log_path = log_dir.join(LOG_FILE_NAME);
     let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&log_path)
-        .map_err(|e| {
-            anyhow!("failed to open log file {}: {e}", log_path.display())
-        })?;
+        .map_err(|e| Error::open_log_file(log_path.display().to_string(), e))?;
 
     // `std::fs::File` does not implement `MakeWriter` directly in
     // tracing-subscriber 0.3; `Mutex<File>` does and is `Send + Sync`.
@@ -372,7 +370,7 @@ pub fn init_file_logging(log_dir: &Path) -> Result<()> {
                 .unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .try_init()
-        .map_err(|e| anyhow!("failed to init file logging: {e}"))?;
+        .map_err(|e| Error::subscriber_init(e.to_string()))?;
 
     tracing::info!(log_dir = ?log_dir, "file logging initialized");
     Ok(())

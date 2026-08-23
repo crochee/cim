@@ -129,8 +129,8 @@ where
     fn update_key(&self, nk: &mut Keys) -> Result<()> {
         let now_time = Self::time_now();
         if nk.next_rotation > now_time {
-            return Err(errors::anyhow(anyhow::anyhow!(
-                "keys already rotated by another server instance"
+            return Err(errors::any(std::io::Error::other(
+                "keys already rotated by another server instance",
             )));
         }
         let (signing_key, signing_key_pub) = self.create_key()?;

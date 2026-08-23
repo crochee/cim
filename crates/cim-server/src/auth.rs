@@ -8,10 +8,8 @@ use axum_extra::{
 use chrono::Utc;
 use http::{request::Parts, Method};
 
-use cim_slo::{
-    errors::{self, WithBacktrace},
-    Result,
-};
+use crate::error::AppError;
+use cim_slo::{errors, Result};
 use cim_storage::client::Client;
 use cim_storage::{user::User, Interface};
 
@@ -69,7 +67,7 @@ where
     AppState: FromRef<S>,
     S: Send + Sync,
 {
-    type Rejection = WithBacktrace;
+    type Rejection = AppError;
 
     async fn from_request_parts(
         parts: &mut Parts,
@@ -95,7 +93,7 @@ where
             .is_revoked(&claims.jti, Utc::now().timestamp())
             .await?
         {
-            return Err(errors::unauthorized());
+            return Err(errors::unauthorized().into());
         }
 
         // Resolve the principal: an OAuth client (service principal) when
@@ -118,7 +116,7 @@ where
             match app.store.user.get(&mut user).await {
                 Ok(()) => {
                     if user.status == 0 {
-                        return Err(errors::unauthorized());
+                        return Err(errors::unauthorized().into());
                     }
                     (user.id.clone(), user.account_id.clone(), Some(user))
                 }
@@ -131,7 +129,7 @@ where
                     };
                     app.store.service_account.get(&mut sa).await?;
                     if sa.status == 0 {
-                        return Err(errors::unauthorized());
+                        return Err(errors::unauthorized().into());
                     }
                     (sa.id.clone(), sa.account_id.clone(), None)
                 }

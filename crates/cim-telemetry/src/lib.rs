@@ -28,6 +28,7 @@
 //! safe there (and `no_run` skips even that); in production
 //! [`init_tracing`] must be called exactly once per process.
 
+pub mod metrics;
 pub mod propagation;
 pub mod tracer;
 
@@ -50,8 +51,10 @@ pub use tracer::CIM_LOG_DIR_ENV;
 pub use tracer::LOG_FILE_NAME;
 pub use tracer::OTLP_ENDPOINT_ENV;
 
-use anyhow::Result;
 use tracing_subscriber::Layer;
+
+/// Crate-wide `Result` alias — the unified `cim_slo::Error`.
+pub use cim_slo::Result;
 
 /// Boxed file logging layer. `Box<dyn Layer<Registry>>` only implements
 /// `Layer<Registry>` (not `Layer<Layered<..., Registry>>`), so it must be

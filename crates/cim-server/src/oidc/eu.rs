@@ -2,21 +2,23 @@ use std::collections::HashMap;
 
 use askama::Template;
 use axum::{
-    extract::{Path, Query, Request},
+    extract::{Query, Request},
     response::Redirect,
     routing::get,
     Json, Router,
 };
 use http::Uri;
 
-use cim_slo::{errors, HtmlTemplate, Result};
+use crate::error::Result;
+use crate::template::HtmlTemplate;
+use cim_slo::errors;
 
 use crate::{
     oidc::{
         auth, auth_page_callback, get_auth_request, get_connector,
         parse_auth_request, redirect_auth_page,
     },
-    valid::Valid,
+    valid::{Valid, ValidPath},
     AppState,
 };
 
@@ -40,7 +42,7 @@ async fn redirect_callback(
 /// redirect to user auth page,example password_login_html or server auth page
 async fn connector_handle(
     app: AppState,
-    Path(connector_id): Path<String>,
+    ValidPath(connector_id): ValidPath<String>,
     Valid(auth_request): Valid<auth::AuthRequest>,
 ) -> Result<Redirect> {
     let mut auth_req =

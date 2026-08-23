@@ -15,6 +15,11 @@ use cim_server::{
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Dev configuration rides a repo-root `.env` (gitignored; see
+    // Makefile for the documented keys). `dotenvy::dotenv` only fills
+    // unset variables, so real environment / CLI flags still win.
+    dotenvy::dotenv().ok();
+
     let args = env::args().collect::<Vec<_>>();
     let config =
         if args.len() == 3 && (args[1] == "-c" || args[1] == "--config") {
@@ -35,7 +40,7 @@ async fn main() -> Result<()> {
 
     debug!("{:#?}", &config);
     info!("{}", version());
-    let result = run_server(config).await;
+    run_server(config).await?;
 
     // Flush pending OTLP spans on exit; the console pipeline has no
     // shutdown work.
@@ -44,8 +49,7 @@ async fn main() -> Result<()> {
             warn!("OTLP tracer provider shutdown failed: {e}");
         }
     }
-
-    result
+    Ok(())
 }
 
 async fn run_server(config: AppConfig) -> Result<()> {
@@ -67,7 +71,10 @@ async fn run_server(config: AppConfig) -> Result<()> {
 
     let router = AppRouter::build(AppState(app))
         .context("could not initialize application routes")?;
-    let host = format!("0.0.0.0:{}", config.port);
+    // Bind on `[::]` (dual-stack): accepts IPv4 and IPv6. WSL2 +
+    // Windows browsers resolve `localhost` to `::1` half the time; an
+    // IPv4-only `0.0.0.0` bind makes those connections reset.
+    let host = format!("[::]:{}", config.port);
     let listener = TcpListener::bind(&host)
         .await
         .context("could not bind to endpoint")?;

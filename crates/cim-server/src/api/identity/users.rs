@@ -1,14 +1,14 @@
-use axum::{extract::Path, response::Response, routing::get, Json, Router};
+use axum::{response::Response, routing::get, Json, Router};
 use http::StatusCode;
 
-use cim_slo::Result;
+use crate::error::Result;
 use cim_storage::{user, user::User, Interface};
 
 use crate::api::list_watch;
 use crate::{
     auth::{Info, OptionalInfo},
     services::{self, authorization::account_context},
-    valid::{ListWatch, Valid},
+    valid::{ListWatch, Valid, ValidPath},
     AppState,
 };
 
@@ -78,7 +78,7 @@ async fn list_user(
 async fn get_user(
     mut info: Info,
     app: AppState,
-    Path(id): Path<String>,
+    ValidPath(id): ValidPath<String>,
 ) -> Result<Json<User>> {
     let mut result = User {
         id: id.clone(),
@@ -95,7 +95,7 @@ async fn get_user(
 async fn delete_user(
     mut info: Info,
     app: AppState,
-    Path(id): Path<String>,
+    ValidPath(id): ValidPath<String>,
 ) -> Result<StatusCode> {
     let mut result = User {
         id: id.clone(),
@@ -111,7 +111,7 @@ async fn delete_user(
 async fn put_user(
     mut info: Info,
     app: AppState,
-    Path(id): Path<String>,
+    ValidPath(id): ValidPath<String>,
     Valid(Json(content)): Valid<Json<user::Content>>,
 ) -> Result<StatusCode> {
     let mut user = User {

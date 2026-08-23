@@ -16,20 +16,22 @@ use http::{
 use prometheus::{Encoder, TextEncoder};
 use tower::{ServiceBuilder, ServiceExt};
 use tower_http::{
-    cors::{AllowHeaders, AllowMethods, CorsLayer, ExposeHeaders},
+    cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer, ExposeHeaders},
     services::{ServeDir, ServeFile},
     trace::{DefaultOnResponse, TraceLayer},
     LatencyUnit,
 };
 use tracing::Level;
 
+use crate::error::AppError;
 use cim_slo::errors;
+use cim_telemetry::metrics::{
+    HTTP_REQUESTS_DURATION_SECONDS, HTTP_REQUESTS_TOTAL,
+};
 
 use crate::{
     api::{authz, identity, sts},
-    health, oidc, trace,
-    var::{HTTP_REQUESTS_DURATION_SECONDS, HTTP_REQUESTS_TOTAL},
-    AppState,
+    health, oidc, trace, AppState,
 };
 
 pub struct AppRouter;
@@ -41,17 +43,28 @@ impl AppRouter {
         // child — `prometheus::gather()` drops childless families, so a
         // scrape between boot and the first API request is empty by
         // design (Prometheus treats it as no data, not an error).
-        let cors_origin = state.config.cors_origin.parse::<HeaderValue>()?;
-        let cors = CorsLayer::new()
+        // CORS: `CORS_ORIGIN=*` (dev default) allows every origin —
+        // no credentials (the CORS spec forbids `*` together with
+        // `allow-credentials`; the SDK authenticates via bearer
+        // headers, which don't need credentials). Any concrete
+        // origin keeps the strict mode: exact match + credentials.
+        let mut cors = CorsLayer::new()
             .expose_headers(ExposeHeaders::list(vec![
                 HeaderName::from_static("x-auth-token"),
                 HeaderName::from_static("traceparent"),
             ]))
             .allow_headers(AllowHeaders::mirror_request())
             .allow_methods(AllowMethods::mirror_request())
-            .allow_origin(cors_origin)
-            .allow_credentials(true)
             .max_age(Duration::from_secs(60) * 60 * 12);
+        if state.config.cors_origin == "*" {
+            cors = cors.allow_origin(AllowOrigin::any());
+        } else {
+            let cors_origin =
+                state.config.cors_origin.parse::<HeaderValue>()?;
+            cors = cors
+                .allow_origin(AllowOrigin::exact(cors_origin))
+                .allow_credentials(true);
+        }
 
         // API surface. Layer order matters: axum layers wrap everything
         // added before them, so the trace-context middleware (added
@@ -195,8 +208,10 @@ impl AppRouter {
                     | "/redirect"
             )
         {
-            return errors::not_found(&format!("no route for {path}"))
-                .into_response();
+            return AppError::from(errors::not_found(&format!(
+                "no route for {path}",
+            )))
+            .into_response();
         }
         let web_dir =
             ServeDir::new("dist").fallback(ServeFile::new("dist/index.html"));

@@ -1,6 +1,6 @@
 pub(crate) mod reg;
 
-use anyhow::Result;
+use crate::Result;
 
 pub trait Matcher {
     fn matches(

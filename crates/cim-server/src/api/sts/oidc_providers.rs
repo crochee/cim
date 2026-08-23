@@ -3,10 +3,11 @@
 //! evaluated over assertion claims and the role that may be assumed on
 //! Allow.
 
-use axum::{extract::Path, response::Response, routing::get, Json, Router};
+use axum::{response::Response, routing::get, Json, Router};
 use http::StatusCode;
 
-use cim_slo::{errors, next_id, Result};
+use crate::error::Result;
+use cim_slo::{errors, next_id};
 use cim_storage::{
     oidc_provider::{Content, ListParams, OidcProvider},
     Interface, WatchInterface, ID,
@@ -16,7 +17,7 @@ use crate::{
     api::list_watch,
     auth::Info,
     services::authorization::account_context,
-    valid::{ListWatch, Valid},
+    valid::{ListWatch, Valid, ValidPath},
     AppState,
 };
 
@@ -85,7 +86,7 @@ async fn list_provider(
 async fn get_provider(
     mut info: Info,
     app: AppState,
-    Path(id): Path<String>,
+    ValidPath(id): ValidPath<String>,
 ) -> Result<Json<OidcProvider>> {
     let target = info.default_account();
     info.is_allow(&app, account_context(&target)).await?;
@@ -100,7 +101,7 @@ async fn get_provider(
 async fn delete_provider(
     mut info: Info,
     app: AppState,
-    Path(id): Path<String>,
+    ValidPath(id): ValidPath<String>,
 ) -> Result<StatusCode> {
     let target = info.default_account();
     info.is_allow(&app, account_context(&target)).await?;
@@ -115,7 +116,7 @@ async fn delete_provider(
 async fn put_provider(
     mut info: Info,
     app: AppState,
-    Path(id): Path<String>,
+    ValidPath(id): ValidPath<String>,
     Valid(Json(content)): Valid<Json<Content>>,
 ) -> Result<StatusCode> {
     let target = info.default_account();

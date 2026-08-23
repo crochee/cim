@@ -5,8 +5,8 @@
 //! rotate on PUT, audit is list-only) extend or trim the generated impl.
 
 use crate::client::CimClient;
-use crate::error::SdkResult;
 use crate::types::*;
+use crate::Result;
 
 macro_rules! crud_resource {
     ($(#[$meta:meta])* $name:ident, $entity:ty, $content:ty, $params:ty, $path:expr) => {
@@ -22,7 +22,7 @@ macro_rules! crud_resource {
             }
 
             /// List (optionally filtered/paginated) entities.
-            pub async fn list(&self, params: $params) -> SdkResult<ListResult<$entity>> {
+            pub async fn list(&self, params: $params) -> Result<ListResult<$entity>> {
                 self.client
                     .get_json::<_, _>($path, Some(&params))
                     .await
@@ -30,24 +30,24 @@ macro_rules! crud_resource {
 
             /// Create an entity; returns the new id (+ credentials where
             /// the server returns them).
-            pub async fn create(&self, content: $content) -> SdkResult<Created> {
+            pub async fn create(&self, content: $content) -> Result<Created> {
                 self.client.post_json($path, &content).await
             }
 
             /// Fetch one entity by id.
-            pub async fn get(&self, id: &str) -> SdkResult<$entity> {
+            pub async fn get(&self, id: &str) -> Result<$entity> {
                 let path = format!("{}/{}", $path, encode_path(id));
                 self.client.get_json::<_, ()>(&path, None).await
             }
 
             /// Replace an entity (full-content PUT).
-            pub async fn update(&self, id: &str, content: $content) -> SdkResult<()> {
+            pub async fn update(&self, id: &str, content: $content) -> Result<()> {
                 let path = format!("{}/{}", $path, encode_path(id));
                 self.client.put_json::<(), _>(&path, &content).await
             }
 
             /// Delete an entity by id.
-            pub async fn remove(&self, id: &str) -> SdkResult<()> {
+            pub async fn remove(&self, id: &str) -> Result<()> {
                 let path = format!("{}/{}", $path, encode_path(id));
                 self.client.delete(&path).await
             }
@@ -172,7 +172,7 @@ impl ServiceAccounts<'_> {
         &self,
         id: &str,
         content: ServiceAccountContent,
-    ) -> SdkResult<SecretRotation> {
+    ) -> Result<SecretRotation> {
         let path = format!("/apis/v1/service_accounts/{}", encode_path(id));
         self.client.put_json(&path, &content).await
     }
@@ -184,7 +184,7 @@ impl PolicyRoles<'_> {
         &self,
         policy_id: &str,
         role_id: &str,
-    ) -> SdkResult<Created> {
+    ) -> Result<Created> {
         self.create(PolicyRoleContent {
             policy_id: policy_id.to_string(),
             role_id: role_id.to_string(),
@@ -200,7 +200,7 @@ impl RoleAssignments<'_> {
         role_id: &str,
         principal_type: PrincipalType,
         principal_id: &str,
-    ) -> SdkResult<Created> {
+    ) -> Result<Created> {
         self.create(RoleAssignmentContent {
             role_id: role_id.to_string(),
             principal_type: Some(principal_type),
@@ -226,7 +226,7 @@ impl<'a> AuditEvents<'a> {
     pub async fn list(
         &self,
         params: AuditListParams,
-    ) -> SdkResult<ListResult<AuditEvent>> {
+    ) -> Result<ListResult<AuditEvent>> {
         self.client
             .get_json::<_, _>("/apis/v1/audit_events", Some(&params))
             .await

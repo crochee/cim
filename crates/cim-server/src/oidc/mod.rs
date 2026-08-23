@@ -328,7 +328,7 @@ pub async fn valid_scope<C: Interface<T = client::Client>>(
                     ..Default::default()
                 };
                 if let Err(err) = client_store.get(&mut client_value).await {
-                    if err.eq(&errors::not_found("")) {
+                    if matches!(err, errors::Error::NotFound { .. }) {
                         invalid_scopes.push(scope.clone());
                     }
                     return Err(err);

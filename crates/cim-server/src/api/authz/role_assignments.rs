@@ -1,10 +1,11 @@
 //! Role assignments: principal (user / group / service account) ->
 //! role, the only path roles reach principals.
 
-use axum::{extract::Path, response::Response, routing::get, Json, Router};
+use axum::{response::Response, routing::get, Json, Router};
 use http::StatusCode;
 
-use cim_slo::{errors, next_id, Result};
+use crate::error::Result;
+use cim_slo::{errors, next_id};
 use cim_storage::{
     role_assignment::{Content, ListParams, RoleAssignment},
     Interface, WatchInterface, ID,
@@ -14,7 +15,7 @@ use crate::{
     api::list_watch,
     auth::Info,
     services::authorization::account_context,
-    valid::{ListWatch, Valid},
+    valid::{ListWatch, Valid, ValidPath},
     AppState,
 };
 
@@ -90,7 +91,7 @@ async fn list_role_assignment(
 async fn get_role_assignment(
     mut info: Info,
     app: AppState,
-    Path(id): Path<String>,
+    ValidPath(id): ValidPath<String>,
 ) -> Result<Json<RoleAssignment>> {
     let target = info.default_account();
     info.is_allow(&app, account_context(&target)).await?;
@@ -105,7 +106,7 @@ async fn get_role_assignment(
 async fn delete_role_assignment(
     mut info: Info,
     app: AppState,
-    Path(id): Path<String>,
+    ValidPath(id): ValidPath<String>,
 ) -> Result<StatusCode> {
     let target = info.default_account();
     info.is_allow(&app, account_context(&target)).await?;
@@ -120,7 +121,7 @@ async fn delete_role_assignment(
 async fn put_role_assignment(
     mut info: Info,
     app: AppState,
-    Path(id): Path<String>,
+    ValidPath(id): ValidPath<String>,
     Valid(Json(content)): Valid<Json<Content>>,
 ) -> Result<StatusCode> {
     let target = info.default_account();

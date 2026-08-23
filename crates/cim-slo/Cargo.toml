@@ -4,25 +4,23 @@ version.workspace = true
 edition.workspace = true
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-[features]
-default = []
-
-axum-resp = ["axum", "tracing", "serde_json", "askama"]
-
 [dependencies]
-serde_json = { workspace = true, optional = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
 chrono = { workspace = true }
-anyhow = { workspace = true }
 validator = { workspace = true }
 regex = { workspace = true }
-tracing = { workspace = true, optional = true }
-axum = { workspace = true, optional = true }
-askama = { workspace = true, optional = true }
-http = { workspace = true }
 rand = { workspace = true }
+# The unified error enum's `From<reqwest::Error>` classifier keeps
+# the reqwest failure surface (transport vs decode) typed on the
+# `Transport` / `Parse` variants; the original error rides along
+# as the `source` chain.
+reqwest = { workspace = true }
+# `From<sqlx::Error>` / `From<sqlx::migrate::MigrateError>` feed
+# the `Database` variant so storage callers can pattern-match the
+# underlying DB error via the source chain.
+sqlx = { workspace = true }
 
 lazy_static = { workspace = true }
-backtrace = "0.3"
-thiserror = "2.0"
 sonyflake = "0.5"
 rust-argon2 = "3.0"

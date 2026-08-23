@@ -66,6 +66,8 @@ opentelemetry-otlp = { version = "0.32", default-features = false, features = [
 tracing-opentelemetry = { version = "0.33", default-features = false }
 prometheus = { version = "0.14", default-features = false }
 anyhow = { version = "1.0", features = ["backtrace"] }
+thiserror = "2.0"
+dotenvy = "0.15"
 serde_json = { version = "1.0", features = ["raw_value"] }
 serde = { version = "1.0", features = ["derive"] }
 tempfile = "3.27"
@@ -74,7 +76,7 @@ validator = { version = "0.21", features = ["derive"] }
 regex = "1.13"
 mockall = "0.15"
 async-trait = "0.1"
-axum = { version = "0.8", features = ["tracing", "ws"] }
+axum = { version = "0.8", features = ["tracing"] }
 futures-util = { version = "0.3", default-features = false, features = [
   "alloc",
 ] }

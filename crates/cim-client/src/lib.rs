@@ -22,14 +22,14 @@
 //! ```
 
 mod client;
-mod error;
 mod resources;
 mod session;
 mod tokens;
 mod types;
 
+pub use cim_slo::errors::Error;
+pub use cim_slo::Result;
 pub use client::CimClient;
-pub use error::{CimError, SdkResult};
 pub use resources::{
     Accounts, AuditEvents, GroupUsers, Groups, OidcProviders, Policies,
     PolicyRoles, Revocations, RoleAssignments, Roles, ServiceAccounts, Users,

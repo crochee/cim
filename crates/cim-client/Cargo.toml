@@ -5,6 +5,7 @@ version.workspace = true
 description = "Async Rust client SDK for the cim identity & access management server"
 
 [dependencies]
+cim-slo.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }

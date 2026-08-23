@@ -11,7 +11,6 @@ version.workspace = true
 # (minimal, default-features = false).
 
 [dependencies]
-anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
@@ -19,6 +18,9 @@ opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
 opentelemetry-otlp.workspace = true
 tracing-opentelemetry.workspace = true
+prometheus.workspace = true
+lazy_static.workspace = true
+cim-slo.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

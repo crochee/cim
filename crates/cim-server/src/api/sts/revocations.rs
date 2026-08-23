@@ -1,5 +1,4 @@
 use axum::{
-    extract::Path,
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
@@ -7,13 +6,14 @@ use axum::{
 use chrono::Utc;
 use http::StatusCode;
 
-use cim_slo::{errors, next_id, Result};
+use crate::error::Result;
+use cim_slo::{errors, next_id};
 use cim_storage::{revocation, revocation::Revocation, Interface, ID};
 
 use crate::{
     auth::Info,
     services::authorization::account_context,
-    valid::{ListWatch, Valid},
+    valid::{ListWatch, Valid, ValidPath},
     AppState,
 };
 
@@ -71,7 +71,7 @@ async fn list_revocation(
 async fn get_revocation(
     mut info: Info,
     app: AppState,
-    Path(id): Path<String>,
+    ValidPath(id): ValidPath<String>,
 ) -> Result<Json<Revocation>> {
     let target = info.default_account();
     info.is_allow(&app, account_context(&target)).await?;
@@ -86,7 +86,7 @@ async fn get_revocation(
 async fn delete_revocation(
     mut info: Info,
     app: AppState,
-    Path(id): Path<String>,
+    ValidPath(id): ValidPath<String>,
 ) -> Result<StatusCode> {
     let target = info.default_account();
     info.is_allow(&app, account_context(&target)).await?;
@@ -101,7 +101,7 @@ async fn delete_revocation(
 async fn put_revocation(
     mut info: Info,
     app: AppState,
-    Path(id): Path<String>,
+    ValidPath(id): ValidPath<String>,
     Valid(Json(content)): Valid<Json<revocation::Content>>,
 ) -> Result<StatusCode> {
     let target = info.default_account();
@@ -129,8 +129,8 @@ async fn list_watch_direct(
             app.store.revocation.list(&opts, &mut list).await?;
             Ok(Json(list).into_response())
         }
-        ListWatch::Watch(_) | ListWatch::Ws(_) => {
-            Err(errors::bad_request("revocations do not support watch"))
+        ListWatch::Watch(_) => {
+            Err(errors::bad_request("revocations do not support watch").into())
         }
     }
 }

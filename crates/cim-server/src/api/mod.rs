@@ -12,20 +12,19 @@ pub mod sts;
 
 use std::convert::Infallible;
 
+use crate::error::Result;
 use async_stream::stream;
 use axum::{
-    extract::ws::Message,
     response::{sse::Event as SseEvent, IntoResponse, Response, Sse},
     Json,
 };
-use cim_slo::Result;
 use cim_storage::{Event, List, WatchInterface};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 
 use crate::{shutdown_signal, valid::ListWatch};
 
-/// Shared list handler: plain JSON list, SSE watch (`?watch=true`) or
-/// WebSocket stream. `filter` returns true to *skip* an event.
+/// Shared list handler: plain JSON list or SSE watch
+/// (`?watch=true`). `filter` returns true to *skip* an event.
 #[allow(clippy::too_many_arguments)]
 pub async fn list_watch<W, F>(
     store: W,
@@ -73,59 +72,6 @@ where
                 stream.map(|v| -> std::result::Result<_, Infallible> { Ok(v) }),
             )
             .into_response())
-        }
-        ListWatch::Ws((ws, opts)) => {
-            Ok(ws.on_upgrade(move |socket| async move {
-                let (wtx, wrx) = std::sync::mpsc::channel::<Event<W::T>>();
-                let _remove = store.watch(0, move |event: Event<W::T>| {
-                    let result = event.get();
-                    if filter(result, &opts) {
-                        return;
-                    }
-                    wtx.send(event).unwrap();
-                });
-                let (mut sender, mut receiver) = socket.split();
-                let mut send_task = tokio::spawn(async move {
-                    while let Ok(item) = wrx.recv() {
-                        let data = serde_json::to_vec(&item).unwrap();
-                        if sender
-                            .send(Message::Binary(data.into()))
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                });
-                let mut recv_task = tokio::spawn(async move {
-                    loop {
-                        tokio::select! {
-                        msg = receiver.next() => {
-                        if let Some(msg) = msg {
-                            if let Ok(msg) = msg {
-                                if let Message::Close(_) = msg {
-                                break;
-                                }
-                            } else {
-                                break;
-                            }
-                        }
-                        },
-                        _ = shutdown_signal() => {
-                            break;
-                        }
-                        }
-                    }
-                });
-                tokio::select! {
-                    _ = (&mut send_task) => {
-                        recv_task.abort();
-                    },
-                    _ = (&mut recv_task) => {
-                        send_task.abort();
-                    }
-                }
-            }))
         }
     }
 }

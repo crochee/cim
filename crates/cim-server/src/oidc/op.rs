@@ -11,7 +11,8 @@ use chrono::{Duration, Utc};
 use http::{header, HeaderMap, StatusCode};
 use serde::{Deserialize, Serialize};
 
-use cim_slo::{errors, Result};
+use crate::error::Result;
+use cim_slo::errors;
 use cim_storage::{Interface, List};
 
 use crate::{
@@ -162,9 +163,7 @@ fn resolve_client(
     let secret = form.1.or_else(|| basic.as_ref().map(|(_, s)| s.clone()));
     match (id, secret) {
         (Some(id), Some(secret)) => Ok((id, secret)),
-        _ => Err(errors::bad_request(
-            "missing client credentials: use client_secret_post or client_secret_basic",
-        )),
+        _ => Err(errors::bad_request("missing client credentials: use client_secret_post or client_secret_basic",).into()),
     }
 }
 
@@ -315,7 +314,8 @@ async fn token_handler(
             return Err(errors::bad_request(
                 format!("unknown grant type: {}", grant_opts.grant_type)
                     .as_str(),
-            ))
+            )
+            .into())
         }
     };
     let mut headers = HeaderMap::new();
@@ -336,7 +336,7 @@ async fn userinfo(
         .is_revoked(&claims.jti, Utc::now().timestamp())
         .await?
     {
-        return Err(errors::forbidden("token has been revoked"));
+        return Err(errors::forbidden("token has been revoked").into());
     }
     Ok(Json(claims))
 }

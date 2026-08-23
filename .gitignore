@@ -21,3 +21,6 @@ tsconfig.tsbuildinfo
 # Production web bundle (built into /dist by `make web-build`, emitted
 # from frontend/cim-web with outDir pointing at the repo root)
 /dist
+
+# Local dev runtime artifacts (logs written by `make dev`)
+/.dev

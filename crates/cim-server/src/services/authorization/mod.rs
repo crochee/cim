@@ -94,7 +94,7 @@ fn check_permissions<M: Matcher>(
         let resource_ok = matcher
             .matcher()
             .matches('<', '>', vec![resource_re], &input.resource)
-            .map_err(errors::anyhow)?;
+            .map_err(errors::any)?;
         if !resource_ok {
             continue;
         }
@@ -115,7 +115,7 @@ fn check_permissions<M: Matcher>(
             let ok = matcher
                 .matcher()
                 .matches('<', '>', vec![action_re], &input.action)
-                .map_err(errors::anyhow)?;
+                .map_err(errors::any)?;
             if ok {
                 return Ok(());
             }

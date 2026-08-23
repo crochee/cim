@@ -2,12 +2,13 @@
 //! service-to-service authentication. The client secret is generated
 //! server-side and shown exactly once (create or rotate).
 
-use axum::{extract::Path, response::Response, routing::get, Json, Router};
+use axum::{response::Response, routing::get, Json, Router};
 use http::StatusCode;
 use rand::distr::SampleString;
 use serde::Serialize;
 
-use cim_slo::{errors, next_id, Result};
+use crate::error::Result;
+use cim_slo::{errors, next_id};
 use cim_storage::{
     service_account::{Content, ListParams, ServiceAccount},
     Interface, WatchInterface,
@@ -17,7 +18,7 @@ use crate::{
     api::list_watch,
     auth::Info,
     services::authorization::account_context,
-    valid::{ListWatch, Valid},
+    valid::{ListWatch, Valid, ValidPath},
     AppState,
 };
 
@@ -120,7 +121,7 @@ async fn list_service_account(
 async fn get_service_account(
     mut info: Info,
     app: AppState,
-    Path(id): Path<String>,
+    ValidPath(id): ValidPath<String>,
 ) -> Result<Json<ServiceAccount>> {
     let mut result = ServiceAccount {
         id: id.clone(),
@@ -135,7 +136,7 @@ async fn get_service_account(
 async fn delete_service_account(
     mut info: Info,
     app: AppState,
-    Path(id): Path<String>,
+    ValidPath(id): ValidPath<String>,
 ) -> Result<StatusCode> {
     let mut result = ServiceAccount {
         id: id.clone(),
@@ -152,7 +153,7 @@ async fn delete_service_account(
 async fn put_service_account(
     mut info: Info,
     app: AppState,
-    Path(id): Path<String>,
+    ValidPath(id): ValidPath<String>,
     Valid(Json(content)): Valid<Json<Content>>,
 ) -> Result<Json<Created>> {
     let mut result = ServiceAccount {

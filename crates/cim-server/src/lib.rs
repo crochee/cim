@@ -2,13 +2,14 @@ pub mod api;
 mod app;
 pub mod auth;
 mod config;
+pub mod error;
 mod health;
 pub mod oidc;
 mod routes;
 pub mod services;
+mod template;
 mod trace;
 mod valid;
-mod var;
 mod version;
 
 #[cfg(target_env = "msvc")]

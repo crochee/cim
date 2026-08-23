@@ -5,7 +5,7 @@ use http::StatusCode;
 use serde::Deserialize;
 use validator::Validate;
 
-use cim_slo::Result;
+use crate::error::Result;
 
 use crate::{
     auth::Info,

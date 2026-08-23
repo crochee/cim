@@ -1,11 +1,12 @@
 use std::num::NonZeroUsize;
 use std::{cmp::Ordering, sync::Mutex};
 
-use anyhow::{Context, Result};
 use lru::LruCache;
 use regex::Regex;
 
 use super::Matcher;
+use crate::Result;
+use cim_slo::errors::Error;
 
 pub struct Regexp {
     lru: Mutex<LruCache<String, Regex>>,
@@ -15,7 +16,8 @@ impl Regexp {
     pub fn new(cache_size: usize) -> Result<Self> {
         Ok(Self {
             lru: Mutex::new(lru::LruCache::new(
-                NonZeroUsize::new(cache_size).context("invalid cache size")?,
+                NonZeroUsize::new(cache_size)
+                    .ok_or_else(Error::invalid_cache_size)?,
             )),
         })
     }
@@ -37,8 +39,10 @@ impl Matcher for Regexp {
                 continue;
             }
             {
-                let mut rlru =
-                    self.lru.lock().map_err(|err| anyhow::anyhow!("{err}"))?;
+                let mut rlru = self
+                    .lru
+                    .lock()
+                    .map_err(|err| Error::cache_lock(err.to_string()))?;
                 if let Some(reg) = rlru.get(h) {
                     if reg.is_match(needle) {
                         return Ok(true);
@@ -48,11 +52,12 @@ impl Matcher for Regexp {
             };
 
             let pattern = build_regex(h, delimiter_start, delimiter_end)?;
-            let reg =
-                Regex::new(pattern.as_str()).context("build regex error")?;
+            let reg = Regex::new(pattern.as_str()).map_err(Error::from)?;
             {
-                let mut wlru =
-                    self.lru.lock().map_err(|err| anyhow::anyhow!("{err}"))?;
+                let mut wlru = self
+                    .lru
+                    .lock()
+                    .map_err(|err| Error::cache_lock(err.to_string()))?;
                 wlru.put(h.to_owned(), reg.clone());
             };
 
@@ -81,7 +86,7 @@ fn delimiter_indices(
             level -= 1;
             match level.cmp(&0) {
                 Ordering::Less => {
-                    return Err(anyhow::anyhow!("Unbalanced braces in {}", s));
+                    return Err(Error::unbalanced_braces(s.to_owned()));
                 }
                 Ordering::Equal => {
                     idxs.push(idx);
@@ -92,7 +97,7 @@ fn delimiter_indices(
         }
     }
     if level != 0 {
-        return Err(anyhow::anyhow!("Unbalanced braces in {}", s));
+        return Err(Error::unbalanced_braces(s.to_owned()));
     }
     Ok(idxs)
 }
@@ -112,56 +117,36 @@ fn build_regex(
         }
         let temp_id = match idx.get(i) {
             Some(v) => v.to_owned(),
-            None => {
-                return Err(anyhow::anyhow!(format!(
-                    "not index {} in {:?}",
-                    i, idx
-                )))
-            }
+            None => return Err(Error::missing_index(i, idx.clone())),
         };
         let raw = match tpl.get(end..temp_id) {
             Some(v) => v,
             None => {
-                return Err(anyhow::anyhow!(
-                    "not index {} to {} in {:?}",
-                    end,
-                    temp_id,
-                    tpl
-                ))
+                return Err(Error::invalid_range(end, temp_id, tpl.to_owned()))
             }
         };
 
         end = match idx.get(i + 1) {
             Some(v) => v.to_owned(),
-            None => {
-                return Err(anyhow::anyhow!("not index {} in {:?}", i + 1, idx))
-            }
+            None => return Err(Error::missing_index(i + 1, idx.clone())),
         };
         let patt = match tpl.get(temp_id + 1..end - 1) {
             Some(v) => v,
             None => {
-                return Err(anyhow::anyhow!(
-                    "not index {} to {} in {:?}",
+                return Err(Error::invalid_range(
                     temp_id + 1,
                     end - 1,
-                    tpl
+                    tpl.to_owned(),
                 ))
             }
         };
         buffer.push_str(format!("{}({})", regex::escape(raw), patt).as_str());
-        Regex::new(format!("^{}$", patt).as_str())
-            .context("build regex error")?;
+        Regex::new(format!("^{}$", patt).as_str()).map_err(Error::from)?;
         i += 2;
     }
     let raw = match tpl.get(end..) {
         Some(v) => v,
-        None => {
-            return Err(anyhow::anyhow!(
-                "not index {} to end in {:?}",
-                end,
-                tpl
-            ))
-        }
+        None => return Err(Error::invalid_range_to_end(end, tpl.to_owned())),
     };
     buffer.push_str(regex::escape(raw).as_str());
     buffer.push('$');

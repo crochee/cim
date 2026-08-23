@@ -8,7 +8,8 @@ use axum::{extract::RawForm, routing::post, Json, Router};
 use http::HeaderMap;
 use serde::Deserialize;
 
-use cim_slo::{crypto::password, errors, Result};
+use crate::error::Result;
+use cim_slo::{crypto::password, errors};
 use cim_storage::service_account::ServiceAccount;
 use cim_storage::Interface;
 
@@ -44,7 +45,8 @@ async fn token(
         if grant != "client_credentials" {
             return Err(errors::bad_request(
                 "only client_credentials is supported here",
-            ));
+            )
+            .into());
         }
     }
     let (client_id, client_secret) = match (opts.client_id, opts.client_secret)
@@ -63,11 +65,11 @@ async fn token(
     };
     app.store.service_account.get(&mut account).await?;
     if account.status == 0 {
-        return Err(errors::forbidden("service account is disabled"));
+        return Err(errors::forbidden("service account is disabled").into());
     }
     // argon2 verify against the stored credential hash.
     if !password::verify(&account.credential, &client_secret, "")? {
-        return Err(errors::forbidden("invalid service credentials"));
+        return Err(errors::forbidden("invalid service credentials").into());
     }
 
     // No client_id claim: that maps to OAuth clients. The subject alone

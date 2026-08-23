@@ -14,7 +14,8 @@ use parking_lot::Mutex;
 use serde_json::json;
 use tokio::net::TcpListener;
 
-use cim_client::{CimClient, CimError, SessionManager};
+use cim_client::{CimClient, SessionManager};
+use cim_slo::errors::Error;
 
 /// Tokens accepted by /apis/v1/**. Empty ⇒ everything 401s.
 type ValidTokens = Arc<Mutex<Vec<String>>>;
@@ -220,7 +221,7 @@ async fn dead_session_lifts_the_error_envelope() {
         .expect_err("dead session must surface the envelope");
     assert!(err.is_unauthorized(), "expected 401, got {err}");
     match &err {
-        CimError::Api { code, message, .. } => {
+        Error::Api { code, message, .. } => {
             assert_eq!(code, "1010003");
             assert_eq!(message, "expired");
         }

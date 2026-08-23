@@ -10,7 +10,6 @@ cim-slo = { workspace = true }
 cim-pim = { workspace = true }
 cim-watch = { workspace = true }
 
-anyhow = { workspace = true }
 async-trait = { workspace = true }
 chrono = { workspace = true }
 serde = { workspace = true }

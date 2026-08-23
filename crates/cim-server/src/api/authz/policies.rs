@@ -1,7 +1,8 @@
-use axum::{extract::Path, response::Response, routing::get, Json, Router};
+use axum::{response::Response, routing::get, Json, Router};
 use http::StatusCode;
 
-use cim_slo::{errors, next_id, Result};
+use crate::error::Result;
+use cim_slo::{errors, next_id};
 use cim_storage::{
     policy::{Content, ListParams, Policy},
     Interface, WatchInterface, ID,
@@ -10,7 +11,7 @@ use cim_storage::{
 use crate::{
     auth::Info,
     services::authorization::account_context,
-    valid::{ListWatch, Valid},
+    valid::{ListWatch, Valid, ValidPath},
     AppState,
 };
 
@@ -80,7 +81,7 @@ async fn list_policy(
 async fn get_policy(
     mut info: Info,
     app: AppState,
-    Path(id): Path<String>,
+    ValidPath(id): ValidPath<String>,
 ) -> Result<Json<Policy>> {
     let mut result = Policy {
         id: id.clone(),
@@ -101,7 +102,7 @@ async fn get_policy(
 async fn delete_policy(
     mut info: Info,
     app: AppState,
-    Path(id): Path<String>,
+    ValidPath(id): ValidPath<String>,
 ) -> Result<StatusCode> {
     let mut result = Policy {
         id: id.clone(),
@@ -123,7 +124,7 @@ async fn delete_policy(
 async fn put_policy(
     mut info: Info,
     app: AppState,
-    Path(id): Path<String>,
+    ValidPath(id): ValidPath<String>,
     Valid(Json(content)): Valid<Json<Content>>,
 ) -> Result<StatusCode> {
     let mut result = Policy {

@@ -9,7 +9,6 @@ use sqlx::MySqlPool;
 use tracing::info;
 
 use cim_pim::{Pim, Regexp};
-use cim_slo::errors;
 
 use crate::{
     oidc::{
@@ -82,8 +81,8 @@ impl App {
 }
 
 /// Every store the server touches, grouped by domain. Entities are
-/// wrapped in [`cim_storage::WatchStore`] when they support the
-/// SSE/WebSocket watch API.
+/// wrapped in [`cim_storage::WatchStore`] when they support the SSE
+/// watch API.
 pub struct Store {
     // identity
     pub user: cim_storage::WatchStore<cim_storage::UserImpl>,
@@ -207,7 +206,7 @@ where
     Self: FromRef<S>,
     S: Send + Sync,
 {
-    type Rejection = errors::WithBacktrace;
+    type Rejection = std::convert::Infallible;
     async fn from_request_parts(
         _: &mut Parts,
         state: &S,

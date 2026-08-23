@@ -15,7 +15,7 @@ path = "src/bin/main.rs"
 [dependencies]
 cim-pim = { workspace = true }
 cim-storage = { workspace = true }
-cim-slo = { workspace = true, features = ["axum-resp"] }
+cim-slo = { workspace = true }
 cim-telemetry = { workspace = true }
 
 clap = { workspace = true }
@@ -42,6 +42,7 @@ tokio = { workspace = true, features = ["full"] }
 axum-extra = { version = "0.12", features = ["typed-header"] }
 tower = { version = "0.5", features = ["full"] }
 tower-http = { version = "0.7", features = ["trace", "cors", "fs"] }
+dotenvy = { workspace = true }
 uuid = { workspace = true }
 prometheus = { workspace = true }
 lazy_static = { workspace = true }
@@ -55,6 +56,8 @@ async-stream = { version = "0.3" }
 
 [dev-dependencies]
 mockall = { workspace = true }
+parking_lot = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 jemallocator = { version = "0.7", package = "tikv-jemallocator" }

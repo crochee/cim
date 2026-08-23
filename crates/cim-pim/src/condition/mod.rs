@@ -6,11 +6,12 @@ pub(crate) mod string_cmp;
 pub(crate) mod string_match;
 pub(crate) mod time_cmp;
 
-use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::req::Request;
+use crate::Result;
+use cim_slo::errors::Error;
 
 #[derive(Debug, Deserialize, Serialize, Clone, utoipa::ToSchema)]
 pub struct JsonCondition {
@@ -34,44 +35,50 @@ impl JsonCondition {
         match self.jtype.as_str() {
             "StringCmp" => {
                 let result: string_cmp::StringCmp =
-                    serde_json::from_str(self.options.get())
-                        .context("Could not parse StringCmp")?;
+                    serde_json::from_str(self.options.get()).map_err(
+                        |source| Error::parse_condition("StringCmp", source),
+                    )?;
                 Ok(Box::new(result))
             }
             "StringMatch" => {
                 let result: string_match::StringMatch =
-                    serde_json::from_str(self.options.get())
-                        .context("Could not parse StringMatch")?;
+                    serde_json::from_str(self.options.get()).map_err(
+                        |source| Error::parse_condition("StringMatch", source),
+                    )?;
                 Ok(Box::new(result))
             }
             "CIDR" => {
-                let result: cidr::Cidr =
-                    serde_json::from_str(self.options.get())
-                        .context("Could not parse Cidr")?;
+                let result: cidr::Cidr = serde_json::from_str(
+                    self.options.get(),
+                )
+                .map_err(|source| Error::parse_condition("Cidr", source))?;
                 Ok(Box::new(result))
             }
             "Boolean" => {
-                let result: boolean::Boolean =
-                    serde_json::from_str(self.options.get())
-                        .context("Could not parse Boolean")?;
+                let result: boolean::Boolean = serde_json::from_str(
+                    self.options.get(),
+                )
+                .map_err(|source| Error::parse_condition("Boolean", source))?;
                 Ok(Box::new(result))
             }
             "NumericCmp" => {
                 let result: numeric_cmp::NumericCmp =
-                    serde_json::from_str(self.options.get())
-                        .context("Could not parse NumericCmp")?;
+                    serde_json::from_str(self.options.get()).map_err(
+                        |source| Error::parse_condition("NumericCmp", source),
+                    )?;
                 Ok(Box::new(result))
             }
             "TimeCmp" => {
-                let result: time_cmp::TimeCmp =
-                    serde_json::from_str(self.options.get())
-                        .context("Could not parse TimeCmp")?;
+                let result: time_cmp::TimeCmp = serde_json::from_str(
+                    self.options.get(),
+                )
+                .map_err(|source| Error::parse_condition("TimeCmp", source))?;
                 Ok(Box::new(result))
             }
             "ResourceContains" => {
                 Ok(Box::new(resource_contains::ResourceContains))
             }
-            v => Err(anyhow::anyhow!("Could not find condition type {}", v)),
+            v => Err(Error::unknown_condition_type(v.to_owned())),
         }
     }
 }

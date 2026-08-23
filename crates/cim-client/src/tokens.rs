@@ -1,10 +1,11 @@
 //! OAuth 2.0 / OIDC token endpoint grants (RFC 6749 §3.2) + discovery.
 
 use crate::client::CimClient;
-use crate::error::SdkResult;
 use crate::types::{
     DiscoveryDocument, ExchangeNarrowing, FederationCredentials, TokenResponse,
 };
+use crate::Error;
+use crate::Result;
 
 /// Grants over `POST /token` (plus discovery). All calls are
 /// unauthenticated form POSTs per the OAuth spec.
@@ -18,7 +19,7 @@ impl<'a> Tokens<'a> {
         Self { client }
     }
 
-    pub async fn discovery(&self) -> SdkResult<DiscoveryDocument> {
+    pub async fn discovery(&self) -> Result<DiscoveryDocument> {
         self.client
             .get_json::<_, ()>("/.well-known/openid-configuration", None)
             .await
@@ -32,7 +33,7 @@ impl<'a> Tokens<'a> {
         password: &str,
         client_id: Option<&str>,
         client_secret: Option<&str>,
-    ) -> SdkResult<TokenResponse> {
+    ) -> Result<TokenResponse> {
         let nonce = uuid::Uuid::new_v4().to_string();
         let mut form = vec![
             ("grant_type", "password"),
@@ -51,10 +52,7 @@ impl<'a> Tokens<'a> {
     }
 
     /// Refresh grant with rotation.
-    pub async fn refresh(
-        &self,
-        refresh_token: &str,
-    ) -> SdkResult<TokenResponse> {
+    pub async fn refresh(&self, refresh_token: &str) -> Result<TokenResponse> {
         self.post(vec![
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token),
@@ -67,7 +65,7 @@ impl<'a> Tokens<'a> {
         &self,
         client_id: &str,
         client_secret: &str,
-    ) -> SdkResult<TokenResponse> {
+    ) -> Result<TokenResponse> {
         self.post(vec![
             ("grant_type", "client_credentials"),
             ("client_id", client_id),
@@ -82,7 +80,7 @@ impl<'a> Tokens<'a> {
         &self,
         subject_token: &str,
         narrowing: ExchangeNarrowing,
-    ) -> SdkResult<TokenResponse> {
+    ) -> Result<TokenResponse> {
         let accounts = narrowing.account.as_ref().map(|list| list.join(" "));
         let permissions =
             narrowing.permission.as_ref().map(|list| list.join(" "));
@@ -116,7 +114,7 @@ impl<'a> Tokens<'a> {
     pub async fn jwt_bearer(
         &self,
         assertion: &str,
-    ) -> SdkResult<FederationCredentials> {
+    ) -> Result<FederationCredentials> {
         let response = self
             .client
             .post_form(&[
@@ -125,7 +123,7 @@ impl<'a> Tokens<'a> {
             ])
             .await?;
         let text = response.text().await?;
-        serde_json::from_str(&text).map_err(crate::error::CimError::Parse)
+        serde_json::from_str(&text).map_err(Error::from)
     }
 
     /// Service-account machine token: `POST /v1/internal/token`.
@@ -133,7 +131,7 @@ impl<'a> Tokens<'a> {
         &self,
         client_id: &str,
         client_secret: &str,
-    ) -> SdkResult<TokenResponse> {
+    ) -> Result<TokenResponse> {
         let url = self.client.join("/v1/internal/token", None)?;
         let response = self
             .client
@@ -150,12 +148,12 @@ impl<'a> Tokens<'a> {
             return Err(crate::client::lift_error_response(response).await);
         }
         let text = response.text().await?;
-        serde_json::from_str(&text).map_err(crate::error::CimError::Parse)
+        serde_json::from_str(&text).map_err(Error::from)
     }
 
-    async fn post(&self, form: Vec<(&str, &str)>) -> SdkResult<TokenResponse> {
+    async fn post(&self, form: Vec<(&str, &str)>) -> Result<TokenResponse> {
         let response = self.client.post_form(&form).await?;
         let text = response.text().await?;
-        serde_json::from_str(&text).map_err(crate::error::CimError::Parse)
+        serde_json::from_str(&text).map_err(Error::from)
     }
 }

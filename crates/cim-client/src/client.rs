@@ -6,7 +6,6 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::error::{CimError, SdkResult};
 use crate::resources::{
     Accounts, AuditEvents, GroupUsers, Groups, OidcProviders, Policies,
     PolicyRoles, Revocations, RoleAssignments, Roles, ServiceAccounts, Users,
@@ -14,6 +13,7 @@ use crate::resources::{
 use crate::session::SessionManager;
 use crate::tokens::Tokens;
 use crate::types::AuthzCheck;
+use crate::{Error, Result};
 
 /// One cim server, one optional session, typed access to every resource.
 ///
@@ -38,9 +38,9 @@ pub struct CimClient {
 
 impl CimClient {
     /// Build an anonymous client against `base_url` (the server origin).
-    pub fn new(base_url: &str) -> SdkResult<Self> {
+    pub fn new(base_url: &str) -> Result<Self> {
         let base = reqwest::Url::parse(base_url.trim_end_matches('/'))
-            .map_err(|_| CimError::InvalidBase(base_url.to_string()))?;
+            .map_err(|_| Error::invalid_base(base_url.to_string()))?;
         Ok(Self {
             http: reqwest::Client::new(),
             base,
@@ -120,7 +120,7 @@ impl CimClient {
     // -- authenticated requests ----------------------------------------------
 
     /// PDP check against POST /authz: `true` on 204, `false` on 403.
-    pub async fn check(&self, check: AuthzCheck) -> SdkResult<bool> {
+    pub async fn check(&self, check: AuthzCheck) -> Result<bool> {
         let outcome = self
             .request_json::<(), AuthzCheck>(
                 &reqwest::Method::POST,
@@ -131,13 +131,13 @@ impl CimClient {
             .await;
         match outcome {
             Ok(()) => Ok(true),
-            Err(CimError::Api { status: 403, .. }) => Ok(false),
+            Err(Error::Api { status: 403, .. }) => Ok(false),
             Err(err) => Err(err),
         }
     }
 
     /// GET /userinfo — claims for the current bearer token.
-    pub async fn userinfo(&self) -> SdkResult<Value> {
+    pub async fn userinfo(&self) -> Result<Value> {
         self.request_json::<Value, Value>(
             &reqwest::Method::GET,
             "/userinfo",
@@ -151,7 +151,7 @@ impl CimClient {
         &self,
         path: &str,
         query: Option<&Q>,
-    ) -> SdkResult<T> {
+    ) -> Result<T> {
         let encoded = encode_query(query)?;
         self.request_json::<T, Value>(
             &reqwest::Method::GET,
@@ -169,7 +169,7 @@ impl CimClient {
         &self,
         path: &str,
         body: &B,
-    ) -> SdkResult<T> {
+    ) -> Result<T> {
         self.request_json::<T, B>(
             &reqwest::Method::POST,
             path,
@@ -183,12 +183,12 @@ impl CimClient {
         &self,
         path: &str,
         body: &B,
-    ) -> SdkResult<T> {
+    ) -> Result<T> {
         self.request_json::<T, B>(&reqwest::Method::PUT, path, None, Some(body))
             .await
     }
 
-    pub(crate) async fn delete(&self, path: &str) -> SdkResult<()> {
+    pub(crate) async fn delete(&self, path: &str) -> Result<()> {
         self.request_json::<(), Value>(
             &reqwest::Method::DELETE,
             path,
@@ -209,7 +209,7 @@ impl CimClient {
         path: &str,
         query: Option<String>,
         body: Option<&B>,
-    ) -> SdkResult<T> {
+    ) -> Result<T> {
         let url = self.join(path, query)?;
         let mut retried = false;
         loop {
@@ -241,7 +241,7 @@ impl CimClient {
     pub(crate) async fn post_form(
         &self,
         form: &[(&str, &str)],
-    ) -> SdkResult<reqwest::Response> {
+    ) -> Result<reqwest::Response> {
         let url = self.join("/token", None)?;
         let response = self.http.post(url).form(form).send().await?;
         if !response.status().is_success() {
@@ -254,11 +254,11 @@ impl CimClient {
         &self,
         path: &str,
         query: Option<String>,
-    ) -> SdkResult<reqwest::Url> {
+    ) -> Result<reqwest::Url> {
         let mut url = self
             .base
             .join(path.trim_start_matches('/'))
-            .map_err(|_| CimError::InvalidBase(path.to_string()))?;
+            .map_err(|_| Error::invalid_base(path.to_string()))?;
         if let Some(encoded) = query {
             if !encoded.is_empty() {
                 url.set_query(Some(&encoded));
@@ -270,12 +270,12 @@ impl CimClient {
 
 fn encode_query<Q: Serialize + ?Sized>(
     query: Option<&Q>,
-) -> SdkResult<Option<String>> {
+) -> Result<Option<String>> {
     match query {
         None => Ok(None),
         Some(params) => serde_urlencoded::to_string(params)
             .map(Some)
-            .map_err(|err| CimError::Encode(err.to_string())),
+            .map_err(|err| Error::encode(err.to_string())),
     }
 }
 
@@ -284,41 +284,31 @@ fn encode_query<Q: Serialize + ?Sized>(
 /// contract break must never pass silently.
 async fn lift_success<T: DeserializeOwned>(
     response: reqwest::Response,
-) -> SdkResult<T> {
+) -> Result<T> {
     if !response.status().is_success() {
         return Err(lift_error_response(response).await);
     }
     let text = response.text().await?;
     if text.is_empty() {
         return serde_json::from_str("null").map_err(|_| {
-            CimError::UnexpectedBody("expected a body but got 204/empty".into())
+            Error::unexpected_body("expected a body but got 204/empty")
         });
     }
-    serde_json::from_str(&text).map_err(CimError::Parse)
+    serde_json::from_str(&text).map_err(Error::from)
 }
 
-pub(crate) async fn lift_error_response(
-    response: reqwest::Response,
-) -> CimError {
+pub(crate) async fn lift_error_response(response: reqwest::Response) -> Error {
     let status = response.status().as_u16();
     match response.json::<Value>().await {
-        Ok(body) => CimError::Api {
+        Ok(body) => Error::api(
             status,
-            code: body
-                .get("code")
+            body.get("code").and_then(Value::as_str).unwrap_or_default(),
+            body.get("message")
                 .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            message: body
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-        },
-        Err(_) => CimError::Api {
-            status,
-            code: String::new(),
-            message: format!("HTTP {status} with non-JSON body"),
-        },
+                .unwrap_or_default(),
+        ),
+        Err(_) => {
+            Error::api(status, "", format!("HTTP {status} with non-JSON body"))
+        }
     }
 }

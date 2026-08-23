@@ -3,7 +3,10 @@ mod matcher;
 mod req;
 mod statement;
 
-use anyhow::Result;
+use cim_slo::errors::Error;
+
+/// Crate-wide `Result` alias — the unified `cim_slo::Error`.
+pub use cim_slo::Result;
 
 pub use condition::JsonCondition;
 pub use matcher::{reg::Regexp, Matcher};
@@ -58,14 +61,12 @@ impl<M: Matcher> Pim<M> {
                 continue;
             }
             if let Effect::Deny = statement.effect {
-                return Err(anyhow::anyhow!("The request was denied because a statement denied request.Please proofread the policy {:?}",statement));
+                return Err(Error::statement_denied(format!("{statement:?}")));
             }
             allowed = true;
         }
         if !allowed {
-            return Err(anyhow::anyhow!(
-                "The request was denied because no matching statement was found.",
-            ));
+            return Err(Error::no_match());
         }
         Ok(())
     }

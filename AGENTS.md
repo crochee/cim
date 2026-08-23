@@ -114,6 +114,8 @@ cargo clippy --all-targets --all-features --tests --all
 - 所有 Rust 代码必须通过 clippy 检查。
 - 所有 Rust 代码必须通过 `cargo fmt` 格式化。
 - 所有 Rust 代码必须包含测试用例。
+- 所有 Rust lib库只能使用thiserror库进行错误处理。
+- 所有 Rust app应用只能使用anyhow库进行错误处理。
 
 ## 3.7 测试与编译规范
 

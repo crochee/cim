@@ -1,12 +1,13 @@
 //! Audit trail queries. The store is append-only, so this exposes a
 //! plain list (no watch stream).
 
+use crate::error::Result;
 use axum::{
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
-use cim_slo::{errors, Result};
+use cim_slo::errors;
 use cim_storage::audit_event::ListParams;
 
 use cim_storage::Interface;
@@ -35,8 +36,9 @@ async fn list_audit_event(
             app.store.audit.list(&opts, &mut list).await?;
             Ok(Json(list).into_response())
         }
-        ListWatch::Watch(_) | ListWatch::Ws(_) => {
-            Err(errors::bad_request("audit trail does not support watch"))
+        ListWatch::Watch(_) => {
+            Err(errors::bad_request("audit trail does not support watch")
+                .into())
         }
     }
 }
