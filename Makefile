@@ -234,14 +234,40 @@ server-debug-image: ## 构建 server 调试镜像 (distroless cc-debian13:debug-
 .PHONY: server-debug
 server-debug: server-debug-image ## 构建并以调试模式启动 server (:30050), 可 docker exec 进 shell
 	docker rm -f cim-server-debug 2>/dev/null || true
+	@if [ -z "$$DATABASE_URL" ]; then \
+		echo "ERROR: DATABASE_URL 未设置" >&2; \
+		echo "用法: DATABASE_URL=mysql://user:pass@host:3306/db make server-debug" >&2; \
+		exit 1; \
+	fi
+	@# 在 Makefile 层求默认值; 避免 POSIX sh 不展开 $${VAR:-default} 导致字面量进容器
+	$(eval CORS_ORIGIN_EFFECTIVE := $(or $(CORS_ORIGIN),*))
+	$(eval RUN_MIGRATIONS_EFFECTIVE := $(or $(RUN_MIGRATIONS),false))
+	$(eval RUST_LOG_EFFECTIVE := $(or $(RUST_LOG),info,cim_server=debug))
+	@# 准备 /data 临时目录与最小 server.toml (与镜像 CMD -c /data/server.toml 一致).
+	@# 关键: AppConfig 通过 toml::from_str 反序列化, 必填字段 (database_url, cors_origin)
+	@# 缺一即 fail. DATABASE_URL 来自父 shell 注入到 toml (server main.rs:toml-load 路径
+	@# 不会额外从 env 覆盖, 也即 toml 一旦 parse 成功, 值就被冻结为 toml 内容),
+	@# 其他字段均有 serde(default), 留 AppConfig 默认值
+	@mkdir -p /tmp/cim-debug-data && \
+	chmod 0755 /tmp/cim-debug-data && \
+	umask 0 && \
+	{ \
+		echo '# CIM debug config (autogen by make server-debug)'; \
+		printf 'database_url   = "%s"\n' "$$DATABASE_URL"; \
+		echo 'cors_origin    = "*"'; \
+		echo 'run_migrations = false'; \
+	} > /tmp/cim-debug-data/server.toml
+	@echo "  生成的 server.toml 内容:" && cat /tmp/cim-debug-data/server.toml | sed 's/database_url.*=.*/database_url   = "***"/'
 	docker run -d --name cim-server-debug \
 		-p 30050:30050 \
-		-e DATABASE_URL='$$DATABASE_URL' \
-		-e CORS_ORIGIN='*' \
-		-e RUN_MIGRATIONS=false \
-		-e RUST_LOG='$${RUST_LOG:-info,cim_server=debug}' \
+		-v /tmp/cim-debug-data:/data:ro \
+		-e DATABASE_URL \
+		-e CORS_ORIGIN='$(CORS_ORIGIN_EFFECTIVE)' \
+		-e RUN_MIGRATIONS='$(RUN_MIGRATIONS_EFFECTIVE)' \
+		-e RUST_LOG='$(RUST_LOG_EFFECTIVE)' \
 		$(SERVER_DEBUG_IMAGE)
 	@echo "调试容器已启动: cim-server-debug"
+	@echo "临时配置: /tmp/cim-debug-data/server.toml (ro 挂到 /data)"
 	@echo ""
 	@echo "  进去排查    docker exec -it cim-server-debug /busybox/sh"
 	@echo "  查看动态库  docker exec cim-server-debug /busybox/sh -c 'cat /proc/1/maps | head'"
@@ -250,6 +276,7 @@ server-debug: server-debug-image ## 构建并以调试模式启动 server (:3005
 	@echo "  抓进程      docker exec cim-server-debug /busybox/sh -c 'cat /proc/1/status'"
 	@echo "  网络连接    docker exec cim-server-debug /busybox/netstat -tlnp"
 	@echo "  停止        docker rm -f cim-server-debug"
+	@echo "  清理        rm -rf /tmp/cim-debug-data"
 
 .PHONY: server-debug-shell
 server-debug-shell: ## 进入调试容器的交互 shell (/busybox/sh)
