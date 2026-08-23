@@ -271,82 +271,158 @@ it last observed a successful migration with. On every reconcile:
 2. If `cm.version != status.migratedVersion`, treat as "needs migration".
 3. If `cm.version == status.migratedVersion`, do not migrate.
 
-### 5.3.3 Run-migrations-on-start flow
+### 5.3.3 Run-migrations-on-start flow (main container, no initContainer)
 
-When migration is needed, the Operator patches the cim-server Deployment so
-that **only one** server Pod is restarted with:
+The migration runs **inside the main container**: the binary's startup
+sequence is `connect → migrate (if `RUN_MIGRATIONS=true`) → bind axum →
+serve /readyz`. No `initContainer`. The Operator only orchestrates the
+**mount + env + replica count**; the Pod itself is responsible for
+applying migrations when the flag is on.
 
-- the ConfigMap `cim-migrate-files` mounted read-only at `/etc/cim/migrations/`
-- an `initContainer` (same `cim-server` image) that runs migrations **before**
-  the main container starts; the main container starts with
-  `RUN_MIGRATIONS=false` and no migrate logic — its job is purely to serve.
-- The initContainer is a degraded mode of `cim-server` that does **not**
-  bind the axum listener: it runs `Migrator::new("/etc/cim/migrations")
-  .run(&pool).await` against the same MariaDB and exits 0 on success.
+This keeps Pod templates simple (one container, one volume mount when
+migrating) and removes the initContainer injection / stripping state
+machine. sqlx migrate uses an advisory lock, so even if multiple Pods
+race into the migrate code path, only one actually runs DDL — the rest
+acquire the lock, see no pending migrations, and proceed.
 
-Concrete shape (rendered by Operator only on the "migrate run"):
+#### Step-by-step
+
+1. **Detect**: Operator compares
+   `cim-migrate-files.metadata.annotations["cim.crochee.io/migrate-version"]`
+   with `Cim.status.database.migratedVersion`. If `cm.version > status`,
+   set `Cim.status.database.migrationInProgress = true`.
+
+2. **Pin to one replica**:
+   - Record `spec.server.replicas` original value (e.g. 3) into
+     `Cim.status.database.previousReplicas`.
+   - Patch the Deployment: `replicas: 1`. Old Pods (without migrate hook)
+     keep serving until the new Pod becomes ready — but rolling strategy
+     is `maxSurge: 0, maxUnavailable: 1`, so no extra surge Pod is created;
+     the old one is replaced 1-for-1 once the new Pod is ready.
+
+3. **Render the migrate-hook Pod template**:
+   - Add the `migrations` volume from ConfigMap `cim-migrate-files`.
+   - Mount it read-only at `/etc/cim/migrations`.
+   - Set `RUN_MIGRATIONS=true` on the container env.
+   - Set `CIM_MIGRATIONS_DIR=/etc/cim/migrations` (defaults match).
+
+4. **Pod startup** (binary's new startup order):
+   ```
+   load config
+   parse RUN_MIGRATIONS + CIM_MIGRATIONS_DIR
+   open MySql pool
+   if RUN_MIGRATIONS:
+       migrator = Migrator::new(CIM_MIGRATIONS_DIR).await?
+       migrator.run(&pool).await?
+   bind axum listener
+   /readyz: check (_cim_migrations.checksum is current) && (DB reachable)
+   serve forever
+   ```
+
+   `/readyz` returns 503 until the just-applied migration is recorded and
+   the `version >= configmap.version` check passes. This blocks traffic
+   from the Service to the new Pod until it is fully migrated *and*
+   serving.
+
+5. **Observe completion**: the Operator watches the Deployment's Pods and
+   waits for:
+   - one new Pod with `RUN_MIGRATIONS=true` to reach `Ready=True`, AND
+   - `/readyz` answering 200 against the operator's healthcheck
+     (proxied via the in-cluster Service once the Pod is `Ready`), AND
+   - `Cim.status.database.migratedVersion` (read from the cluster via a
+     debug endpoint or an explicit Admin API call to the server:
+     `GET /admin/migrations/applied` returns the highest applied version).
+
+   On all three: patch `Cim.status.database.migratedVersion = cm.version`
+   and clear `migrationInProgress`.
+
+6. **Restore replicas and roll the rest**: the Operator restores
+   `spec.replicas` to `previousReplicas` (e.g. 3). The Deployment now has
+   `maxSurge: 1, maxUnavailable: 0` and the **migrate hook is removed**
+   from the Pod template at the same time:
+
+   - `RUN_MIGRATIONS=false`,
+   - the `migrations` volume is dropped,
+   - the `migrations` volumeMount is dropped.
+
+   Subsequent Pods come up with `RUN_MIGRATIONS=false` and no ConfigMap
+   mount — they only serve traffic. sqlx migrate is not invoked.
+
+7. **Crash handling**: if the migrate Pod fails (DDL error, schema
+   mismatch), it `CrashLoopBackOff`s. The Operator observes
+   `migrationInProgress=true && readyReplicas==0 &&
+   crashLoopBackOff>threshold`, sets
+   `Cim.status.phase=Degraded`,
+   `conditions[type=MigrationReady].status=False, reason=MigrationFailed`,
+   halts further reconciliation, and emits a metric. The user inspects
+   the Pod logs, fixes the migration `.sql`, and bumps the ConfigMap
+   version annotation to retrigger.
+
+#### Why no initContainer
+
+- Pod template stays a single container; the Operator doesn't need to
+  inject / strip initContainers — only an env var and an optional
+  volume mount.
+- The migration logic is one Rust function called once at startup,
+  guarded by `RUN_MIGRATIONS`. Same code path used by local dev.
+- `/readyz` provides natural backpressure: the Service won't route to a
+  partially-migrated Pod. The Operator's `replicas: 1` snapshot keeps
+  the cluster in a known-good state during the brief window.
+
+#### Operator-reconciled Pod template (state during migration)
 
 ```yaml
 spec:
+  replicas: 1                                 # pinned by Operator (§5.3.3 step 2)
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 0, maxUnavailable: 1 }
   template:
     spec:
       volumes:
         - name: migrations
           configMap:
             name: cim-migrate-files
-      initContainers:
-        - name: migrate
+      containers:
+        - name: server
           image: cim-server:0.1.0
-          imagePullPolicy: IfNotPresent
-          command: ["/usr/local/bin/server"]
-          args:
-            - "--config"
-            - "/etc/cim/server.toml"
-            - "--run-migrations-only"   # new flag: migrate then exit
-            - "--migrations-dir"
-            - "/etc/cim/migrations"
           env:
             - { name: RUN_MIGRATIONS, value: "true" }
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 65532
-            runAsGroup: 65532
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities: { drop: ["ALL"] }
+            - { name: CIM_MIGRATIONS_DIR, value: "/etc/cim/migrations" }
           volumeMounts:
             - name: migrations
               mountPath: /etc/cim/migrations
               readOnly: true
-            - name: data
-              mountPath: /data
-      containers:
-        - name: server
-          env:
-            - { name: RUN_MIGRATIONS, value: "false" }
-          # No migrations volume mount in the main container — it serves
-          # traffic; migrations were applied by initContainer.
 ```
 
-`--run-migrations-only` is a new binary flag on `cim-server` (not a config
-field) that:
-1. opens the DB pool,
-2. runs `Migrator::new(path).run(&pool)`,
-3. exits 0 / non-zero with a structured error,
-4. never starts axum.
+#### Operator-reconciled Pod template (after migration)
 
-This keeps the binary uniform (no extra `cim-migrate` crate) and the same
-image is reused end-to-end.
+```yaml
+spec:
+  replicas: <previousReplicas>                # restored
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  template:
+    spec:
+      containers:
+        - name: server
+          image: cim-server:0.1.0
+          env:
+            - { name: RUN_MIGRATIONS, value: "false" }
+            # No CIM_MIGRATIONS_DIR; no migrations volumeMount.
+```
 
-After the migrate Pod reaches `Ready` once (initContainer completed and the
-main container is serving traffic), the Operator:
+#### New admin endpoint: `GET /admin/migrations/applied`
 
-1. Updates `Cim.status.database.migratedVersion = cm.version` and clears
-   `migrationInProgress`.
-2. Patches the Deployment template to remove the `initContainers` entry
-   and the `migrations` volume.
-3. Triggers a Rolling restart so subsequent Pods come up **without** the
-   initContainer, with `RUN_MIGRATIONS=false`, and no ConfigMap mount.
+Returns `{ "applied_version": <i64> }` from `SELECT MAX(version) FROM
+_cim_migrations`. Used by the Operator (via TokenReview-authenticated
+service account token) to detect when a Pod has finished migrating.
+`/readyz` is a coarse liveness/readiness check; this endpoint is the
+authoritative "is this Pod done with its part of the migration?" probe.
+
+The admin token is the same `cim-server-admin` Secret already created
+for key rotation (§6). Same RBAC.
 
 ### 5.3.4 Server-side: how `RUN_MIGRATIONS` and the runtime Migrator work
 
@@ -397,11 +473,9 @@ the Operator uses.
 
 - `Dockerfile.server` does **not** copy anything from
   `crates/cim-storage/migrations/` into the image.
-- A new `Dockerfile.migrate` (used by the initContainer — same `cim-server`
-  binary, no separate `cim-migrate` binary needed) is **not required**; the
-  initContainer reuses the `cim-server` image directly. We only need
-  `--run-migrations --migrations-dir /etc/cim/migrations` on the existing
-  binary.
+- No separate `cim-migrate` binary or `Dockerfile.migrate` — the same
+  `cim-server` binary handles migration when `RUN_MIGRATIONS=true`.
+  The same image is reused for migration and serving.
 
 ### 5.3.7 Operator status fields added
 
@@ -414,6 +488,7 @@ status:
     migrateVersion: "20260824000001"     # version string currently mounted
     migratedVersion: "20260824000001"   # last successfully-migrated version
     migrationInProgress: false
+    previousReplicas: 3                 # recorded during step 2; restored in step 6
 ```
 
 ## 6. Key rotation split
