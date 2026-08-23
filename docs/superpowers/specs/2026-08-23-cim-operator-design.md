@@ -54,10 +54,21 @@ spec:
       requests: { cpu: 250m, memory: 512Mi }
       limits:   { cpu: "1", memory: 1Gi }
     retentionPolicy: Retain     # Retain | Delete (PVCs on CR delete)
-    initBootstrap: true         # create 'cim' database + first run after first ready
+    initBootstrap: true         # create 'cim' database after first ready
     rootPasswordSecretRef:      # optional existing Secret
       name: cim-db-root
       key: password
+    migration:                  # see §5.3
+      enabled: true
+      # The Operator embeds the canonical migration set and renders
+      # ConfigMap cim-migrate-files. Spec changes that bump the schema
+      # trigger a one-time restart with migrate hook enabled (§5.3.3).
+      # Users can override the file set with an existing ConfigMap
+      # reference; if absent the operator-managed one is used.
+      sourceConfigMapRef:
+        name: ""                # empty = operator-managed default
+        keyPrefix: ""           # optional, for shared CM namespaces
+      autoUpgrade: true         # if false, version bumps require manual ack
   server:
     image: cim-server
     tag: "0.1.0"
@@ -228,11 +239,182 @@ desired → server-side apply patch**. All child resources carry
 When `spec.database.initBootstrap` is true and the Operator sees the
 StatefulSet reach `Ready`, it runs a one-shot Job using the `mariadb:11`
 image that:
-- creates the `cim` database if absent,
-- runs the cim-server migration on first boot via `RUN_MIGRATIONS=true` set
-  on the cim-server Deployment.
+- creates the `cim` database if absent.
 
-The bootstrap Job is owned by the `Cim` CR and is cleaned up after success.
+Schema migration is **not** part of bootstrap — it's handled by the flow in
+§5.3.
+
+## 5.3 Database migration via mounted ConfigMap (file-driven)
+
+### 5.3.1 Principle
+
+- The `cim-server` image **does not** contain migration `.sql` files. The
+  binary switches from compile-time `sqlx::migrate!()` to runtime
+  `sqlx::migrate::Migrator::new(path)` so a directory of `.sql` files can be
+  supplied at runtime.
+- `cim-server` gains an env `RUN_MIGRATIONS` (already on `AppConfig`),
+  default **`false`**. The server only attempts to load migrations from a
+  configured directory when this is `true`.
+- The Operator manages a `ConfigMap cim-migrate-files` whose `data` keys are
+  the `.sql` filenames (`<version>_<label>.up.sql` / `.down.sql`) and whose
+  `metadata.annotations["cim.crochee.io/migrate-version"]` carries a
+  monotonically-increasing version string (Operator bumps it when the CR
+  spec changes the migration set, or when the operator's own embedded
+  migrations hash differs).
+
+### 5.3.2 Detection: "new migration version available?"
+
+The Operator maintains `Cim.status.database.migratedVersion` — the version
+it last observed a successful migration with. On every reconcile:
+
+1. Read `cim-migrate-files`'s `metadata.annotations["cim.crochee.io/migrate-version"]`.
+2. If `cm.version != status.migratedVersion`, treat as "needs migration".
+3. If `cm.version == status.migratedVersion`, do not migrate.
+
+### 5.3.3 Run-migrations-on-start flow
+
+When migration is needed, the Operator patches the cim-server Deployment so
+that **only one** server Pod is restarted with:
+
+- the ConfigMap `cim-migrate-files` mounted read-only at `/etc/cim/migrations/`
+- an `initContainer` (same `cim-server` image) that runs migrations **before**
+  the main container starts; the main container starts with
+  `RUN_MIGRATIONS=false` and no migrate logic — its job is purely to serve.
+- The initContainer is a degraded mode of `cim-server` that does **not**
+  bind the axum listener: it runs `Migrator::new("/etc/cim/migrations")
+  .run(&pool).await` against the same MariaDB and exits 0 on success.
+
+Concrete shape (rendered by Operator only on the "migrate run"):
+
+```yaml
+spec:
+  template:
+    spec:
+      volumes:
+        - name: migrations
+          configMap:
+            name: cim-migrate-files
+      initContainers:
+        - name: migrate
+          image: cim-server:0.1.0
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/server"]
+          args:
+            - "--config"
+            - "/etc/cim/server.toml"
+            - "--run-migrations-only"   # new flag: migrate then exit
+            - "--migrations-dir"
+            - "/etc/cim/migrations"
+          env:
+            - { name: RUN_MIGRATIONS, value: "true" }
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - name: migrations
+              mountPath: /etc/cim/migrations
+              readOnly: true
+            - name: data
+              mountPath: /data
+      containers:
+        - name: server
+          env:
+            - { name: RUN_MIGRATIONS, value: "false" }
+          # No migrations volume mount in the main container — it serves
+          # traffic; migrations were applied by initContainer.
+```
+
+`--run-migrations-only` is a new binary flag on `cim-server` (not a config
+field) that:
+1. opens the DB pool,
+2. runs `Migrator::new(path).run(&pool)`,
+3. exits 0 / non-zero with a structured error,
+4. never starts axum.
+
+This keeps the binary uniform (no extra `cim-migrate` crate) and the same
+image is reused end-to-end.
+
+After the migrate Pod reaches `Ready` once (initContainer completed and the
+main container is serving traffic), the Operator:
+
+1. Updates `Cim.status.database.migratedVersion = cm.version` and clears
+   `migrationInProgress`.
+2. Patches the Deployment template to remove the `initContainers` entry
+   and the `migrations` volume.
+3. Triggers a Rolling restart so subsequent Pods come up **without** the
+   initContainer, with `RUN_MIGRATIONS=false`, and no ConfigMap mount.
+
+### 5.3.4 Server-side: how `RUN_MIGRATIONS` and the runtime Migrator work
+
+`crates/cim-server/src/config.rs` keeps `run_migrations: bool`. Default in
+`AppConfig::parse()` becomes `false`. Local-dev override: `--run-migrations`
+on the CLI / `RUN_MIGRATIONS=true` in the env still works.
+
+`crates/cim-storage/src/pool.rs`:
+
+```rust
+pub async fn connection_manager(
+    uri: &str,
+    max_size: u32,
+    min_idle: u32,
+    run_migrations: bool,
+    migrations_dir: Option<&Path>,
+) -> Result<MySqlPool> {
+    let pool = ...;
+    if run_migrations {
+        let dir = migrations_dir
+            .ok_or_else(|| anyhow::anyhow!("RUN_MIGRATIONS=true but migrations_dir unset"))?;
+        let migrator = sqlx::migrate::Migrator::new(dir).await?;
+        migrator.run(&pool).await?;
+    }
+    Ok(pool)
+}
+```
+
+A new env `CIM_MIGRATIONS_DIR` (default `/etc/cim/migrations`) feeds the
+optional path. Server fails fast at startup if `RUN_MIGRATIONS=true` but
+the directory is absent or empty.
+
+### 5.3.5 Local development
+
+`cargo run -p cim-server` no longer auto-migrates by default. Two
+ergonomic options:
+
+- `cargo make dev` (Makefile target) runs `cim-server --run-migrations
+  --migrations-dir ./crates/cim-storage/migrations` first, then
+  `cargo run -p cim-server`.
+- Or run `cim-server` with `RUN_MIGRATIONS=true` and
+  `CIM_MIGRATIONS_DIR=./crates/cim-storage/migrations` set in `.env`.
+
+Both keep "one command" developer UX. The CLI flag is the same code path
+the Operator uses.
+
+### 5.3.6 Image
+
+- `Dockerfile.server` does **not** copy anything from
+  `crates/cim-storage/migrations/` into the image.
+- A new `Dockerfile.migrate` (used by the initContainer — same `cim-server`
+  binary, no separate `cim-migrate` binary needed) is **not required**; the
+  initContainer reuses the `cim-server` image directly. We only need
+  `--run-migrations --migrations-dir /etc/cim/migrations` on the existing
+  binary.
+
+### 5.3.7 Operator status fields added
+
+```yaml
+status:
+  database:
+    state: Ready
+    readyReplicas: 1
+    pvcNames: [...]
+    migrateVersion: "20260824000001"     # version string currently mounted
+    migratedVersion: "20260824000001"   # last successfully-migrated version
+    migrationInProgress: false
+```
 
 ## 6. Key rotation split
 
@@ -436,13 +618,17 @@ crates/cim-operator/
     └── integration.rs             # envtest-based
 
 crates/cim-server/src/
-├── bin/main.rs                    # remove key_rotate(); add --admin-only
+├── bin/main.rs                    # remove key_rotate(); add --admin-only / --run-migrations / --migrations-dir
 ├── admin/                         # new
 │   ├── mod.rs                     #   router
 │   ├── auth.rs                    #   BearerToken middleware
 │   └── keys.rs                    #   POST /keys/rotate, GET /readyz
 ├── app.rs                         # admin Token mount path
+├── config.rs                      # run_migrations default false; migrations_dir default /etc/cim/migrations
 └── oidc/key.rs                    # re-exported as pub from cim_server lib root
+
+crates/cim-storage/src/
+└── pool.rs                        # connection_manager() takes Option<&Path>; runtime Migrator::new(dir)
 ```
 
 ### 8.1 Workspace dependencies added
@@ -492,12 +678,19 @@ Per project rule (no full workspace `cargo test`), tests are run per crate:
   diff helpers.
 - `cargo test -p cim-operator --features envtest` — runs `kube-apiserver`
   + `etcd` binaries, applies a sample `Cim`, asserts that all expected
-  child resources appear, mutates the CR, asserts rollforward, deletes the
-  CR and asserts cascading delete.
+  child resources appear (including `cim-migrate-files` ConfigMap),
+  mutates the CR's `spec.database.migration.sourceConfigMapRef`, asserts
+  that the operator triggers a migrate-on-start rollout and then a
+  follow-up rolling restart without the migrate hook.
 - `cargo test -p cim-server` — adds unit tests for admin bearer auth
-  middleware and the JWKS file-watch reload behavior.
+  middleware, the JWKS file-watch reload behavior, and the
+  `run_migrations` + `migrations_dir` parameterization (covers both
+  compile-time and runtime `Migrator`).
 - `cargo test -p cim-server --features http,axum` — wire test that boots
   admin mode, calls `/admin/keys/rotate`, asserts DB row update.
+- `cargo test -p cim-storage` — extends the migration test to call
+  `Migrator::new(tmp_dir)` with a fixture directory of `.sql` files and
+  asserts the runtime path matches the original compile-time behavior.
 
 ## 10. Migration / compatibility
 
@@ -512,6 +705,12 @@ The change is **not backwards-compatible** by design:
 - `cim-server` loses its in-process rotation loop. DB keys persisted by the
   old loop are picked up unchanged on first run of the new path (no key
   material is generated twice).
+- `Dockerfile.server` no longer copies migration `.sql` files into the
+  image. Image size shrinks; the migration files are sourced from
+  ConfigMap `cim-migrate-files` at runtime (§5.3).
+- Local `cargo run -p cim-server` no longer auto-migrates by default; the
+  Makefile exposes a `make dev` target that sets `RUN_MIGRATIONS=true` and
+  `CIM_MIGRATIONS_DIR=./crates/cim-storage/migrations`.
 
 No compat shims or deprecation warnings — clean cutover.
 
