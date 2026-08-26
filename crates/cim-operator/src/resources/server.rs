@@ -1,0 +1,570 @@
+//! Pure-function builders for the cim-server child resources
+//! (spec §3.1.server + §5.3).
+//!
+//! Each builder returns a fully-populated `k8s_openapi` value type
+//! without touching the cluster — IO lives in
+//! [`crate::controllers::server`]. The builders are deliberately
+//! stateless so they can be unit-tested in isolation.
+
+use std::collections::BTreeMap;
+
+use k8s_openapi::api::apps::v1::{
+    Deployment, DeploymentStrategy, RollingUpdateDeployment,
+};
+use k8s_openapi::api::autoscaling::v2::{
+    CrossVersionObjectReference, HorizontalPodAutoscaler,
+    HorizontalPodAutoscalerSpec, MetricSpec, MetricTarget,
+    ResourceMetricSource,
+};
+use k8s_openapi::api::core::v1::{
+    Container, ContainerPort, EnvVar, EnvVarSource, SecretKeySelector, Service,
+    ServicePort, ServiceSpec, Volume, VolumeMount,
+};
+use k8s_openapi::api::policy::v1::{
+    PodDisruptionBudget, PodDisruptionBudgetSpec,
+};
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{
+    LabelSelector, ObjectMeta, OwnerReference,
+};
+use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
+
+use crate::crd::cim::{
+    AutoscalingSpec, DatabaseSpec, EnvFromSource, ServerSpec,
+};
+
+/// Container port the cim-server Pod exposes (matches bin/main.rs
+/// defaults).
+pub const SERVER_PORT: i32 = 30050;
+
+/// Container port exposed on the `admin` interface (matches spec
+/// §6.1's `--admin-bind 127.0.0.1:30051`).
+pub const ADMIN_PORT: i32 = 30051;
+
+/// Stable `app=cim-server` selector shared across the child
+/// resources this module produces.
+const APP_LABEL: &str = "app";
+const APP_VALUE: &str = "cim-server";
+
+/// Label key the Service selector pins on (reconcile.md §4): the
+/// server Deployment's pods always carry `role: server`, and the
+/// Service selector never matches anything else.
+pub const ROLE_LABEL: &str = "cim.crochee.io/role";
+
+/// Key inside the application-user credentials Secret that holds
+/// the full `mysql://cim:…@…` DSN (reconcile.md §8.2). The cim
+/// user is provisioned on first boot by the MariaDB entrypoint
+/// script via `MARIADB_USER` / `MARIADB_PASSWORD` /
+/// `MARIADB_USER_HOST`.
+pub const DB_URL_SECRET_KEY: &str = "url";
+
+/// Deployment running the cim-server image. The pod template is
+/// **never** modified for migrations — the migration path is a
+/// `cim-ops` Job that leaves this Deployment untouched
+/// (reconcile.md §8.4).
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_possible_wrap,
+    clippy::needless_update
+)]
+pub fn desired_deployment(
+    name: &str,
+    ns: &str,
+    spec: &ServerSpec,
+    db: &DatabaseSpec,
+    owner: &OwnerReference,
+) -> Deployment {
+    let labels = server_labels(name);
+    let mut pod_labels = labels.clone();
+    pod_labels.insert(ROLE_LABEL.to_string(), "server".to_string());
+
+    let env = vec![
+        EnvVar {
+            name: "CORS_ORIGIN".to_string(),
+            value: Some(spec.cors_origin.clone()),
+            ..EnvVar::default()
+        },
+        EnvVar {
+            name: "ISSUER".to_string(),
+            value: Some(spec.issuer.clone()),
+            ..EnvVar::default()
+        },
+        // DSN injected via the root Secret's `url` key.
+        // Root + PVC + this Secret are operator-managed and
+        // share one lifetime; `MARIADB_ROOT_HOST=%` lets the
+        // root account accept TCP for these workloads.
+        EnvVar {
+            name: "DATABASE_URL".to_string(),
+            value_from: Some(EnvVarSource {
+                secret_key_ref: Some(SecretKeySelector {
+                    name: db.root_password_secret_ref.name.clone(),
+                    key: DB_URL_SECRET_KEY.to_string(),
+                    optional: Some(false),
+                }),
+                ..EnvVarSource::default()
+            }),
+            ..EnvVar::default()
+        },
+    ];
+
+    // envFrom entries: forward user-specified ConfigMap/Secrets.
+    let env_from = if spec.env_from.is_empty() {
+        None
+    } else {
+        Some(render_env_from(&spec.env_from))
+    };
+
+    // `config` (server.toml). JWKS is read directly from the `Keys`
+    // row in the database by `cim-server` on every token issuance,
+    // so no file-backed JWKS volume is mounted here.
+    let volumes = vec![Volume {
+        name: "config".to_string(),
+        config_map: Some(k8s_openapi::api::core::v1::ConfigMapVolumeSource {
+            name: format!("{name}-config"),
+            ..Default::default()
+        }),
+        ..Volume::default()
+    }];
+    let volume_mounts = vec![VolumeMount {
+        name: "config".to_string(),
+        mount_path: "/etc/cim".to_string(),
+        read_only: Some(true),
+        ..VolumeMount::default()
+    }];
+
+    let container = Container {
+        name: "server".to_string(),
+        image: Some(image_tag(&spec.image, spec.tag.as_deref())),
+        image_pull_policy: Some("IfNotPresent".to_string()),
+        // Run without `-c`: `AppConfig::parse()` (clap) reads every
+        // required field from env (`DATABASE_URL`, `CORS_ORIGIN`,
+        // `ISSUER` are set below), so no TOML file is needed in the
+        // pod. `args` must be explicitly empty to drop the
+        // Dockerfile's baked-in `-c /data/server.toml` CMD.
+        command: Some(vec!["/usr/local/bin/server".to_string()]),
+        args: Some(vec![]),
+        env: Some(env),
+        env_from,
+        ports: Some(vec![ContainerPort {
+            container_port: SERVER_PORT,
+            name: Some("http".to_string()),
+            protocol: Some("TCP".to_string()),
+            ..ContainerPort::default()
+        }]),
+        volume_mounts: Some(volume_mounts),
+        resources: spec.resources.clone(),
+        ..Container::default()
+    };
+
+    Deployment {
+        metadata: ObjectMeta {
+            name: Some(name.to_string()),
+            namespace: Some(ns.to_string()),
+            labels: Some(labels.clone()),
+            owner_references: Some(vec![owner.clone()]),
+            ..ObjectMeta::default()
+        },
+        spec: Some(k8s_openapi::api::apps::v1::DeploymentSpec {
+            replicas: Some(spec.replicas),
+            selector: LabelSelector {
+                match_labels: Some(labels.clone()),
+                ..LabelSelector::default()
+            },
+            strategy: Some(DeploymentStrategy {
+                type_: Some("RollingUpdate".to_string()),
+                rolling_update: Some(RollingUpdateDeployment {
+                    max_surge: Some(IntOrString::Int(1)),
+                    max_unavailable: Some(IntOrString::Int(0)),
+                    ..RollingUpdateDeployment::default()
+                }),
+                ..DeploymentStrategy::default()
+            }),
+            template: k8s_openapi::api::core::v1::PodTemplateSpec {
+                metadata: Some(ObjectMeta {
+                    labels: Some(pod_labels),
+                    ..ObjectMeta::default()
+                }),
+                spec: Some(k8s_openapi::api::core::v1::PodSpec {
+                    containers: vec![container],
+                    volumes: Some(volumes),
+                    restart_policy: Some("Always".to_string()),
+                    ..k8s_openapi::api::core::v1::PodSpec::default()
+                }),
+            },
+            ..Default::default()
+        }),
+        status: None,
+    }
+}
+
+/// Service exposing the cim-server Pods on port 30050. The selector
+/// is pinned on `cim.crochee.io/role: server` (reconcile.md §4) so a
+/// future migrate-role pod template would never receive traffic.
+pub fn desired_service(
+    name: &str,
+    ns: &str,
+    owner: &OwnerReference,
+) -> Service {
+    let labels = server_labels(name);
+    let selector =
+        BTreeMap::from([(ROLE_LABEL.to_string(), "server".to_string())]);
+    Service {
+        metadata: ObjectMeta {
+            name: Some(name.to_string()),
+            namespace: Some(ns.to_string()),
+            labels: Some(labels.clone()),
+            owner_references: Some(vec![owner.clone()]),
+            ..ObjectMeta::default()
+        },
+        spec: Some(ServiceSpec {
+            selector: Some(selector),
+            ports: Some(vec![ServicePort {
+                port: SERVER_PORT,
+                target_port: Some(IntOrString::Int(SERVER_PORT)),
+                name: Some("http".to_string()),
+                protocol: Some("TCP".to_string()),
+                ..ServicePort::default()
+            }]),
+            publish_not_ready_addresses: Some(true),
+            ..ServiceSpec::default()
+        }),
+        status: None,
+    }
+}
+
+/// `HorizontalPodAutoscaler` for the cim-server Deployment, or
+#[allow(clippy::needless_update)]
+pub fn desired_hpa(
+    name: &str,
+    ns: &str,
+    autoscaling: Option<&AutoscalingSpec>,
+    owner: &OwnerReference,
+) -> Option<HorizontalPodAutoscaler> {
+    let a = autoscaling?;
+    if !a.enabled {
+        return None;
+    }
+    let labels = server_labels(name);
+    let metrics = a.cpu_utilization.map(|cpu| MetricSpec {
+        type_: "Resource".to_string(),
+        resource: Some(ResourceMetricSource {
+            name: "cpu".to_string(),
+            target: MetricTarget {
+                type_: "Utilization".to_string(),
+                average_utilization: Some(cpu),
+                ..MetricTarget::default()
+            },
+            ..ResourceMetricSource::default()
+        }),
+        ..MetricSpec::default()
+    });
+    Some(HorizontalPodAutoscaler {
+        metadata: ObjectMeta {
+            name: Some(name.to_string()),
+            namespace: Some(ns.to_string()),
+            labels: Some(labels),
+            owner_references: Some(vec![owner.clone()]),
+            ..ObjectMeta::default()
+        },
+        spec: HorizontalPodAutoscalerSpec {
+            scale_target_ref: CrossVersionObjectReference {
+                api_version: Some("apps/v1".to_string()),
+                kind: "Deployment".to_string(),
+                name: name.to_string(),
+                ..CrossVersionObjectReference::default()
+            },
+            min_replicas: a.min_replicas,
+            max_replicas: a.max_replicas,
+            metrics: metrics.map(|m| vec![m]),
+            ..HorizontalPodAutoscalerSpec::default()
+        },
+        status: None,
+    })
+}
+
+/// `PodDisruptionBudget` enforcing `min_available` on the
+/// cim-server Deployment, or `None` when no minimum is set.
+pub fn desired_pdb(
+    name: &str,
+    ns: &str,
+    min_available: Option<i32>,
+    owner: &OwnerReference,
+) -> Option<PodDisruptionBudget> {
+    let n = min_available?;
+    if n <= 0 {
+        return None;
+    }
+    let labels = server_labels(name);
+    Some(PodDisruptionBudget {
+        metadata: ObjectMeta {
+            name: Some(format!("{name}-pdb")),
+            namespace: Some(ns.to_string()),
+            labels: Some(labels.clone()),
+            owner_references: Some(vec![owner.clone()]),
+            ..ObjectMeta::default()
+        },
+        spec: Some(PodDisruptionBudgetSpec {
+            min_available: Some(IntOrString::Int(n)),
+            selector: Some(LabelSelector {
+                match_labels: Some(labels),
+                ..LabelSelector::default()
+            }),
+            ..PodDisruptionBudgetSpec::default()
+        }),
+        status: None,
+    })
+}
+
+/// ConfigMap populated with the spec-supplied `corsOrigin` and
+/// `issuer`. `database-url` is deliberately **not** rendered: the
+/// DSN (with password) lives in the application-user Secret and is
+/// injected via the Deployment's `DATABASE_URL` env, keeping the
+/// ConfigMap free of secrets.
+pub fn desired_config_map(
+    name: &str,
+    ns: &str,
+    spec: &ServerSpec,
+    owner: &OwnerReference,
+) -> k8s_openapi::api::core::v1::ConfigMap {
+    let toml = format!(
+        "# generated by cim-operator; do not edit by hand\n\
+         rust_log = \"server=info,cim_server=info,sqlx=warn\"\n\
+         cors_origin = \"{cors}\"\n\
+         issuer = \"{issuer}\"\n\
+         port = 30050\n",
+        cors = spec.cors_origin,
+        issuer = spec.issuer,
+    );
+    k8s_openapi::api::core::v1::ConfigMap {
+        metadata: ObjectMeta {
+            name: Some(format!("{name}-config")),
+            namespace: Some(ns.to_string()),
+            labels: Some(server_labels(name)),
+            owner_references: Some(vec![owner.clone()]),
+            ..ObjectMeta::default()
+        },
+        data: Some(BTreeMap::from([("server.toml".to_string(), toml)])),
+        ..k8s_openapi::api::core::v1::ConfigMap::default()
+    }
+}
+
+/// Stable labels shared across the server children.
+fn server_labels(name: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        (APP_LABEL.to_string(), APP_VALUE.to_string()),
+        ("name".to_string(), name.to_string()),
+    ])
+}
+
+/// Compose `<image>:<tag>` honoring an empty `tag`.
+pub fn image_tag(image: &str, tag: Option<&str>) -> String {
+    match tag {
+        Some(t) if !t.is_empty() => format!("{image}:{t}"),
+        _ => image.to_string(),
+    }
+}
+
+#[allow(clippy::needless_update)]
+fn render_env_from(
+    sources: &[EnvFromSource],
+) -> Vec<k8s_openapi::api::core::v1::EnvFromSource> {
+    sources
+        .iter()
+        .map(|s| {
+            let prefix = format!("cim-{}", s.kind.to_lowercase());
+            if s.kind.eq_ignore_ascii_case("configmap") {
+                k8s_openapi::api::core::v1::EnvFromSource {
+                    prefix: Some(prefix),
+                    config_map_ref: Some(
+                        k8s_openapi::api::core::v1::ConfigMapEnvSource {
+                            name: s.name.clone(),
+                            optional: Some(false),
+                            ..Default::default()
+                        },
+                    ),
+                    secret_ref: None,
+                }
+            } else {
+                k8s_openapi::api::core::v1::EnvFromSource {
+                    prefix: Some(prefix),
+                    secret_ref: Some(
+                        k8s_openapi::api::core::v1::SecretEnvSource {
+                            name: s.name.clone(),
+                            optional: Some(false),
+                            ..Default::default()
+                        },
+                    ),
+                    config_map_ref: None,
+                }
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crd::cim::{AutoscalingSpec, ServerSpec};
+    use k8s_openapi::api::core::v1::ResourceRequirements;
+
+    fn owner() -> OwnerReference {
+        OwnerReference {
+            api_version: "cloud.crochee.io/v1alpha1".to_string(),
+            kind: "Cim".to_string(),
+            name: "cim".to_string(),
+            uid: "fixed-uid".to_string(),
+            controller: Some(true),
+            block_owner_deletion: Some(true),
+        }
+    }
+
+    fn sample_server() -> ServerSpec {
+        ServerSpec {
+            image: "cim-server".to_string(),
+            tag: Some("0.1.0".to_string()),
+            replicas: 2,
+            cors_origin: "https://cim.example.com".to_string(),
+            issuer: "cim.example.com".to_string(),
+            env_from: vec![],
+            resources: Some(ResourceRequirements::default()),
+            autoscaling: None,
+            pdb_min_available: Some(1),
+            pod_management_policy: Default::default(),
+        }
+    }
+
+    fn sample_db() -> DatabaseSpec {
+        DatabaseSpec {
+            image: "mariadb:11".to_string(),
+            replicas: 1,
+            storage: "10Gi".to_string(),
+            init_bootstrap: true,
+            root_password_secret_ref: crate::crd::cim::SecretRef {
+                name: "cim-db-root".to_string(),
+                key: "password".to_string(),
+            },
+            ..DatabaseSpec::default()
+        }
+    }
+
+    #[test]
+    fn deployment_uses_spec_replicas_and_role_label() {
+        let d = desired_deployment(
+            "cim-server",
+            "cim-system",
+            &sample_server(),
+            &sample_db(),
+            &owner(),
+        );
+        let spec = d.spec.as_ref().unwrap();
+        assert_eq!(spec.replicas, Some(2));
+        let pod_labels = spec
+            .template
+            .metadata
+            .as_ref()
+            .unwrap()
+            .labels
+            .as_ref()
+            .unwrap();
+        // Service selector contract (reconcile.md §4): pods always
+        // carry `cim.crochee.io/role: server`.
+        assert_eq!(
+            pod_labels.get(ROLE_LABEL).map(String::as_str),
+            Some("server")
+        );
+        // No RUN_MIGRATIONS, no migrations volume — migration is a Job.
+        let containers = &spec.template.spec.as_ref().unwrap().containers;
+        assert!(containers[0]
+            .env
+            .as_ref()
+            .unwrap()
+            .iter()
+            .all(|e| e.name != "RUN_MIGRATIONS"));
+        let mounts = containers[0].volume_mounts.as_ref().unwrap();
+        assert!(mounts.iter().all(|m| m.name != "migrations"));
+        // JWKS is read from the database; no jwks Secret is mounted.
+    }
+
+    #[test]
+    fn deployment_database_url_comes_from_secret() {
+        let d = desired_deployment(
+            "cim-server",
+            "cim-system",
+            &sample_server(),
+            &sample_db(),
+            &owner(),
+        );
+        let containers = &d
+            .spec
+            .as_ref()
+            .unwrap()
+            .template
+            .spec
+            .as_ref()
+            .unwrap()
+            .containers;
+        let env = containers[0].env.as_ref().unwrap();
+        let url = env
+            .iter()
+            .find(|e| e.name == "DATABASE_URL")
+            .expect("DATABASE_URL env");
+        let skr = url
+            .value_from
+            .as_ref()
+            .unwrap()
+            .secret_key_ref
+            .as_ref()
+            .unwrap();
+        // Single root Secret backs the runtime DSN; same
+        // lifetime as the StatefulSet PVC and the database's
+        // root account. `MARIADB_ROOT_HOST=%` on the StatefulSet
+        // lets root accept TCP for these workloads.
+        assert_eq!(skr.name, "cim-db-root");
+        assert_eq!(skr.key, DB_URL_SECRET_KEY);
+        // No plaintext password in the env.
+        assert!(url.value.is_none());
+    }
+
+    #[test]
+    fn config_map_has_no_database_url() {
+        let cm = desired_config_map(
+            "cim-server",
+            "cim-system",
+            &sample_server(),
+            &owner(),
+        );
+        let toml = cm.data.as_ref().unwrap().get("server.toml").unwrap();
+        assert!(!toml.contains("database-url"), "toml: {toml}");
+        assert!(toml.contains("cors_origin"));
+        assert!(toml.contains("issuer"));
+    }
+
+    #[test]
+    fn hpa_created_when_autoscaling_enabled() {
+        let autoscaling = AutoscalingSpec {
+            enabled: true,
+            min_replicas: Some(1),
+            max_replicas: 5,
+            cpu_utilization: Some(70),
+        };
+        let hpa = desired_hpa(
+            "cim-server",
+            "cim-system",
+            Some(&autoscaling),
+            &owner(),
+        )
+        .expect("hpa created");
+        let spec = &hpa.spec;
+        assert_eq!(spec.min_replicas, Some(1));
+        assert_eq!(spec.max_replicas, 5);
+        let metrics = spec.metrics.as_ref().unwrap();
+        assert_eq!(metrics.len(), 1);
+    }
+
+    #[test]
+    fn pdb_min_available_set() {
+        let pdb = desired_pdb("cim-server", "cim-system", Some(1), &owner())
+            .expect("pdb created");
+        let spec = pdb.spec.as_ref().unwrap();
+        assert_eq!(spec.min_available.clone().unwrap(), IntOrString::Int(1));
+    }
+}

@@ -1,17 +1,42 @@
-use std::{env, net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, sync::Arc};
 
 use anyhow::{Context, Result};
-use cim_telemetry::TracerInitResult;
-use cim_telemetry::{init_tracing, TelemetryConfig};
-use clap::Parser;
-use tokio::net::TcpListener;
-use tracing::{debug, error, info, warn};
-
-use cim_storage::connection_manager;
-
 use cim_server::{
     load, shutdown_signal, version, App, AppConfig, AppRouter, AppState,
 };
+use cim_telemetry::{init_tracing, TelemetryConfig, TracerInitResult};
+use clap::Parser;
+use tokio::net::TcpListener;
+use tracing::{debug, info, warn};
+
+use cim_storage::connection_manager;
+
+/// Effective runtime CLI surface.
+///
+/// Layered on top of `AppConfig`: env vars / config file flow through
+/// `AppConfig::parse()` / `load()`. The admin-only entry point was
+/// retired when the operator's `cim-ops keys rotate|publish`
+/// CronJob took over the rotation lifecycle — `cim-server` no
+/// longer ships an in-process admin surface.
+#[derive(Parser, Debug)]
+#[command(name = "server", author, version, about)]
+struct Cli {
+    /// Path to an `AppConfig` TOML file (alternative to env vars).
+    #[clap(short = 'c', long)]
+    config: Option<String>,
+
+    /// Run `sqlx::migrate::Migrator::new(migrations_dir)` against
+    /// the connection pool before binding listeners. Local-dev and
+    /// the operator-controlled rollout both flip this on; production
+    /// stays off because the operator already migrated.
+    #[clap(long, env = "RUN_MIGRATIONS", default_value_t = false)]
+    run_migrations: bool,
+
+    /// Directory holding `<version>_<label>.{up,down}.sql` files.
+    /// Required when `run_migrations` is true.
+    #[clap(long, env = "CIM_MIGRATIONS_DIR")]
+    migrations_dir: Option<std::path::PathBuf>,
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -20,18 +45,20 @@ async fn main() -> Result<()> {
     // unset variables, so real environment / CLI flags still win.
     dotenvy::dotenv().ok();
 
-    let args = env::args().collect::<Vec<_>>();
-    let config =
-        if args.len() == 3 && (args[1] == "-c" || args[1] == "--config") {
-            load(&args[2])?
-        } else {
-            AppConfig::parse()
-        };
+    let cli = Cli::parse();
 
-    // Initialize tracing via `cim-telemetry` so the OTLP pipeline
-    // (OTLP_ENDPOINT / OTEL_SAMPLER) and optional file logging
-    // (CIM_LOG_DIR) are wired up; without OTLP the console fmt layer
-    // applies, matching the previous inline subscriber setup.
+    // Two entry paths: ad-hoc CLI (env / flags) vs explicit `-c`
+    // config file. `AppConfig::parse` honors env for the migration
+    // knobs; we override them from the CLI so the same binary gives
+    // the same answer whether driven by env or by flags.
+    let mut config = if let Some(c) = cli.config.as_deref() {
+        load(c)?
+    } else {
+        AppConfig::parse()
+    };
+    config.run_migrations = cli.run_migrations;
+    config.migrations_dir = cli.migrations_dir.clone();
+
     let telemetry = init_tracing(&TelemetryConfig {
         service_name: "cim-server".to_string(),
         log_level: config.rust_log.clone(),
@@ -40,16 +67,15 @@ async fn main() -> Result<()> {
 
     debug!("{:#?}", &config);
     info!("{}", version());
-    run_server(config).await?;
 
-    // Flush pending OTLP spans on exit; the console pipeline has no
-    // shutdown work.
+    let result = run_server(config).await;
+
     if let TracerInitResult::Otlp(provider) = telemetry {
         if let Err(e) = provider.shutdown() {
             warn!("OTLP tracer provider shutdown failed: {e}");
         }
     }
-    Ok(())
+    result
 }
 
 async fn run_server(config: AppConfig) -> Result<()> {
@@ -59,32 +85,26 @@ async fn run_server(config: AppConfig) -> Result<()> {
         config.max_size,
         config.min_idle,
         config.run_migrations,
+        config.migrations_dir.as_deref(),
     )
     .await
     .context("could not initialize the database connection pool")?;
 
     info!("migrations successfully run, initializing axum server...");
 
+    // NOTE: key rotation used to be driven by an in-process
+    // `tokio::spawn` loop inside `key_rotate(app.clone())`. It has
+    // been removed — the operator's CronJob (running `cim-ops`) is
+    // the only driver.
     let app = Arc::new(App::new(store, config.clone())?);
-
-    key_rotate(app.clone());
 
     let router = AppRouter::build(AppState(app))
         .context("could not initialize application routes")?;
-    // Bind on `[::]` (dual-stack): accepts IPv4 and IPv6. WSL2 +
-    // Windows browsers resolve `localhost` to `::1` half the time; an
-    // IPv4-only `0.0.0.0` bind makes those connections reset.
     let host = format!("[::]:{}", config.port);
     let listener = TcpListener::bind(&host)
         .await
         .context("could not bind to endpoint")?;
 
-    // Announce the probe endpoints once the router is built and the
-    // listener is bound: from this point on, `/livez` answers liveness
-    // (process serves HTTP) and `/readyz` answers readiness (bootstrap
-    // completed before the bind, so the first probe already reports
-    // ready). Orchestrators and load balancers should wire these two
-    // URLs into their liveness / readiness probe configuration.
     info!(
         host = %host,
         livez = format!("http://{host}/livez"),
@@ -101,31 +121,4 @@ async fn run_server(config: AppConfig) -> Result<()> {
     .context("error while starting API server")?;
 
     Ok(())
-}
-
-fn key_rotate(app: Arc<App>) {
-    tokio::spawn(async move {
-        info!("start first rotate...");
-        if let Err(err) = app.key_rotator.rotate().await {
-            error!("{}", err);
-        }
-        let mut interval =
-            tokio::time::interval(tokio::time::Duration::from_secs(60));
-
-        loop {
-            tokio::select! {
-                _ = interval.tick() => {
-                    info!("start rotate...");
-                    if let Err(err) = app.key_rotator.rotate().await {
-                        error!("{}", err);
-                    }
-                     info!("end rotate...");
-                },
-                _ = shutdown_signal() => {
-                    break;
-                }
-            }
-        }
-        info!("finish rotate...");
-    });
 }

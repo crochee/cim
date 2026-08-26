@@ -1,0 +1,81 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cim-operator
+  namespace: cim-system
+  labels:
+    app: cim-operator
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: cim-operator
+  template:
+    metadata:
+      labels:
+        app: cim-operator
+    spec:
+      serviceAccountName: cim-operator
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: cim-operator
+          image: localhost:5000/cim-operator:0.1.0
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 9090
+              name: http
+              protocol: TCP
+          env:
+            - name: RUST_LOG
+              value: "info,cim_operator=debug"
+            - name: OPERATOR_BIND
+              value: "0.0.0.0:9090"
+            - name: OPERATOR_NAMESPACE
+              value: "cim-system"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: 9090
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 9090
+            initialDelaySeconds: 5
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cim-operator
+  namespace: cim-system
+  labels:
+    app: cim-operator
+spec:
+  selector:
+    app: cim-operator
+  ports:
+    - port: 9090
+      targetPort: 9090
+      name: http
+      protocol: TCP

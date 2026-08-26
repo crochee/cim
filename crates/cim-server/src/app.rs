@@ -10,13 +10,7 @@ use tracing::info;
 
 use cim_pim::{Pim, Regexp};
 
-use crate::{
-    oidc::{
-        key::{KeyRotator, RotationStrategy},
-        token::AccessToken,
-    },
-    AppConfig,
-};
+use crate::{oidc::token::AccessToken, AppConfig};
 
 pub struct App {
     pub config: AppConfig,
@@ -25,7 +19,10 @@ pub struct App {
     /// Raw pool handle for health probes (`/readyz`) — the domain stores
     /// hold their own clones; this one answers readiness queries.
     pub pool: MySqlPool,
-    pub key_rotator: KeyRotator<cim_storage::KeysImpl>,
+    /// Signs and verifies access tokens. The active signing key is read
+    /// from the `Keys` row on every issuance — `cim-ops keys rotate`
+    /// (and nothing else) is the writer, so this struct needs no
+    /// background task, no in-process cache, and no file/JWKS reload.
     pub access_token: AccessToken<cim_storage::KeysImpl>,
 }
 
@@ -36,14 +33,6 @@ impl App {
         let matcher = Pim::new(Regexp::new(config.cache_size)?);
 
         let store = Store::new(pool.clone());
-
-        let key_rotator = KeyRotator::new(
-            cim_storage::KeysImpl::new(pool.clone()),
-            RotationStrategy {
-                rotation_frequency: 60 * 60,
-                keep: 60 * 60,
-            },
-        );
 
         let access_token = AccessToken::new(
             cim_storage::KeysImpl::new(pool.clone()),
@@ -57,7 +46,6 @@ impl App {
             config,
             store,
             matcher,
-            key_rotator,
             access_token,
         })
     }

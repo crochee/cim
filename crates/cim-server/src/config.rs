@@ -76,6 +76,12 @@ pub struct AppConfig {
     #[arg(default_value_t = true)]
     #[serde(default = "default_rotate")]
     pub rotate_refresh_tokens: bool,
+    /// Runtime directory for `.sql` migration files. Required when
+    /// `run_migrations = true`; ignored otherwise. Fed by the
+    /// `CIM_MIGRATIONS_DIR` env var / `--migrations-dir` CLI flag.
+    #[clap(long, env = "CIM_MIGRATIONS_DIR")]
+    #[serde(default)]
+    pub migrations_dir: Option<std::path::PathBuf>,
 }
 
 fn default_rust_log() -> String {

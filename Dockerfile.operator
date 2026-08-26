@@ -1,0 +1,57 @@
+# syntax=docker/dockerfile:1.7
+#
+# cim-operator image.
+#
+# Multi-stage:
+#   Stage 0/1/2 (cargo-chef) — caches the dependency layer so source-only
+#   rebuilds are fast.
+#   Stage 3 — compile cim-operator from the current tree.
+#   Stage 4 — runtime is distroless cc-debian13:nonroot (same as
+#   cim-server / cim-web) for glibc parity.
+#
+# The operator binary does not use jemalloc or any heavy runtime, so we
+# could use distroless `static-debian13` but cc-debian13 keeps the image
+# consistent with the other cim images.
+
+########## Stage 0: chef install (toolchain) ##########
+FROM rust:1.97-slim AS chef
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update \
+    && apt-get install -y --no-install-recommends gcc make perl m4 \
+    && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    cargo install cargo-chef --locked
+WORKDIR /build
+
+########## Stage 1: dependency recipe ##########
+FROM chef AS planner
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+RUN cargo chef prepare --recipe-path recipe.json
+
+########## Stage 2: build deps only ##########
+FROM chef AS cacher
+COPY --from=planner /build/recipe.json recipe.json
+ENV CARGO_PROFILE_RELEASE_LTO=thin \
+    CARGO_PROFILE_RELEASE_STRIP=symbols
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    cargo chef cook --release -p cim-operator --bin cim-operator --recipe-path recipe.json
+
+########## Stage 3: build the operator binary ##########
+FROM cacher AS builder
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    cargo build --release -p cim-operator \
+    && cp target/release/cim-operator /build/cim-operator
+
+########## Stage 4: distroless runtime ##########
+FROM gcr.io/distroless/cc-debian13:nonroot
+COPY --chown=65532:65532 --from=builder /build/cim-operator /usr/local/bin/cim-operator
+USER 65532:65532
+EXPOSE 9090
+ENTRYPOINT ["/usr/local/bin/cim-operator"]

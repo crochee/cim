@@ -30,6 +30,21 @@ pub struct RotationStrategy {
     pub keep: i64,
 }
 
+impl Default for RotationStrategy {
+    /// One-day rotation cadence + seven-day verification-key grace
+    /// window. Mirrors `CimKeyRotationSpec.rotationFrequencySeconds` /
+    /// `keepSeconds` defaults (see design spec §3 / §6.1); the
+    /// operator's CronJob overrides these on a per-install basis, but
+    /// admin-only mode in the binary has no spec context so it falls
+    /// back to the spec defaults.
+    fn default() -> Self {
+        Self {
+            rotation_frequency: 86_400,
+            keep: 604_800,
+        }
+    }
+}
+
 impl<S> KeyRotator<S> {
     pub fn new(store: S, strategy: RotationStrategy) -> Self {
         Self { store, strategy }

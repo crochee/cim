@@ -1,0 +1,68 @@
+apiVersion: cloud.crochee.io/v1alpha1
+kind: Cim
+metadata:
+  name: cim
+  namespace: cim-system
+  annotations:
+    cim.crochee.io/install-namespace: cim-system
+spec:
+  database:
+    image: mariadb:11
+    replicas: 1
+    storage: 10Gi
+    initBootstrap: true
+    rootPasswordSecretRef:
+      name: cim-db-root
+      key: url
+    migration:
+      enabled: true
+      sourceConfigMapRef:
+        name: ""
+        keyPrefix: ""
+      autoRollback: false
+      destructive: false
+      attemptsBeforeFailing: 1
+      timeoutSeconds: 300
+      schedulingWindowSeconds: 0
+  server:
+    image: localhost:5000/cim-server
+    tag: "0.1.0"
+    replicas: 1
+    corsOrigin: "http://localhost:30002"
+    issuer: "cim.example.com"
+    resources:
+      requests:
+        cpu: "250m"
+        memory: "256Mi"
+      limits:
+        cpu: "2"
+        memory: "1Gi"
+    pdbMinAvailable: 1
+    podManagementPolicy: OrderedReady
+  web:
+    enabled: true
+    image: localhost:5000/cim-web
+    tag: "0.1.0"
+    replicas: 1
+    ingress:
+      enabled: false
+      className: nginx
+      host: cim.example.com
+      tlsSecretName: cim-web-tls
+      annotations: {}
+    tls:
+      mode: OperatorManaged
+      intermediateCertValiditySeconds: 7776000
+      renewBeforeSeconds: 2592000
+      common_name: ""
+      sans: []
+  keyRotation:
+    enabled: true
+    schedule: "0 2 * * *"
+    rotationFrequencySeconds: 86400
+    keepSeconds: 604800
+    backoffLimit: 3
+    concurrencyPolicy: Forbid
+    successfulJobsHistoryLimit: 3
+    failedJobsHistoryLimit: 3
+    suspend: false

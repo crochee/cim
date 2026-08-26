@@ -88,7 +88,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     cargo build --release -p cim-server \
     && cp target/release/server /build/server \
     && mkdir -p /build/data /build/tmp \
-    && chmod 0755 /build/data /build/tmp
+    && chmod 0755 /build/data /build/tmp \
+    # Mount points populated by Secrets/ConfigMaps at runtime
+    # (reconcile.md §13): jwks Secret, migrations ConfigMap, TLS Secret.
+    && mkdir -p /build/etc/cim/jwks /build/etc/cim/migrations /build/etc/cim/tls \
+    && chmod 0755 /build/etc/cim/jwks /build/etc/cim/migrations /build/etc/cim/tls
 
 ########## Stage 4: 运行期 - distroless cc-debian13:nonroot ##########
 # 必须与 builder 同主版本: rust:1.97-slim 内含 Debian 13 (trixie) glibc 2.41;
@@ -106,6 +110,7 @@ FROM gcr.io/distroless/cc-debian13:nonroot
 COPY --chown=65532:65532 --from=builder /build/server /usr/local/bin/server
 COPY --chown=65532:65532 --from=builder /build/data /data
 COPY --chown=65532:65532 --from=builder /build/tmp  /tmp
+COPY --chown=65532:65532 --from=builder /build/etc/cim /etc/cim
 # 默认时区: distroless 含 tzdata, 通过 TZ 让 chrono/系统 API 使用本地时间
 ENV TZ=UTC
 WORKDIR /app

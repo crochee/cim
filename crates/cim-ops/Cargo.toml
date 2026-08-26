@@ -1,0 +1,33 @@
+[package]
+name = "cim-ops"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "cim-ops"
+path = "src/main.rs"
+
+[dependencies]
+cim-storage = { workspace = true }
+cim-telemetry = { workspace = true }
+cim-slo = { workspace = true }
+cim-server = { workspace = true }
+
+clap = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+chrono = { workspace = true }
+sqlx = { workspace = true }
+reqwest = { workspace = true, features = ["json", "rustls"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "process"] }
+rand = { workspace = true }
+rsa = { version = "0.9" }
+jsonwebkey = { workspace = true }
+regex = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

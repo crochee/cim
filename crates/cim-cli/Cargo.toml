@@ -19,7 +19,7 @@ chrono = { workspace = true }
 toml = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 dirs = "6.0"
-rpassword = "7.0"
+rpassword = "7.5"
 
 [dev-dependencies]
 axum = { workspace = true }
