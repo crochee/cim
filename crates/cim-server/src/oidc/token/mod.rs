@@ -7,7 +7,6 @@ pub mod tokenx;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use constant_time_eq::constant_time_eq;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
@@ -126,7 +125,17 @@ pub async fn get_client_and_valid<C: Interface<T = client::Client>>(
     };
     client_store.get(&mut client).await?;
 
-    if !constant_time_eq(client.secret.as_bytes(), client_secret.as_bytes()) {
+    // produced by `cim_slo::crypto::password::encrypt`. The envelope
+    // is a fixed-length hex blob; we check its shape rather than any
+    // algorithm prefix so DB rows do not advertise the underlying
+    // scheme. Plaintext is rejected at the storage layer if it ever
+    // gets that far, so reaching here implies the row was hashed.
+    if client.secret.len() != cim_slo::crypto::password::ENVELOPE_HEX_LEN {
+        return Err(errors::forbidden("invalid client secret"));
+    }
+    let ok =
+        cim_slo::crypto::password::verify(&client.secret, client_secret, "")?;
+    if !ok {
         return Err(errors::forbidden("invalid client secret"));
     }
     Ok(client)

@@ -60,9 +60,12 @@ pub struct AppConfig {
     #[arg(default_value_t = 1800)]
     #[serde(default = "default_expiration")]
     pub internal_token_ttl: i64,
+    /// Absolute lifetime for refresh tokens (seconds). 0 disables.
+    /// Per the IAM baseline refresh tokens have an absolute ceiling of
+    /// 7-30 days; default 7d.
     #[clap(long, env)]
-    #[arg(default_value_t = 0)]
-    #[serde(default = "default_time")]
+    #[arg(default_value_t = 60*60*24*7)]
+    #[serde(default = "default_absolute_lifetime")]
     pub absolute_lifetime: i64,
     #[clap(long, env)]
     #[arg(default_value_t = 60*60*24*30*2)]
@@ -76,6 +79,31 @@ pub struct AppConfig {
     #[arg(default_value_t = true)]
     #[serde(default = "default_rotate")]
     pub rotate_refresh_tokens: bool,
+    /// Authorization code TTL (seconds). 5 min per OAuth 2.1 / IAM
+    /// baseline; default 300.
+    #[clap(long, env)]
+    #[arg(default_value_t = 300)]
+    #[serde(default = "default_auth_code_ttl")]
+    pub auth_code_ttl: i64,
+    /// Require PKCE on the authorization-code grant and reject plain.
+    /// Default true (OAuth 2.1 §4.1.1, OIDC draft).
+    #[clap(long, env)]
+    #[arg(default_value_t = true)]
+    #[serde(default = "default_true")]
+    pub require_pkce: bool,
+    /// Accept `http://localhost[:<port>]` redirect_uris without an
+    /// exact match in the client registration. Default false (dev only).
+    #[clap(long, env)]
+    #[arg(default_value_t = false)]
+    #[serde(default)]
+    pub allow_localhost_redirect: bool,
+    /// Require `aud` validation on RFC 7523 federation assertions.
+    /// Providers without a configured `audience` are rejected. The IAM
+    /// baseline mandates aud matching this system's client id.
+    #[clap(long, env)]
+    #[arg(default_value_t = true)]
+    #[serde(default = "default_true")]
+    pub require_aud: bool,
     /// Runtime directory for `.sql` migration files. Required when
     /// `run_migrations = true`; ignored otherwise. Fed by the
     /// `CIM_MIGRATIONS_DIR` env var / `--migrations-dir` CLI flag.
@@ -99,7 +127,6 @@ fn default_port() -> u16 {
 fn default_max_size() -> u32 {
     50
 }
-
 fn default_min_idle() -> u32 {
     30
 }
@@ -120,8 +147,50 @@ fn default_not_used() -> i64 {
     60 * 60 * 24 * 30 * 2
 }
 
+fn default_absolute_lifetime() -> i64 {
+    60 * 60 * 24 * 7
+}
+
+fn default_auth_code_ttl() -> i64 {
+    300
+}
+
+fn default_true() -> bool {
+    true
+}
+
 fn default_rotate() -> bool {
     true
+}
+
+#[cfg(test)]
+impl AppConfig {
+    pub fn test_default() -> Self {
+        Self {
+            database_url: String::new(),
+            cors_origin: "*".to_string(),
+            config: None,
+            max_size: 1,
+            min_idle: 1,
+            run_migrations: false,
+            rust_log: default_rust_log(),
+            port: 30050,
+            cache_size: 1,
+            issuer: default_issuer(),
+            expiration: default_expiration(),
+            sts_ttl: default_expiration(),
+            internal_token_ttl: 1800,
+            absolute_lifetime: default_absolute_lifetime(),
+            valid_if_not_used_for: default_not_used(),
+            reuse_interval: 0,
+            rotate_refresh_tokens: default_rotate(),
+            auth_code_ttl: default_auth_code_ttl(),
+            require_pkce: true,
+            allow_localhost_redirect: false,
+            require_aud: true,
+            migrations_dir: None,
+        }
+    }
 }
 
 const PORT_RANGE: RangeInclusive<usize> = 1..=65535;

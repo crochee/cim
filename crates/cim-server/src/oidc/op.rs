@@ -229,6 +229,7 @@ async fn token_handler(
                 token_creator: &app.access_token,
                 offline_session_store: &app.store.offline_session,
                 user_store: &app.store.user,
+                revocation_store: &app.store.revocation,
                 absolute_lifetime: Duration::seconds(
                     app.config.absolute_lifetime,
                 ),

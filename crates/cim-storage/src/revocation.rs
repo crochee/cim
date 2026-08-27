@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use validator::Validate;
 
 use crate::Pagination;
+use cim_slo::Result;
 
 /// Records an issued token (by its `jti`) as revoked until `expiration`.
 /// Checked on every token verification, giving STS-issued tokens a
@@ -38,4 +39,12 @@ pub struct ListParams {
     #[serde(flatten)]
     #[validate(nested)]
     pub pagination: Pagination,
+}
+
+/// Async trait the refresh grant binds to. Lets the refresh path ask
+/// `is this jti revoked?` without depending on the MariaDB-backed
+/// concrete impl directly.
+#[async_trait::async_trait]
+pub trait RevocationStore: Send + Sync {
+    async fn is_revoked(&self, token_id: &str, now: i64) -> Result<bool>;
 }

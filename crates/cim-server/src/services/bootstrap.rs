@@ -1,6 +1,6 @@
 use rand::distr::SampleString;
 
-use cim_slo::{errors, next_id, Result};
+use cim_slo::{crypto::password, errors, next_id, Result};
 use cim_storage::{
     account, client, connector, user, Interface, List, Pagination,
     WatchInterface,
@@ -136,14 +136,17 @@ pub async fn create_user(
     // issue a 32-character alphanumeric secret — well above the
     // 12-char minimum and resistant to offline guessing after the
     // initial copy into a secret manager. Rotate it after bootstrap
-    // via PUT.
-    let secret = rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 32);
+    // via PUT. The cleartext secret leaves the box exactly once, in
+    // the HTTP response below; only its argon2 PHC string is stored.
+    let cleartext =
+        rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 32);
+    let secret_hash = password::encrypt(&cleartext, "")?;
     app.store
         .client
         .put(&client::Client {
             id: client_id.to_string(),
             redirect_uris: vec!["http://localhost:30050/redirect".to_owned()],
-            secret: secret.clone(),
+            secret: secret_hash,
             name: "owner".to_owned(),
             logo_url: "".to_owned(),
             account_id: account_id.to_string(),
@@ -156,6 +159,6 @@ pub async fn create_user(
     Ok(Created {
         id: user_id.to_string(),
         client_id: Some(client_id.to_string()),
-        client_secret: Some(secret),
+        client_secret: Some(cleartext),
     })
 }

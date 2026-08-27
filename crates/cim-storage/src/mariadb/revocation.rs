@@ -39,6 +39,13 @@ impl RevocationImpl {
 }
 
 #[async_trait]
+impl crate::revocation::RevocationStore for RevocationImpl {
+    async fn is_revoked(&self, token_id: &str, now: i64) -> Result<bool> {
+        self.is_revoked(token_id, now).await
+    }
+}
+
+#[async_trait]
 impl Interface for RevocationImpl {
     type T = Revocation;
     type L = ListParams;

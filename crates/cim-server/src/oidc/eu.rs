@@ -46,7 +46,8 @@ async fn connector_handle(
     Valid(auth_request): Valid<auth::AuthRequest>,
 ) -> Result<Redirect> {
     let mut auth_req =
-        parse_auth_request(&app.store.client, &auth_request).await?;
+        parse_auth_request(&app.store.client, &app.config, &auth_request)
+            .await?;
     let connector = get_connector(&app.store.connector, &connector_id).await?;
 
     let redirect_uri = redirect_auth_page(
@@ -61,7 +62,6 @@ async fn connector_handle(
     Ok(Redirect::to(&redirect_uri))
 }
 
-/// auth handle finish login,should request by server which auth_handle redirect
 async fn callback_handle(
     app: AppState,
     Valid(state): Valid<auth::AuthRequestState>,
@@ -75,6 +75,7 @@ async fn callback_handle(
         &app.store.offline_session,
         &app.access_token,
         &state,
+        &app.config,
         req,
     )
     .await?;

@@ -135,11 +135,22 @@ fn assertion_issuer(assertion: &str) -> Result<(String, Option<String>)> {
 
 fn verify_assertion(
     provider: &OidcProvider,
+    require_aud: bool,
     assertion: &str,
     kid: Option<String>,
     keys: &[jsonwebkey::JsonWebKey],
 ) -> Result<serde_json::Map<String, serde_json::Value>> {
     let mut last_err = errors::forbidden("no matching key");
+    // IAM baseline §4.2: `aud` must match the configured audience
+    // and `nbf` must be checked. Reject providers without a configured
+    // audience when `require_aud` is on (default).
+    if provider.audience.as_deref().is_none_or(str::is_empty) && require_aud {
+        return Err(errors::bad_request(&format!(
+            "oidc provider '{}' has no audience configured; set \
+             audience or disable require_aud",
+            provider.name
+        )));
+    }
     for key in keys.iter() {
         if let Some(kid) = &kid {
             if key.key_id.as_deref() != Some(kid.as_str()) {
@@ -148,12 +159,17 @@ fn verify_assertion(
         }
         let mut validation = jwt::Validation::new(jwt::Algorithm::RS256);
         validation.validate_exp = true;
-        validation.validate_nbf = false;
+        // Always validate nbf (was previously off; IAM baseline
+        // §4.2 requires it).
+        validation.validate_nbf = true;
         validation.set_issuer(&[provider.issuer.as_str()]);
-        if let Some(aud) = &provider.audience {
-            validation.set_audience(&[aud]);
-        } else {
-            validation.validate_aud = false;
+        match &provider.audience {
+            Some(aud) if !aud.is_empty() => {
+                validation.set_audience(&[aud.as_str()]);
+            }
+            _ => {
+                validation.validate_aud = false;
+            }
         }
         match jwt::decode::<serde_json::Map<String, serde_json::Value>>(
             assertion,
@@ -200,8 +216,13 @@ pub async fn assume_role_with_oidc(
         .ok_or_else(|| errors::forbidden("untrusted identity provider"))?;
 
     let keys = provider_keys(&provider).await?;
-    let claims = verify_assertion(&provider, &opts.assertion, kid, &keys)?;
-
+    let claims = verify_assertion(
+        &provider,
+        app.config.require_aud,
+        &opts.assertion,
+        kid,
+        &keys,
+    )?;
     // Trust policy: statements evaluated over the assertion claims.
     let subject = claims
         .get("sub")
@@ -256,7 +277,7 @@ async fn issue_session(
         }),
         ..Default::default()
     };
-    let (session_token, exp) = app
+    let (session_token, _exp) = app
         .access_token
         .token_with_ttl(&id_token_claims, ttl)
         .await?;
@@ -271,6 +292,11 @@ async fn issue_session(
     let secret_hash = password::encrypt(&secret_access_key, "")?;
 
     let id = next_id().map_err(errors::any)?;
+    // `token_with_ttl` returns the RELATIVE TTL (RFC 6749 §4.2.2) per
+    // `tokenx.rs`. StsSession.expiry is documented as unix seconds; a
+    // consumer reading it would otherwise get a value `now-relative`
+    // in the past. Compute the absolute time here.
+    let session_exp = Utc::now().timestamp() + ttl;
     app.store
         .sts_session
         .put(&StsSession {
@@ -281,7 +307,7 @@ async fn issue_session(
             subject: session_subject,
             access_key_id: access_key_id.clone(),
             secret_hash,
-            expiry: exp,
+            expiry: session_exp,
             ..Default::default()
         })
         .await?;
@@ -290,7 +316,7 @@ async fn issue_session(
     Ok(FederationCredentials {
         access_token: session_token,
         token_type: "bearer",
-        expires_in: exp,
+        expires_in: ttl,
         access_key_id,
         secret_access_key,
     })

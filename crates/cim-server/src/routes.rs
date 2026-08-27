@@ -74,6 +74,7 @@ impl AppRouter {
         let api = Router::new()
             .merge(oidc::op::new_router(state.clone()))
             .merge(oidc::eu::new_router(state.clone()))
+            .merge(oidc::revoke::new_router(state.clone()))
             .merge(authz::check::new_router(state.clone()))
             // internal STS endpoint (service-to-service)
             .merge(sts::internal::new_router(state.clone()))
@@ -199,6 +200,7 @@ impl AppRouter {
                     | "/authz"
                     | "/userinfo"
                     | "/jwks"
+                    | "/revoke"
                     | "/authorize"
                     | "/metrics"
                     | "/livez"

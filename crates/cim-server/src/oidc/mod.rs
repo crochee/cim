@@ -6,6 +6,7 @@ pub mod connect;
 pub mod eu;
 pub mod key;
 pub mod op;
+pub mod revoke;
 pub mod token;
 
 use axum::extract::Request;
@@ -20,6 +21,8 @@ use cim_storage::{
 };
 
 use auth::AuthRequest;
+
+use crate::AppConfig;
 
 const CODE_CHALLENGE_METHOD_PLAIN: &str = "plain";
 const CODE_CHALLENGE_METHOD_S256: &str = "S256";
@@ -120,6 +123,7 @@ pub async fn auth_page_callback<
     offline_session_store: &O,
     token_creater: &T,
     auth_request_state: &auth::AuthRequestState,
+    config: &AppConfig,
     req: Request,
 ) -> Result<String> {
     let mut auth_req = authrequest::AuthRequest {
@@ -184,6 +188,7 @@ pub async fn auth_page_callback<
         auth_request_store,
         token_creater,
         auth_code_store,
+        config,
         &auth_req,
     )
     .await
@@ -197,6 +202,7 @@ pub async fn send_code<
     auth_request_store: &S,
     token_creater: &T,
     authcode_store: &C,
+    config: &AppConfig,
     auth_request: &authrequest::AuthRequest,
 ) -> Result<String> {
     if Utc::now().timestamp() > auth_request.expiry {
@@ -227,7 +233,10 @@ pub async fn send_code<
                     claim: auth_request.claim.clone(),
                     connector_id: auth_request.connector_id.clone(),
                     connector_data: auth_request.connector_data.clone(),
-                    expiry: Utc::now().timestamp() + 30 * 60,
+                    // OAuth 2.1 §4.1.2 / IAM baseline: auth codes expire
+                    // in minutes. `config.auth_code_ttl` defaults to
+                    // 300s (was hard-coded to 30 min).
+                    expiry: Utc::now().timestamp() + config.auth_code_ttl,
                     ..Default::default()
                 };
                 code = Some(auth_code.id.clone());
@@ -374,6 +383,7 @@ pub async fn valid_scope<C: Interface<T = client::Client>>(
 
 pub async fn parse_auth_request<C: Interface<T = client::Client>>(
     client_store: &C,
+    config: &AppConfig,
     req: &AuthRequest,
 ) -> Result<authrequest::AuthRequest> {
     let scopes: Vec<String> =
@@ -415,11 +425,22 @@ pub async fn parse_auth_request<C: Interface<T = client::Client>>(
         ));
     }
 
-    let mut code_challenge_method = String::from(CODE_CHALLENGE_METHOD_PLAIN);
+    // PKCE: S256-only by default (OAuth 2.1 §4.1.1, OIDC draft). When
+    // `require_pkce` is disabled we still accept plain, but an absent
+    // method is treated as S256 to keep the default safe.
+    let mut code_challenge_method = String::from(CODE_CHALLENGE_METHOD_S256);
     if let Some(value) = &req.code_challenge_method {
         match value.as_str() {
-            CODE_CHALLENGE_METHOD_PLAIN | CODE_CHALLENGE_METHOD_S256 => {
+            CODE_CHALLENGE_METHOD_S256 => {
                 code_challenge_method = value.to_string()
+            }
+            CODE_CHALLENGE_METHOD_PLAIN => {
+                if config.require_pkce {
+                    return Err(errors::bad_request(
+                        "PKCE plain method is not allowed; use S256",
+                    ));
+                }
+                code_challenge_method = value.to_string();
             }
             _ => {
                 return Err(errors::bad_request(
@@ -428,12 +449,21 @@ pub async fn parse_auth_request<C: Interface<T = client::Client>>(
             }
         }
     }
+    if config.require_pkce && req.code_challenge.trim().is_empty() {
+        return Err(errors::bad_request(
+            "PKCE is required: provide code_challenge",
+        ));
+    }
     let mut client = client::Client {
         id: req.client_id.clone(),
         ..Default::default()
     };
     client_store.get(&mut client).await?;
-    if !validate_redirect_uri(&client, &req.redirect_uri) {
+    if !validate_redirect_uri(
+        &client,
+        &req.redirect_uri,
+        config.allow_localhost_redirect,
+    ) {
         return Err(errors::bad_request("Invalid redirect_uri"));
     }
 
@@ -453,17 +483,25 @@ pub async fn parse_auth_request<C: Interface<T = client::Client>>(
 fn validate_redirect_uri(
     client_value: &client::Client,
     redirect_uri: &String,
+    allow_localhost_redirect: bool,
 ) -> bool {
     for uri in client_value.redirect_uris.iter() {
         if redirect_uri.eq(uri) {
             return true;
         }
     }
+    // For clients with an owning account or any registered URI, the
+    // registered list is the single source of truth — refuse anything
+    // else. This closes the prior dev-mode localhost fallback that
+    // applied to every tenant's clients.
     if !client_value.account_id.is_empty()
         || !client_value.redirect_uris.is_empty()
+        || !allow_localhost_redirect
     {
         return false;
     }
+    // Dev-mode escape hatch (off by default): allow http://localhost*
+    // only when the client has neither account_id nor registered URIs.
     let u = match redirect_uri.parse::<Uri>() {
         Ok(v) => v,
         Err(_) => return false,
@@ -534,6 +572,8 @@ mod tests {
             Ok(())
         });
 
+        let mut config = AppConfig::test_default();
+        config.allow_localhost_redirect = true;
         let req = AuthRequest {
             client_id: "client_id".to_owned(),
             redirect_uri: "http://localhost:3000/callback".to_owned(),
@@ -546,13 +586,41 @@ mod tests {
             skip_approval: None,
             connector_id: None,
         };
-        let auth_req = parse_auth_request(&client_store, &req).await.unwrap();
+        let auth_req = parse_auth_request(&client_store, &config, &req)
+            .await
+            .unwrap();
         assert_eq!(auth_req.response_types, vec!["code", "id_token", "token"]);
         assert_eq!(auth_req.scopes, vec!["openid"]);
         assert_eq!(auth_req.redirect_uri, "http://localhost:3000/callback");
         assert_eq!(auth_req.nonce, "nonce");
         assert_eq!(auth_req.state, "state");
         assert_eq!(auth_req.code_challenge, "R");
-        assert_eq!(auth_req.code_challenge_method, "plain");
+        assert_eq!(auth_req.code_challenge_method, "S256");
+    }
+
+    #[tokio::test]
+    async fn parse_auth_request_rejects_plain_pkce() {
+        let mut client_store = MockClientStore::new();
+        client_store.expect_get().returning(|output| {
+            output.id = "client_id".to_owned();
+            Ok(())
+        });
+        let config = AppConfig::test_default();
+        let req = AuthRequest {
+            client_id: "client_id".to_owned(),
+            redirect_uri: "http://localhost:3000/callback".to_owned(),
+            response_type: "code".to_owned(),
+            scope: "openid".to_owned(),
+            nonce: "nonce".to_owned(),
+            state: "state".to_owned(),
+            code_challenge: "R".to_owned(),
+            code_challenge_method: Some(CODE_CHALLENGE_METHOD_PLAIN.to_owned()),
+            skip_approval: None,
+            connector_id: None,
+        };
+        let err = parse_auth_request(&client_store, &config, &req)
+            .await
+            .expect_err("plain must be rejected when require_pkce=true");
+        assert!(err.to_string().contains("PKCE plain"));
     }
 }
