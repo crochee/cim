@@ -46,26 +46,28 @@ pub struct ClientCredentials {
 pub struct SessionManager {
     http: reqwest::Client,
     base: reqwest::Url,
-    credentials: Option<ClientCredentials>,
+    credentials: ClientCredentials,
     state: RwLock<Option<SessionState>>,
     refresh_gate: Mutex<()>,
 }
 
 impl SessionManager {
     /// Build a session manager for the server at `base_url`. Client
-    /// credentials are optional (only needed when the deployment
-    /// requires them on the token endpoint).
+    /// credentials are mandatory: every token-endpoint grant in cim is
+    /// confidential-client-only (RFC 6749 §4.3, OAuth 2.1 §4.3), and
+    /// refresh tokens are bound to the issuing client — without the
+    /// pair neither login nor refresh can succeed.
     pub fn new(
         base_url: &str,
-        client_id: Option<&str>,
-        client_secret: Option<&str>,
+        client_id: &str,
+        client_secret: &str,
     ) -> Result<Self> {
         let base = reqwest::Url::parse(base_url.trim_end_matches('/'))
             .map_err(|_| Error::invalid_base(base_url.to_string()))?;
-        let credentials = client_id.map(|id| ClientCredentials {
-            client_id: id.to_string(),
-            client_secret: client_secret.unwrap_or_default().to_string(),
-        });
+        let credentials = ClientCredentials {
+            client_id: client_id.to_string(),
+            client_secret: client_secret.to_string(),
+        };
         Ok(Self {
             http: reqwest::Client::new(),
             base,
@@ -111,10 +113,8 @@ impl SessionManager {
             ("scope", "openid profile email offline_access"),
             ("nonce", nonce.as_str()),
         ];
-        if let Some(creds) = &self.credentials {
-            form.push(("client_id", creds.client_id.as_str()));
-            form.push(("client_secret", creds.client_secret.as_str()));
-        }
+        form.push(("client_id", self.credentials.client_id.as_str()));
+        form.push(("client_secret", self.credentials.client_secret.as_str()));
         let response = self.token_request(&form).await?;
         self.adopt(response, Some(username)).await
     }
@@ -187,10 +187,8 @@ impl SessionManager {
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token.as_str()),
         ];
-        if let Some(creds) = &self.credentials {
-            form.push(("client_id", creds.client_id.as_str()));
-            form.push(("client_secret", creds.client_secret.as_str()));
-        }
+        form.push(("client_id", self.credentials.client_id.as_str()));
+        form.push(("client_secret", self.credentials.client_secret.as_str()));
         let response = self.token_request(&form).await?;
         let subject = current.subject.clone();
         self.adopt(response, subject.as_deref()).await

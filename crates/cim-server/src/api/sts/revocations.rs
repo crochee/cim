@@ -17,8 +17,12 @@ use crate::{
     AppState,
 };
 
-/// a3s-style default: keep the revocation for one day when unspecified.
-const DEFAULT_REVOCATION_TTL: i64 = 24 * 60 * 60;
+/// Default revocation lifetime when unspecified. Long enough to
+/// outlive the longest default credential (refresh tokens live for
+/// days; a 24h window would let a revoked refresh token come back
+/// to life after the revocation expired). Operators should still
+/// pass an explicit `expiration` when revoking short-lived tokens.
+const DEFAULT_REVOCATION_TTL: i64 = 7 * 24 * 60 * 60;
 
 pub fn new_router(state: AppState) -> Router {
     Router::new()

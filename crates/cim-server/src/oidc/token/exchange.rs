@@ -88,8 +88,20 @@ where
         if self.revocation_store.check(&parent.jti, now).await? {
             return Err(errors::forbidden("token has been revoked"));
         }
+        // Exchange narrows an existing token. The subject token MUST
+        // already carry a restriction — otherwise the call is a way
+        // to mint a fresh JWT with a new `jti` (sidestepping the old
+        // token's revocation status) without actually narrowing
+        // anything. Restricted tokens are the only kind worth
+        // exchanging; the new token inherits `accounts`/`permissions`
+        // from the parent when the caller doesn't override.
+        if parent.restriction.is_none() {
+            return Err(errors::forbidden(
+                "token exchange requires the subject token to carry \
+                 an STS restriction",
+            ));
+        }
 
-        // Merge restrictions: requested accounts must narrow the parent's.
         let parent_accounts = parent
             .restriction
             .as_ref()

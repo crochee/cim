@@ -57,10 +57,16 @@ where
             .collect();
         let audience =
             valid_scope(self.client_store, &client_value.id, &scopes).await?;
-        let aud = match audience.len() {
-            0 => "".to_string(),
-            1 => audience[0].clone(),
-            _ => serde_json::to_string(&audience).map_err(errors::any)?,
+        // Self-aud the token to the calling client when no cross-client
+        // audience scope was requested. Resource servers can then reject
+        // any token that doesn't list them in `aud`, closing the
+        // mix-up attack window that `aud = ""` would otherwise open.
+        let aud = if audience.is_empty() {
+            client_value.id.clone()
+        } else if audience.len() == 1 {
+            audience[0].clone()
+        } else {
+            serde_json::to_string(&audience).map_err(errors::any)?
         };
         let connector_impl = open_connector(self.user_store, None)?;
 

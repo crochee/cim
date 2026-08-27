@@ -60,6 +60,22 @@ describe('TokenEndpoint', () => {
     expect(body.get('scope')).toContain('offline_access');
     expect(body.get('nonce')).toMatch(/^[0-9a-f-]{36}$/);
     expect(body.get('client_id')).toBe('cid');
+    expect(body.get('client_secret')).toBe('cs');
+  });
+
+  it('sends the refresh grant with client credentials', async () => {
+    enqueue(200, tokenResponse());
+    await client.tokens.refresh({
+      refresh_token: 'rt',
+      client_id: 'cid',
+      client_secret: 'cs',
+    });
+
+    const body = new URLSearchParams(String(calls[0]!.init.body));
+    expect(body.get('grant_type')).toBe('refresh_token');
+    expect(body.get('refresh_token')).toBe('rt');
+    expect(body.get('client_id')).toBe('cid');
+    expect(body.get('client_secret')).toBe('cs');
   });
 
   it('sends the exchange grant with narrowing fields', async () => {
@@ -111,6 +127,8 @@ describe('SessionManager', () => {
       baseUrl: 'http://x',
       fetch: fetchMock as unknown as typeof fetch,
       store,
+      clientId: 'cid',
+      clientSecret: 'cs',
     });
 
     enqueue(200, tokenResponse());
@@ -132,12 +150,16 @@ describe('SessionManager', () => {
     const body = new URLSearchParams(String(calls[1]!.init.body));
     expect(body.get('grant_type')).toBe('refresh_token');
     expect(body.get('refresh_token')).toBe('rt');
+    expect(body.get('client_id')).toBe('cid');
+    expect(body.get('client_secret')).toBe('cs');
   });
 
   it('collapses concurrent refreshes into one request', async () => {
     const session = new SessionManager({
       baseUrl: 'http://x',
       fetch: fetchMock as unknown as typeof fetch,
+      clientId: 'cid',
+      clientSecret: 'cs',
     });
     enqueue(200, tokenResponse());
     await session.loginPassword('u', 'p');
@@ -162,6 +184,8 @@ describe('SessionManager', () => {
       baseUrl: 'http://x',
       fetch: fetchMock as unknown as typeof fetch,
       store,
+      clientId: 'cid',
+      clientSecret: 'cs',
     });
     enqueue(200, tokenResponse());
     await session.loginPassword('u', 'p');
@@ -172,10 +196,6 @@ describe('SessionManager', () => {
   });
 
   it('drives the client 401 refresh-and-replay path', async () => {
-    const client = new CimClient({
-      baseUrl: 'http://x',
-      fetch: fetchMock as unknown as typeof fetch,
-    });
     const session = new SessionManager({
       baseUrl: 'http://x',
       fetch: fetchMock as unknown as typeof fetch,

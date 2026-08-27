@@ -24,11 +24,16 @@ impl Interface for RefreshTokenImpl {
 
     #[tracing::instrument]
     async fn put(&self, content: &Self::T) -> Result<()> {
+        // The issuing grants are confidential-client-only, so
+        // `client_id` is always a real (non-empty) id minted by
+        // `next_id`. A strict parse is the invariant check: an empty
+        // or non-numeric value here means a grant skipped client
+        // authentication and must fail loudly, not be papered over
+        // with a sentinel.
         let client_id = content
             .client_id
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
-
         sqlx::query(
             r#"REPLACE INTO `refresh_token`
             (`id`,`client_id`,`scopes`,`nonce`,`token`,`obsolete_token`,
@@ -91,7 +96,6 @@ impl Interface for RefreshTokenImpl {
             },
             Err(err) => Err(errors::any(err)),
         }?;
-
         output.id = row
             .try_get::<u64, _>("id")
             .map_err(errors::any)?
@@ -100,6 +104,7 @@ impl Interface for RefreshTokenImpl {
             .try_get::<u64, _>("client_id")
             .map_err(errors::any)?
             .to_string();
+
         output.scopes = row
             .try_get::<Json<Vec<String>>, _>("scopes")
             .map_err(errors::any)?

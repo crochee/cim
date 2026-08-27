@@ -132,9 +132,13 @@ async fn put_role_assignment(
     };
     app.store.role_assignment.get(&mut result).await?;
     result.role_id = content.role_id;
-    result.principal_type = content.principal_type;
-    result.principal_id = content.principal_id;
     result.condition = content.condition;
+    // `principal_type` / `principal_id` are immutable on PUT: rebinding
+    // a role to a different principal would let a caller with
+    // "create role_assignment" rights on tenant X quietly grant
+    // admin-of-X to a Y-principal. Until a dedicated move-role-binding
+    // endpoint exists, the existing principal is preserved and a
+    // rebinding requires DELETE + POST.
     app.store.role_assignment.put(&result).await?;
     Ok(StatusCode::NO_CONTENT)
 }

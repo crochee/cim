@@ -284,7 +284,7 @@ table.cim-table {
 .cim-pill--yellow {
   color: var(--accent-yellow);
   background: rgba(180, 83, 9, 0.08);
-  border-color: rgba(180, 83, 9, 0.24);
+  border-color: rgba(180, 83, 9, 0.22);
 }
 
 /* ---- Empty & error states ---- */
@@ -408,6 +408,15 @@ table.cim-table {
   color: var(--accent-red);
   font-size: var(--fs-sm);
   margin: 0;
+}
+
+.cim-link-button {
+  border: none;
+  background: none;
+  color: var(--accent-primary);
+  cursor: pointer;
+  font: inherit;
+  padding: 0;
 }
 
 /* ---- Modal ---- */
@@ -550,7 +559,7 @@ table.cim-table {
   border: 1px solid var(--border-subtle);
   border-left: 3px solid var(--accent-primary);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-md);
   padding: 10px 16px;
   font-size: var(--fs-sm);
   max-width: 420px;

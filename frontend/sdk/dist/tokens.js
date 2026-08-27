@@ -10,7 +10,8 @@ export class TokenEndpoint {
     /**
      * Resource-owner password grant. The management console's primary login
      * path: pass `scope: 'openid profile email offline_access'` to get a
-     * rotating refresh token.
+     * rotating refresh token. Confidential-client only — both `client_id`
+     * and `client_secret` are required (RFC 6749 §4.3, OAuth 2.1 §4.3).
      */
     password(input) {
         return this.http.postForm('/token', {
@@ -19,7 +20,8 @@ export class TokenEndpoint {
             password: input.password,
             scope: input.scope ?? 'openid profile email offline_access',
             nonce: input.nonce ?? cryptoRandomUuid(),
-            ...pickClient(input),
+            client_id: input.client_id,
+            client_secret: input.client_secret,
         });
     }
     /** Refresh grant with rotation. Refresh failures end the session. */
@@ -28,7 +30,8 @@ export class TokenEndpoint {
             grant_type: 'refresh_token',
             refresh_token: input.refresh_token,
             ...(input.scope ? { scope: input.scope } : {}),
-            ...pickClient(input),
+            client_id: input.client_id,
+            client_secret: input.client_secret,
         });
     }
     /** Client-credentials grant: the OAuth client itself is the subject. */
@@ -86,14 +89,6 @@ export class UserInfoEndpoint {
     claims() {
         return this.http.request('GET', '/userinfo', { auth: true });
     }
-}
-function pickClient(input) {
-    const fields = {};
-    if (input.client_id !== undefined)
-        fields['client_id'] = input.client_id;
-    if (input.client_secret !== undefined)
-        fields['client_secret'] = input.client_secret;
-    return fields;
 }
 function joinList(value) {
     if (value === undefined)

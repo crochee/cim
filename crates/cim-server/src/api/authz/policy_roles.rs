@@ -6,7 +6,7 @@ use http::StatusCode;
 use crate::error::Result;
 use cim_slo::{errors, next_id};
 use cim_storage::{
-    policy_role::Content, policy_role::ListParams, policy_role::PolicyRole,
+    policy_role::{Content, ListParams, PolicyRole},
     Interface, WatchInterface, ID,
 };
 
@@ -26,9 +26,7 @@ pub fn new_router(state: AppState) -> Router {
         )
         .route(
             "/policy_roles/{id}",
-            get(get_policy_role)
-                .put(put_policy_role)
-                .delete(delete_policy_role),
+            get(get_policy_role).delete(delete_policy_role),
         )
         .with_state(state)
 }
@@ -111,21 +109,8 @@ async fn delete_policy_role(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn put_policy_role(
-    mut info: Info,
-    app: AppState,
-    ValidPath(id): ValidPath<String>,
-    Valid(Json(content)): Valid<Json<Content>>,
-) -> Result<StatusCode> {
-    let target = info.default_account();
-    info.is_allow(&app, account_context(&target)).await?;
-    let mut result = PolicyRole {
-        id: id.clone(),
-        ..Default::default()
-    };
-    app.store.policy_role.get(&mut result).await?;
-    result.policy_id = content.policy_id;
-    result.role_id = content.role_id;
-    app.store.policy_role.put(&result).await?;
-    Ok(StatusCode::NO_CONTENT)
-}
+// Intentionally no `put_policy_role`: a policy-role binding is a
+// structural truth (policy X is bound to role Y). Letting callers
+// rewrite either side would let a caller with "create policy_role"
+// rights on tenant X quietly graft a sensitive policy from tenant Y
+// onto an X-side role. Rebinding requires DELETE + POST.

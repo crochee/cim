@@ -1,26 +1,24 @@
 import { useState, type FormEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
-import { clientCredentials } from '../sdk';
 
 /**
- * Password-grant login. The OAuth client fields default to the last
- * used pair (remembered in localStorage) and collapse away when the
- * deployment runs an open token endpoint.
+ * Password-grant login. The console identifies itself to cim with a
+ * bootstrap-issued OAuth client pair (RFC 6749 §2.3); both halves are
+ * required — the password grant is confidential-client-only and the
+ * audit trail loses the "which client" column without them. Client
+ * credentials are intentionally NOT remembered between logins so the
+ * operator keeps physical possession of the secret.
  */
 export function LoginPage() {
   const { login } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const remembered = clientCredentials.load();
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [clientId, setClientId] = useState(remembered.clientId);
-  const [clientSecret, setClientSecret] = useState(remembered.clientSecret);
-  const [showClient, setShowClient] = useState(
-    remembered.clientId === '' && remembered.clientSecret === '',
-  );
+  const [clientId, setClientId] = useState('');
+  const [clientSecret, setClientSecret] = useState('');
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
 
@@ -40,6 +38,13 @@ export function LoginPage() {
       setBusy(false);
     }
   };
+
+  const canSubmit =
+    !busy &&
+    username.length > 0 &&
+    password.length > 0 &&
+    clientId.length > 0 &&
+    clientSecret.length > 0;
 
   return (
     <div className="cim-login">
@@ -73,50 +78,36 @@ export function LoginPage() {
               required
             />
           </label>
-          {showClient ? (
-            <>
-              <div className="cim-form__row">
-                <label className="cim-form__label">
-                  OAuth client id
-                  <input
-                    value={clientId}
-                    onChange={(event) => setClientId(event.target.value)}
-                    placeholder="optional"
-                  />
-                </label>
-                <label className="cim-form__label">
-                  OAuth client secret
-                  <input
-                    type="password"
-                    value={clientSecret}
-                    onChange={(event) => setClientSecret(event.target.value)}
-                    placeholder="optional"
-                  />
-                </label>
-              </div>
-              <span className="cim-form__hint">
-                Leave empty when the token endpoint accepts unauthenticated password grants.
-              </span>
-            </>
-          ) : (
-            <button
-              type="button"
-              className="cim-link-button"
-              onClick={() => setShowClient(true)}
-              style={{
-                border: 'none',
-                background: 'none',
-                color: 'var(--accent-primary)',
-                cursor: 'pointer',
-                font: 'inherit',
-                fontSize: 'var(--fs-sm)',
-                padding: 0,
-                alignSelf: 'flex-start',
-              }}
-            >
-              OAuth client settings
-            </button>
-          )}
+          <div className="cim-form__row">
+            <label className="cim-form__label">
+              Console client id
+              <input
+                value={clientId}
+                onChange={(event) => setClientId(event.target.value)}
+                placeholder="from bootstrap response"
+                autoComplete="off"
+                required
+              />
+            </label>
+            <label className="cim-form__label">
+              Console client secret
+              <input
+                type="password"
+                value={clientSecret}
+                onChange={(event) => setClientSecret(event.target.value)}
+                placeholder="from bootstrap response"
+                autoComplete="off"
+                required
+              />
+            </label>
+          </div>
+          <span className="cim-form__hint">
+            Both halves are required and NOT remembered between logins.
+            They're issued once on platform bootstrap (the
+            <code>client_id</code>/<code>client_secret</code> fields of
+            the first <code>POST /apis/v1/users</code> response); every
+            login lands in the audit trail under the same client.
+          </span>
           {error !== undefined && (
             <p className="cim-form__error" role="alert">
               {error}
@@ -124,14 +115,11 @@ export function LoginPage() {
           )}
           <button
             type="submit"
-            disabled={busy || username.length === 0 || password.length === 0}
+            disabled={!canSubmit}
             style={{
               border: 'none',
-              background:
-                busy || username.length === 0 || password.length === 0
-                  ? 'var(--bg-tertiary)'
-                  : 'var(--accent-primary)',
-              color: busy || username.length === 0 || password.length === 0 ? 'var(--text-muted)' : '#fff',
+              background: canSubmit ? 'var(--accent-primary)' : 'var(--bg-tertiary)',
+              color: canSubmit ? '#fff' : 'var(--text-muted)',
               borderRadius: 'var(--radius-md)',
               padding: '9px 16px',
               font: 'inherit',

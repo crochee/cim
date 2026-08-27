@@ -131,7 +131,13 @@ pub async fn create_user(
         .await?;
 
     let client_id = next_id().map_err(errors::any)?;
-    let secret = rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 12);
+    // RFC 6749 §A.2 calls for client secrets with high entropy. The
+    // bootstrap owner client is the operator's first credential, so we
+    // issue a 32-character alphanumeric secret — well above the
+    // 12-char minimum and resistant to offline guessing after the
+    // initial copy into a secret manager. Rotate it after bootstrap
+    // via PUT.
+    let secret = rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 32);
     app.store
         .client
         .put(&client::Client {

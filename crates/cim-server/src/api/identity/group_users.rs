@@ -111,8 +111,12 @@ async fn put_group_user(
     };
     app.store.group_user.get(&mut result).await?;
 
-    result.user_id = content.user_id;
-    result.group_id = content.group_id;
+    // F31: `user_id` / `group_id` are immutable on PUT — rebinding
+    // would let a caller with "create group_user" rights on tenant X
+    // quietly grant Y-admin's group memberships to an X-controlled
+    // user. The existing principals stay in place; rebinding
+    // requires DELETE + POST.
+    let _ = content;
     app.store.group_user.put(&result).await?;
     Ok(StatusCode::NO_CONTENT)
 }

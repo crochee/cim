@@ -62,6 +62,16 @@ fn singular(segment: &str) -> String {
     }
 }
 
+/// Context keys the `Info` extractor already seeds and that handlers
+/// therefore MUST NOT be allowed to override via [`Info::is_allow`] or
+/// [`crate::api::authz::check`]. Adding a new reserved key requires
+/// updating this list, the extractor, and the authz check endpoint in
+/// lockstep.
+fn is_reserved_context_key(key: &str) -> bool {
+    matches!(key, "client_ip" | "host" | "token_roles")
+        || key.starts_with("user.")
+}
+
 impl<S> FromRequestParts<S> for Info
 where
     AppState: FromRef<S>,
@@ -96,9 +106,21 @@ where
             return Err(errors::unauthorized().into());
         }
 
-        // Resolve the principal: an OAuth client (service principal) when
-        // the client_id claim is set, otherwise a user. Federated/STS
-        // tokens (roles claim set) carry their own identity.
+        // Resolve the principal. Three mutually exclusive shapes:
+        //
+        //   - federated/STS (roles claim set): the token carries its
+        //     own identity, account_id is empty (downstream PDPs scope
+        //     via `restriction`);
+        //   - OAuth client (client_id claim): the client itself is
+        //     the subject, with its owner's account;
+        //   - user / service-account: numeric ids are looked up as
+        //     users first; missing rows fall back to the
+        //     service-account store. Both internal service tokens and
+        //     federation-mapped subjects can land here, so a clean
+        //     refusal would break legitimate flows. The fallback logs
+        //     loudly at warn level — `authn.subject_fallback` — so a
+        //     stale bearer token shadowed by a service account row
+        //     doesn't go unnoticed.
         let (subject, account_id, user) = if !claims.roles.is_empty() {
             (claims.claim.sub.clone(), String::new(), None)
         } else if let Some(id) = &claims.client_id {
@@ -120,18 +142,27 @@ where
                     }
                     (user.id.clone(), user.account_id.clone(), Some(user))
                 }
-                // numeric subjects that are not users resolve to
-                // service accounts (internal STS tokens)
                 Err(_) => {
                     let mut sa = cim_storage::service_account::ServiceAccount {
                         id: claims.claim.sub.clone(),
                         ..Default::default()
                     };
-                    app.store.service_account.get(&mut sa).await?;
-                    if sa.status == 0 {
-                        return Err(errors::unauthorized().into());
+                    match app.store.service_account.get(&mut sa).await {
+                        Ok(()) => {
+                            if sa.status == 0 {
+                                return Err(errors::unauthorized().into());
+                            }
+                            tracing::warn!(
+                                subject = claims.claim.sub.as_str(),
+                                "authn.subject_fallback: subject \
+                                 missing from user store, resolved as \
+                                 service account; investigate stale \
+                                 bearer tokens"
+                            );
+                            (sa.id.clone(), sa.account_id.clone(), None)
+                        }
+                        Err(_) => return Err(errors::unauthorized().into()),
                     }
-                    (sa.id.clone(), sa.account_id.clone(), None)
                 }
             }
         };
@@ -240,13 +271,21 @@ impl Info {
     }
 
     /// Evaluate ABAC policies (account-chain scoped) intersected with
-    /// STS token restrictions for this request.
+    /// STS token restrictions for this request. Server-derived context
+    /// (`client_ip`, `host`, `user.<attr>`, `token_roles`) always wins
+    /// over caller-supplied values: handlers cannot spoof identity
+    /// attributes through this method. Caller-supplied keys that
+    /// collide with reserved ones are silently ignored so existing
+    /// handlers passing e.g. `account_context(&target)` keep working.
     pub async fn is_allow(
         &mut self,
         app: &AppState,
         context: HashMap<String, String>,
     ) -> Result<()> {
         for (k, v) in context {
+            if is_reserved_context_key(&k) {
+                continue;
+            }
             self.req.context.insert(
                 k,
                 serde_json::value::to_raw_value(&v).map_err(errors::any)?,

@@ -4,14 +4,14 @@ export interface ClientCredentials {
     client_id: string;
     client_secret: string;
 }
-export interface PasswordGrantInput extends Partial<ClientCredentials> {
+export interface PasswordGrantInput extends ClientCredentials {
     username: string;
     password: string;
     /** Space-separated; include `offline_access` to receive a refresh token. */
     scope?: string;
     nonce?: string;
 }
-export interface RefreshGrantInput extends Partial<ClientCredentials> {
+export interface RefreshGrantInput extends ClientCredentials {
     refresh_token: string;
     scope?: string;
 }
@@ -23,7 +23,8 @@ export declare class TokenEndpoint {
     /**
      * Resource-owner password grant. The management console's primary login
      * path: pass `scope: 'openid profile email offline_access'` to get a
-     * rotating refresh token.
+     * rotating refresh token. Confidential-client only — both `client_id`
+     * and `client_secret` are required (RFC 6749 §4.3, OAuth 2.1 §4.3).
      */
     password(input: PasswordGrantInput): Promise<TokenResponse>;
     /** Refresh grant with rotation. Refresh failures end the session. */

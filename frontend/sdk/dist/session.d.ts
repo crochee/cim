@@ -24,9 +24,13 @@ export interface SessionOptions {
     baseUrl: string;
     /** Injectable fetch (tests, proxies). */
     fetch?: typeof fetch;
-    /** Client credentials for the refresh grant; optional if the token endpoint is open. */
-    clientId?: string;
-    clientSecret?: string;
+    /**
+     * OAuth client credentials identifying the console/CLI/etc. itself.
+     * Both halves are required — the server's password / refresh grants
+     * are confidential-client-only.
+     */
+    clientId: string;
+    clientSecret: string;
     store?: SessionStore;
     /** Refresh this many ms before actual expiry. Default 30s. */
     refreshMarginMs?: number;
@@ -34,22 +38,16 @@ export interface SessionOptions {
     onStateChange?: ((state: SessionState | undefined) => void) | undefined;
 }
 /**
- * Owns the access/refresh token pair for one principal.
- *
- * - `getAccessToken()` returns a non-expired token, transparently
- *   refreshing when inside the skew margin.
- * - `forceRefresh()` backs the transport's 401 retry: an access token
- *   revoked server-side still refreshes cleanly if the refresh token
- *   lives.
- * - Concurrent refreshes share one in-flight promise, so a page issuing
- *   ten parallel list calls after expiry performs exactly one refresh.
+ * Owns the access/refresh token pair for one principal. Caller-supplied
+ * client credentials identify the SDK host to cim; rotate them via
+ * [`setClientCredentials`] on rotation events.
  */
 export declare class SessionManager {
     private readonly http;
     private readonly store;
     private readonly refreshMarginMs;
     private readonly onStateChange;
-    private clientCredentials?;
+    private clientCredentials;
     private state;
     private refreshing;
     constructor(options: SessionOptions);
@@ -58,7 +56,7 @@ export declare class SessionManager {
      * The console calls this right before `loginPassword` so a freshly
      * typed pair is used even when the session was constructed earlier.
      */
-    setClientCredentials(clientId: string | undefined, clientSecret: string | undefined): void;
+    setClientCredentials(clientId: string, clientSecret: string): void;
     /** Restore a persisted session. Call once before first use. */
     restore(): Promise<SessionState | undefined>;
     state_snapshot(): SessionState | undefined;

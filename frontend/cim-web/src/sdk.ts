@@ -5,6 +5,10 @@
  * signed in; refresh rotation is transparent through the transport's
  * 401 retry hook. Same-origin deployment (dev proxy or the server's
  * static mount) keeps CORS out of the picture entirely.
+ *
+ * OAuth client credentials are NOT persisted: every login asks for
+ * them again so the user keeps possession of the secret at the cost of
+ * re-typing the random string each session.
  */
 import { CimClient, SessionManager, type SessionState } from '@cim/sdk';
 
@@ -29,31 +33,15 @@ const localStorageStore = {
   },
 };
 
-/** OAuth client credentials, remembered between logins (last one wins). */
-const CLIENT_KEY = 'cim.client';
-
-export const clientCredentials = {
-  load(): { clientId: string; clientSecret: string } {
-    const raw = localStorage.getItem(CLIENT_KEY);
-    if (raw === null) return { clientId: '', clientSecret: '' };
-    try {
-      const parsed = JSON.parse(raw) as { clientId?: string; clientSecret?: string };
-      return { clientId: parsed.clientId ?? '', clientSecret: parsed.clientSecret ?? '' };
-    } catch {
-      return { clientId: '', clientSecret: '' };
-    }
-  },
-  save(clientId: string, clientSecret: string): void {
-    localStorage.setItem(CLIENT_KEY, JSON.stringify({ clientId, clientSecret }));
-  },
-};
-
-const remembered = clientCredentials.load();
-
+// Placeholder pair: the real credentials are typed at login and
+// applied via `session.setClientCredentials(...)` right before
+// `loginPassword`. The SDK's constructor requires the pair up front
+// (the server's grants are confidential-client-only), so the console
+// satisfies it with empty strings that no grant would ever accept.
 export const session = new SessionManager({
   baseUrl: '',
-  ...(remembered.clientId ? { clientId: remembered.clientId } : {}),
-  ...(remembered.clientSecret ? { clientSecret: remembered.clientSecret } : {}),
+  clientId: '',
+  clientSecret: '',
   store: localStorageStore,
 });
 

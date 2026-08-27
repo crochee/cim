@@ -166,7 +166,7 @@ async fn logged_in_client(
 ) -> (CimClient, Arc<SessionManager>) {
     let addr = spawn_mock(valid.clone()).await;
     let base = format!("http://{addr}");
-    let session = Arc::new(SessionManager::new(&base, None, None).unwrap());
+    let session = Arc::new(SessionManager::new(&base, "7", "s3cret").unwrap());
     let client = CimClient::new(&base).unwrap().with_session(session.clone());
     session
         .login_password("admin", "AdminPassword12345")
@@ -277,7 +277,7 @@ async fn password_grant_sends_required_form_fields() {
     let addr = spawn_mock_with_capture(valid, captured.clone()).await;
     let base = format!("http://{addr}");
 
-    let session = SessionManager::new(&base, None, None).unwrap();
+    let session = SessionManager::new(&base, "7", "s3cret").unwrap();
     session
         .login_password("admin", "AdminPassword12345")
         .await
@@ -297,4 +297,6 @@ async fn password_grant_sends_required_form_fields() {
         "openid+profile+email+offline_access"
     ));
     assert!(body.contains("nonce="));
+    assert!(urlencoded_contains(&body, "client_id", "7"));
+    assert!(urlencoded_contains(&body, "client_secret", "s3cret"));
 }

@@ -208,9 +208,11 @@ where
         let mut last_used = self.now();
         let reused_allow =
             self.allow_reused(refresh_token.last_used_at.and_utc());
-        if !self.rotate_refresh_tokens && reused_allow {
-            refresh_token.connector_data = None;
-        } else if self.rotate_refresh_tokens && reused_allow {
+        // `connector_data` is only dropped when the token is rotated.
+        // Non-rotating refreshes must keep the upstream IdP's state so
+        // the next refresh can still talk to the upstream provider.
+        let rotates = self.rotate_refresh_tokens;
+        if rotates && reused_allow {
             if !refresh_token.token.eq(&claim_refresh_token.token)
                 && !refresh_token.obsolete_token.eq(&claim_refresh_token.token)
             {
@@ -222,8 +224,7 @@ where
                 claim_refresh_token.token = refresh_token.token.clone();
             }
             last_used = refresh_token.last_used_at.and_utc();
-            refresh_token.connector_data = None;
-        } else if self.rotate_refresh_tokens && !reused_allow {
+        } else if rotates {
             if !refresh_token.token.eq(&claim_refresh_token.token) {
                 return Err(errors::bad_request(
                     "refresh token has already been used",
@@ -234,12 +235,17 @@ where
         }
         refresh_token.token = claim_refresh_token.token.clone();
         refresh_token.last_used_at = last_used.naive_utc();
-        refresh_token.connector_data = None;
+        if rotates {
+            refresh_token.connector_data = None;
+        }
         let connector_impl =
             open_connector(self.user_store, Some(connector_value))?;
         if connector_impl.support_refresh() {
             ident = connector_impl.refresh(scopes, &ident).await?;
         }
+        // Capture whatever the connector returned for the next refresh,
+        // whether or not we rotated this time.
+        refresh_token.connector_data = ident.connector_data.clone();
         refresh_token.claim = ident.claim.clone();
         self.refresh_store.put(refresh_token).await?;
 

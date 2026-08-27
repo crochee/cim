@@ -10,7 +10,7 @@
 //! use std::sync::Arc;
 //! use cim_client::{CimClient, SessionManager};
 //!
-//! let session = Arc::new(SessionManager::new("http://localhost:30050", None, None)?);
+//! let session = Arc::new(SessionManager::new("http://localhost:30050", "42", "console-secret")?);
 //! let client = CimClient::new("http://localhost:30050")?.with_session(session);
 //! client.session().unwrap().login_password("admin", "AdminPassword12345").await?;
 //!

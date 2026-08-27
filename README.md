@@ -75,8 +75,9 @@ caller-supplied values. Default deny; explicit `Deny` overrides.
 ## Authentication scenarios
 
 1. **Humans** — OIDC authorization code + PKCE (mandatory), refresh
-   token with rotation, or the password grant. `client_secret_post`
-   and `client_secret_basic` both accepted.
+   token with rotation, or the password grant. The password grant
+   requires a confidential OAuth client (RFC 6749 §4.3, OAuth 2.1
+   §4.3); `client_secret_post` and `client_secret_basic` both accepted.
 2. **External workloads** (CI/CD, cross-cloud) — RFC 7523 JWT bearer:
    `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=<jwt>`
    cim discovers the provider's JWKS (5-minute cache), verifies
@@ -93,14 +94,16 @@ caller-supplied values. Default deny; explicit `Deny` overrides.
 ## Token lifecycle
 
 | Credential | Lifetime (default) | Notes |
-| :--- | :-- | :-- |
-| Access token (JWT) | `expiration` 1h | carries `jti`, `iss`, subject, optional restrictions/roles |
+| :--- | :-- | :--- |
+| Access token (JWT) | `expiration` 1h | carries `jti`, `iss`, `aud`, subject, optional restrictions/roles |
 | Refresh token | 7-30d (rotation knobs) | offline sessions, revocable |
 | STS session token + AK/SK | `sts_ttl` 1h (1-12h) | federation only |
 | Internal service token | `internal_token_ttl` 30min | service accounts |
 
 All issued tokens carry a unique `jti`; `POST /apis/v1/revocations`
-kills any of them (checked at verification).
+kills any of them (checked at verification). Password and refresh
+grant tokens self-aud to the calling OAuth client so resource servers
+can reject cross-client replay.
 
 ## Audit
 
@@ -116,8 +119,16 @@ docker run -d --name cim-mariadb -e MARIADB_ROOT_PASSWORD=root123 \
   -e MARIADB_DATABASE=cim -p 3306:3306 mariadb:11
 cargo run -p cim-server -- -c server.example.toml   # edit database_url
 
-# bootstrap the platform (returns the OAuth client credentials once)
+# bootstrap the platform. The response is the ONLY chance to capture the
+# console's OAuth client pair (`client_id` + `client_secret`); save them
+# somewhere safe — open http://localhost:30050/ and paste them into the
+# required "Console client" fields. The password grant is confidential-
+# client-only, so the form rejects login without both halves, and the
+# credentials are NOT remembered across browser sessions: each admin
+# sign-in re-enters them so the secret never lives in the browser.
 curl -X POST :30050/apis/v1/users -d '{"desc":"admin","password":"AdminPassword12345"}'
+#   { "id": "<USER_ID>", "client_id": "<CID>", "client_secret": "<CSEC>" }
+
 # tenant + admin in one call
 curl -X POST :30050/apis/v1/accounts -H "Authorization: Bearer $T" \
   -d '{"name":"acme","desc":"Acme","admin":{"desc":"admin","password":"AcmeAdminPass12345"}}'
@@ -139,6 +150,8 @@ service: typed entities for every resource, the full token-grant set
 (password, refresh, client-credentials, RFC 8693 exchange, RFC 7523
 jwt-bearer, internal service tokens), and a `SessionManager` with
 single-flight refresh and a 401 → refresh → replay transport hook.
+Both `clientId` and `clientSecret` are required constructor args
+because every grant this SDK wraps is confidential-client-only.
 
 ```ts
 import { CimClient, SessionManager } from '@cim/sdk';
@@ -158,7 +171,7 @@ terminal. Sessions persist in `~/.cim/config.toml` (0600); env vars
 `CIM_SERVER`, `CIM_CLIENT_ID`, `CIM_CLIENT_SECRET` override.
 
 ```sh
-cim login -s http://localhost:30050 -u <user-id> [-p <password>]
+cim login -s http://localhost:30050 -u <user-id> [-p <password>] --client-id ID --client-secret SECRET
 cim accounts create --data '{"name":"acme","desc":"Acme","admin":{...}}'
 cim users ls --filter account_id=42        # tables, or --json
 cim attach <policy-id> <role-id>           # policy → role
@@ -190,6 +203,12 @@ the JSON 404 envelope).
 
 ## Explicit scope decisions
 
+- **ABAC context schema (F10, deferred)**: `/authz` and handler-supplied
+  context keys are trusted today. Hardening plan (next iteration):
+  declare allowed condition keys per policy (`context_schema`), reject
+  unknown keys at policy-create time, and have the PDP evaluate only
+  declared keys. This closes the "caller invents a context attribute
+  the policy happens to trust" gap without breaking existing policies.
 - **Session/token store**: MariaDB with expiry columns instead of the
   spec's Redis. Single-binary deployments keep one dependency; Redis
   becomes worthwhile for multi-instance HA — the storage traits make

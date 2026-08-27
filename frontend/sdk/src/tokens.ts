@@ -11,7 +11,7 @@ export interface ClientCredentials {
   client_secret: string;
 }
 
-export interface PasswordGrantInput extends Partial<ClientCredentials> {
+export interface PasswordGrantInput extends ClientCredentials {
   username: string;
   password: string;
   /** Space-separated; include `offline_access` to receive a refresh token. */
@@ -19,7 +19,7 @@ export interface PasswordGrantInput extends Partial<ClientCredentials> {
   nonce?: string;
 }
 
-export interface RefreshGrantInput extends Partial<ClientCredentials> {
+export interface RefreshGrantInput extends ClientCredentials {
   refresh_token: string;
   scope?: string;
 }
@@ -35,7 +35,8 @@ export class TokenEndpoint {
   /**
    * Resource-owner password grant. The management console's primary login
    * path: pass `scope: 'openid profile email offline_access'` to get a
-   * rotating refresh token.
+   * rotating refresh token. Confidential-client only — both `client_id`
+   * and `client_secret` are required (RFC 6749 §4.3, OAuth 2.1 §4.3).
    */
   password(input: PasswordGrantInput): Promise<TokenResponse> {
     return this.http.postForm<TokenResponse>('/token', {
@@ -44,7 +45,8 @@ export class TokenEndpoint {
       password: input.password,
       scope: input.scope ?? 'openid profile email offline_access',
       nonce: input.nonce ?? cryptoRandomUuid(),
-      ...pickClient(input),
+      client_id: input.client_id,
+      client_secret: input.client_secret,
     });
   }
 
@@ -54,7 +56,8 @@ export class TokenEndpoint {
       grant_type: 'refresh_token',
       refresh_token: input.refresh_token,
       ...(input.scope ? { scope: input.scope } : {}),
-      ...pickClient(input),
+      client_id: input.client_id,
+      client_secret: input.client_secret,
     });
   }
 
@@ -115,13 +118,6 @@ export class UserInfoEndpoint {
   claims(): Promise<Record<string, unknown>> {
     return this.http.request<Record<string, unknown>>('GET', '/userinfo', { auth: true });
   }
-}
-
-function pickClient(input: Partial<ClientCredentials>): Record<string, string> {
-  const fields: Record<string, string> = {};
-  if (input.client_id !== undefined) fields['client_id'] = input.client_id;
-  if (input.client_secret !== undefined) fields['client_secret'] = input.client_secret;
-  return fields;
 }
 
 function joinList(value: string | string[] | undefined): string | undefined {

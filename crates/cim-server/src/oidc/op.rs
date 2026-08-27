@@ -153,9 +153,12 @@ struct GrantOpts {
     grant_type: String,
 }
 
-/// Client credentials come from the form (client_secret_post) or the
-/// Basic header, form first.
-fn resolve_client(
+/// Resolve client credentials from the form (client_secret_post) or
+/// the Basic header, preferring whichever half each source provides.
+/// Fails the request when the caller didn't present a complete pair:
+/// every token-endpoint grant in cim is confidential-client-only
+/// (authorization_code, password, client_credentials, refresh_token).
+fn resolve_client_required(
     form: (Option<String>, Option<String>),
     basic: &Option<(String, String)>,
 ) -> Result<(String, String)> {
@@ -163,7 +166,10 @@ fn resolve_client(
     let secret = form.1.or_else(|| basic.as_ref().map(|(_, s)| s.clone()));
     match (id, secret) {
         (Some(id), Some(secret)) => Ok((id, secret)),
-        _ => Err(errors::bad_request("missing client credentials: use client_secret_post or client_secret_basic",).into()),
+        _ => Err(errors::bad_request(
+            "missing client credentials: use client_secret_post or client_secret_basic",
+        )
+        .into()),
     }
 }
 
@@ -179,7 +185,10 @@ async fn token_handler(
         token::GRANT_TYPE_AUTHORIZATION_CODE => {
             let opts: token::code::CodeGrantOpts =
                 serde_urlencoded::from_bytes(&bytes).map_err(errors::any)?;
-            let (id, secret) = resolve_client(
+            // Authorization-code grant always needs a confidential
+            // client: the auth code is bound to one and we use the
+            // client secret to authenticate that exchange.
+            let (id, secret) = resolve_client_required(
                 (opts.client_id.clone(), opts.client_secret.clone()),
                 &basic,
             )?;
@@ -199,7 +208,14 @@ async fn token_handler(
         token::GRANT_TYPE_REFRESH_TOKEN => {
             let opts: token::refresh::RefreshGrantOpts =
                 serde_urlencoded::from_bytes(&bytes).map_err(errors::any)?;
-            let (id, secret) = resolve_client(
+            // Every refresh token is issued bound to a confidential
+            // client (the password / code grants require one), so the
+            // refresh exchange must present the SAME client's
+            // credentials. This is what makes the grant's
+            // `refresh_token.client_id == client.id` binding check
+            // meaningful: a stolen refresh token is useless without
+            // the owning client's secret (RFC 6749 §10.4).
+            let (id, secret) = resolve_client_required(
                 (opts.client_id.clone(), opts.client_secret.clone()),
                 &basic,
             )?;
@@ -224,10 +240,15 @@ async fn token_handler(
             };
             rg.grant(&client_info, &opts).await?
         }
+
         token::GRANT_TYPE_PASSWORD => {
             let opts: token::password::PasswordGrantOpts =
                 serde_urlencoded::from_bytes(&bytes).map_err(errors::any)?;
-            let (id, secret) = resolve_client(
+            // Password grant is confidential-client-only (RFC 6749 §4.3,
+            // OAuth 2.1 §4.3): the token endpoint must authenticate the
+            // caller, otherwise the resource owner's password is exposed
+            // to any anonymous network position that can reach /token.
+            let (id, secret) = resolve_client_required(
                 (opts.client_id.clone(), opts.client_secret.clone()),
                 &basic,
             )?;
@@ -251,7 +272,10 @@ async fn token_handler(
                 &opts.username,
                 None,
                 None,
-                Some(serde_json::json!({ "ok": result.is_ok() })),
+                Some(serde_json::json!({
+                    "ok": result.is_ok(),
+                    "client_id": client_info.id,
+                })),
             )
             .await;
             result?
@@ -259,7 +283,9 @@ async fn token_handler(
         token::GRANT_TYPE_CLIENT_CREDENTIALS => {
             let opts: token::client_credentials::ClientCredentialsGrantOpts =
                 serde_urlencoded::from_bytes(&bytes).map_err(errors::any)?;
-            let (id, secret) = resolve_client(
+            // Client-credentials grant is by definition a confidential
+            // client authenticating as itself.
+            let (id, secret) = resolve_client_required(
                 (opts.client_id.clone(), opts.client_secret.clone()),
                 &basic,
             )?;
@@ -339,4 +365,57 @@ async fn userinfo(
         return Err(errors::forbidden("token has been revoked").into());
     }
     Ok(Json(claims))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_client_required;
+
+    /// Both halves supplied via the form → caller presents client auth.
+    #[test]
+    fn resolve_client_required_accepts_form() {
+        let got = resolve_client_required(
+            (Some("id".into()), Some("secret".into())),
+            &None,
+        )
+        .unwrap();
+        assert_eq!(got, ("id".into(), "secret".into()));
+    }
+
+    /// Form-first: form beats Basic when both halves are present.
+    #[test]
+    fn resolve_client_required_form_beats_basic() {
+        let got = resolve_client_required(
+            (Some("form".into()), Some("formsec".into())),
+            &Some(("basic".into(), "basicsec".into())),
+        )
+        .unwrap();
+        assert_eq!(got, ("form".into(), "formsec".into()));
+    }
+
+    /// No form values, only Basic header → Basic wins.
+    #[test]
+    fn resolve_client_required_basic_only() {
+        let got = resolve_client_required(
+            (None, None),
+            &Some(("b".into(), "bs".into())),
+        )
+        .unwrap();
+        assert_eq!(got, ("b".into(), "bs".into()));
+    }
+
+    /// Missing one half (or both) → rejected. Every grant is
+    /// confidential-client-only now, including refresh_token.
+    #[test]
+    fn resolve_client_required_rejects_anonymous() {
+        let err = resolve_client_required((None, None), &None).unwrap_err();
+        assert!(err.message.contains("missing client credentials"));
+        assert!(
+            resolve_client_required((Some("id".into()), None), &None).is_err()
+        );
+        assert!(
+            resolve_client_required((None, Some("secret".into())), &None)
+                .is_err()
+        );
+    }
 }

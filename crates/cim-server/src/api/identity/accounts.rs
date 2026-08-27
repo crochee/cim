@@ -144,7 +144,13 @@ async fn put_account(
     info.is_allow(&app, account_context(&result.id)).await?;
     result.name = content.name;
     result.desc = content.desc;
-    result.parent_id = content.parent_id;
+    // `parent_id` is immutable on PUT: moving an account to a
+    // different subtree is a structural change with downstream effects
+    // on policy propagation that warrants its own dedicated endpoint
+    // and explicit ACL on the new parent. Until that endpoint exists,
+    // silently ignoring caller-supplied `parent_id` here is the safe
+    // default — a confused-deputy cannot migrate accounts into other
+    // subtrees through a metadata PUT.
     app.store.account.put(&result).await?;
     Ok(StatusCode::NO_CONTENT)
 }

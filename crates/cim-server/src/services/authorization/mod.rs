@@ -126,15 +126,22 @@ fn check_permissions<M: Matcher>(
     ))
 }
 
-/// STS restriction: when the request targets an account (context
-/// `account_id`), that account must live inside one of the restricted
-/// account subtrees.
+/// STS restriction: a restricted token (carrying an `accounts` list)
+/// MUST anchor every request to one of those subtrees; an
+/// un-scoped `account_id` context for a restricted token is rejected
+/// so STS scope can never be silently bypassed.
 async fn check_account_scope(
     app: &AppState,
     accounts: &[String],
     input: &Request,
 ) -> Result<()> {
     let Some(raw) = input.context.get("account_id") else {
+        if !accounts.is_empty() {
+            return Err(errors::forbidden(
+                "request must target an account inside the token's \
+                 STS restriction",
+            ));
+        }
         return Ok(());
     };
     let target: String =

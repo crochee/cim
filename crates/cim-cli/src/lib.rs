@@ -578,20 +578,31 @@ async fn login(matches: &clap::ArgMatches) -> Result<()> {
         .cloned()
         .or_else(|| config.effective_client_secret());
 
-    let session = SessionManager::new(
-        &server,
-        client_id.as_deref(),
-        client_secret.as_deref(),
-    )
-    .map_err(|err| anyhow::anyhow!("{err}"))?;
+    // Every cim grant is confidential-client-only: a login without
+    // the console client pair can never succeed, so fail fast with
+    // actionable guidance instead of letting the server reject it.
+    let client_id = client_id.ok_or_else(|| {
+        anyhow::anyhow!(
+            "--client-id is required (or set CIM_CLIENT_ID, or configure \
+             it once via a previous `cim login`)"
+        )
+    })?;
+    let client_secret = client_secret.ok_or_else(|| {
+        anyhow::anyhow!(
+            "--client-secret is required (or set CIM_CLIENT_SECRET, or \
+             configure it once via a previous `cim login`)"
+        )
+    })?;
+    let session = SessionManager::new(&server, &client_id, &client_secret)
+        .map_err(|err| anyhow::anyhow!("{err}"))?;
     let state = session
         .login_password(&username, &password)
         .await
         .map_err(|err| anyhow::anyhow!("login failed: {err}"))?;
 
     config.server = server;
-    config.client_id = client_id;
-    config.client_secret = client_secret;
+    config.client_id = Some(client_id);
+    config.client_secret = Some(client_secret);
     config.session = Some(stored_session(state));
     config::save(&config)?;
 
@@ -639,13 +650,23 @@ async fn connected_client(
 ) -> Result<(CimClient, Arc<SessionManager>, crate::config::Config)> {
     let config = config::load()?;
     let server = config.effective_server();
-    let session = Arc::new(
-        SessionManager::new(
-            &server,
-            config.effective_client_id().as_deref(),
-            config.effective_client_secret().as_deref(),
+    // The stored config must carry the console client pair: every
+    // grant (including refresh) is confidential-client-only now.
+    let client_id = config.effective_client_id().ok_or_else(|| {
+        anyhow::anyhow!(
+            "no console client configured — run `cim login --server {server} \
+             --client-id ID --client-secret SECRET` first"
         )
-        .map_err(|err| anyhow::anyhow!("{err}"))?,
+    })?;
+    let client_secret = config.effective_client_secret().ok_or_else(|| {
+        anyhow::anyhow!(
+            "console client secret missing — re-run `cim login` with both \
+             --client-id and --client-secret"
+        )
+    })?;
+    let session = Arc::new(
+        SessionManager::new(&server, &client_id, &client_secret)
+            .map_err(|err| anyhow::anyhow!("{err}"))?,
     );
     if let Some(state) = config.to_session_state() {
         session.restore(state).await;

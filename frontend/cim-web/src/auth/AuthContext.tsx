@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { client, clientCredentials, session } from '../sdk';
+import { client, session } from '../sdk';
 import { isUnauthorized } from '@cim/sdk';
 import type { SessionState } from '@cim/sdk';
 
@@ -25,37 +25,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    // Restore any persisted session before the first render decisions.
-    session.restore().then((restored) => {
-      setState(restored);
-      setReady(true);
-    });
+    let cancelled = false;
+    (async () => {
+      await session.restore();
+      if (!cancelled) {
+        setState(session.state_snapshot());
+        setReady(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Global 401 sentinel: a dead refresh token (rotation reuse, server
   // restart) lands here via the transport's retry hook and drops the
   // session, bouncing the user to the login page exactly once.
   useEffect(() => {
-    const onUnauthorized = (): void => {
-      setState(undefined);
-    };
-    unauthorizedListeners.add(onUnauthorized);
-    return () => {
-      unauthorizedListeners.delete(onUnauthorized);
-    };
+    const off = onUnauthorized(() => setState(undefined));
+    return off;
   }, []);
 
   const login = useCallback(
     async (username: string, password: string, clientId: string, clientSecret: string) => {
-      // Remember the OAuth client for the next visit; it identifies the
-      // console itself, not a secret worth hiding from the user.
-      clientCredentials.save(clientId, clientSecret);
-      // The session was constructed before these were typed — apply them
-      // so the password grant carries them.
-      session.setClientCredentials(
-        clientId.length > 0 ? clientId : undefined,
-        clientSecret.length > 0 ? clientSecret : undefined,
-      );
+      session.setClientCredentials(clientId, clientSecret);
       const next = await session.loginPassword(username, password);
       setState(next);
     },
@@ -76,27 +69,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 }
 
 export function useAuth(): AuthContextValue {
-  const value = useContext(AuthContext);
-  if (value === undefined) {
+  const ctx = useContext(AuthContext);
+  if (ctx === undefined) {
     throw new Error('useAuth must be used inside <AuthProvider>');
   }
-  return value;
+  return ctx;
 }
 
 // The SDK session surfaces refresh failures by throwing from
-// `getAccessToken`; pages call `guard` around their fetches so any
+// `getAccessToken`; pages call `withAuth` around their fetches so any
 // unauthorized error clears the session app-wide.
 const unauthorizedListeners = new Set<() => void>();
+
+export function onUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
 
 export async function withAuth<T>(operation: () => Promise<T>): Promise<T> {
   try {
     return await operation();
-  } catch (error) {
-    if (isUnauthorized(error)) {
-      for (const listener of unauthorizedListeners) listener();
-      await session.logout();
+  } catch (err) {
+    if (isUnauthorized(err)) {
+      unauthorizedListeners.forEach((l) => l());
     }
-    throw error;
+    throw err;
   }
 }
 
