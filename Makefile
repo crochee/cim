@@ -300,13 +300,21 @@ k8s-delete: ## 删除 k8s 部署 (保留 Secret)
 	kubectl delete -f k8s/web.yaml    --ignore-not-found; \
 	kubectl delete -f k8s/config.yaml --ignore-not-found
 
-##@ 清理 (Clean)
+.PHONY: k8s-up
+k8s-up: ## operator + 镜像 + CR + 冒烟 + 引导 (kind 集群需手动创建; scripts/k8s-deploy.sh up)
+	./scripts/k8s-deploy.sh up
 
-.PHONY: clean
-clean: ## 删除所有构建产物
-	@cargo clean
+.PHONY: k8s-images
+k8s-images: ## 仅构建 + kind load 三个本地镜像 (scripts/cim-images.sh both)
+	./scripts/cim-images.sh both
 
-FORMATTING_BEGIN_YELLOW = \033[0;33m
+.PHONY: k8s-admin
+k8s-admin: ## 仅引导平台初始管理员 (scripts/cim-admin.sh)
+	./scripts/cim-admin.sh
+
+.PHONY: k8s-down
+k8s-down: ## 删除本地 kind 集群 (registry 保留)
+	./scripts/k8s-deploy.sh down
 FORMATTING_BEGIN_BLUE = \033[36m
 FORMATTING_END = \033[0m
 

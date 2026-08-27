@@ -11,9 +11,13 @@ spec:
     replicas: 1
     storage: 10Gi
     initBootstrap: true
-    rootPasswordSecretRef:
-      name: cim-db-root
-      key: url
+    # workload's `cim` user). The root credentials Secret
+    # backs both the bootstrap `MARIADB_ROOT_PASSWORD` and
+    # the runtime `mysql://root:<pwd>@…/cim` DSN; root
+    # accepts TCP because the StatefulSet sets
+    # `MARIADB_ROOT_HOST=%`. Override via
+    # `rootPasswordSecretRef` when a user-managed Secret is
+    # required.
     migration:
       enabled: true
       sourceConfigMapRef:

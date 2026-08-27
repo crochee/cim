@@ -7,13 +7,15 @@ metadata:
     cim.crochee.io/install-namespace: cim-system
 spec:
   database:
-    image: mariadb:11
+    image: mariadb:11.4
     replicas: 1
     storage: 10Gi
     initBootstrap: true
+    # Operator-generated default name; override via
+    # `rootPasswordSecretRef` to bring your own Secret.
     rootPasswordSecretRef:
       name: cim-db-root
-      key: url
+      key: password
     migration:
       enabled: true
       sourceConfigMapRef:
@@ -25,7 +27,7 @@ spec:
       timeoutSeconds: 300
       schedulingWindowSeconds: 0
   server:
-    image: localhost:5000/cim-server
+    image: cim-server
     tag: "0.1.0"
     replicas: 1
     corsOrigin: "http://localhost:30002"
@@ -41,7 +43,7 @@ spec:
     podManagementPolicy: OrderedReady
   web:
     enabled: true
-    image: localhost:5000/cim-web
+    image: cim-web
     tag: "0.1.0"
     replicas: 1
     ingress:

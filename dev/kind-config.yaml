@@ -4,19 +4,36 @@ name: cim
 nodes:
   - role: control-plane
     image: kindest/node:v1.31.0
-    extraPortMappings:
-      - containerPort: 30001
-        hostPort: 30001
-        protocol: TCP
-      - containerPort: 30002
-        hostPort: 30002
-        protocol: TCP
 containerdConfigPatches:
+  # ------------------------
+  # Registry Mirrors Configuration
+  # ------------------------
+  # 镜像 mirror 列表合并自 ~/.dotfiles/k8scnf/kind-cluster-config.yaml。
+  # containerd 1.7+ 同时允许 `mirrors` 和 `config_path`，二者并存。
+  # - 本地 `kind load` 导入的 image 由 docker.io 解析（不带 registry 前缀），
+  #   kubelet 仍优先走 mirrors，命中 docker daemon 缓存就不会再走 mirror。
+  # - 未本地缓存的镜像（mariadb:11）会通过 docker.io mirror 拉取，
+  #   绕开 docker hub 的多架构 index 缺 blob 问题。
   - |-
     [plugins."io.containerd.grpc.v1.cri"]
       sandbox_image = "registry.k8s.io/pause:3.10"
     [plugins."io.containerd.grpc.v1.cri".registry]
-      config_path = "/etc/containerd/certs.d"
-  - |-
-    [plugins."io.containerd.grpc.v1.cri".registry.mirrors."localhost:5000"]
-      endpoint = ["http://localhost:5000"]
+
+      [plugins."io.containerd.grpc.v1.cri".registry.mirrors]
+        [plugins."io.containerd.grpc.v1.cri".registry.mirrors."docker.io"]
+          endpoint = [
+            "https://docker.m.daocloud.io",
+            "https://docker.mirrors.ustc.edu.cn"
+          ]
+        [plugins."io.containerd.grpc.v1.cri".registry.mirrors."registry.k8s.io"]
+          endpoint = [
+            "https://k8s.mirrors.ustc.edu.cn",
+            "https://registry.aliyuncs.com/google_containers",
+            "https://k8s.gcr.io"
+          ]
+        [plugins."io.containerd.grpc.v1.cri".registry.mirrors."gcr.io"]
+          endpoint = [
+            "https://gcr.mirrors.ustc.edu.cn",
+            "https://registry.aliyuncs.com/google_containers",
+            "https://gcr.io"
+          ]

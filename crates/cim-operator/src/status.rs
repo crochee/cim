@@ -262,6 +262,23 @@ pub fn aggregate_phase(conditions: &[CimCondition]) -> Phase {
     }
     let mut any_unknown = false;
     for c in conditions {
+        // `Progressing` is an in-flight indicator written at the
+        // start of each reconcile (`True` while apply is running,
+        // `False` when the last apply finished — see
+        // `controller::cim::apply`). It is **not** a child
+        // readiness signal: a fully reconciled `Cim` correctly
+        // reports `Progressing=False` on the last apply, and
+        // folding that into `all_true` would permanently demote
+        // a healthy cluster to `Phase::Degraded`. Drop it from
+        // the ready/degraded/failed aggregation but keep its
+        // `Unknown` value (which signals an unobserved resource)
+        // triggering `Reconciling`.
+        if matches!(c.r#type, ConditionType::Progressing) {
+            if matches!(c.status, ConditionStatus::Unknown) {
+                any_unknown = true;
+            }
+            continue;
+        }
         match c.status {
             ConditionStatus::Unknown => any_unknown = true,
             ConditionStatus::False => {
@@ -275,9 +292,10 @@ pub fn aggregate_phase(conditions: &[CimCondition]) -> Phase {
     if any_unknown {
         return Phase::Reconciling;
     }
-    let all_true = conditions
-        .iter()
-        .all(|c| matches!(c.status, ConditionStatus::True));
+    let all_true = conditions.iter().all(|c| {
+        matches!(c.status, ConditionStatus::True)
+            || matches!(c.r#type, ConditionType::Progressing)
+    });
     if all_true {
         Phase::Ready
     } else {
@@ -471,6 +489,64 @@ mod tests {
         reason: &str,
     ) -> CimCondition {
         CimCondition::now(t, s, reason, "")
+    }
+
+    #[test]
+    fn progressing_false_does_not_demote_ready() {
+        // A `Cim` whose last apply finished carries
+        // `Progressing=False` by design (controller::cim::apply
+        // writes it as a "reconcile completed" signal, not a
+        // child readiness signal). Folding that into `all_true`
+        // would permanently report a healthy cluster as
+        // `Phase::Degraded` even when every child is ready.
+        let cs = vec![
+            cond(
+                ConditionType::Progressing,
+                ConditionStatus::False,
+                "ApplyComplete",
+            ),
+            cond(
+                ConditionType::CaInitialized,
+                ConditionStatus::True,
+                "RootCASecretCreated",
+            ),
+            cond(
+                ConditionType::DatabaseReady,
+                ConditionStatus::True,
+                "DatabaseReady",
+            ),
+            cond(
+                ConditionType::MigrationReady,
+                ConditionStatus::True,
+                "MigrationCompleted",
+            ),
+            cond(
+                ConditionType::ServerReady,
+                ConditionStatus::True,
+                "DeploymentReady",
+            ),
+            cond(
+                ConditionType::WebReady,
+                ConditionStatus::True,
+                "DeploymentReady",
+            ),
+            cond(
+                ConditionType::KeyRotationConfigured,
+                ConditionStatus::True,
+                "CronJobApplied",
+            ),
+            cond(
+                ConditionType::CertificateReady,
+                ConditionStatus::True,
+                "IntermediateValid",
+            ),
+            cond(
+                ConditionType::Reconciled,
+                ConditionStatus::True,
+                "AllChildrenReady",
+            ),
+        ];
+        assert_eq!(aggregate_phase(&cs), Phase::Ready);
     }
 
     #[test]

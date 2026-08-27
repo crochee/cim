@@ -334,10 +334,57 @@ impl MigrationController {
         );
 
         if !migration.auto_rollback {
+            // No rollback — bound the retry loop using
+            // `spec.migration.attemptsBeforeFailing` (default 1).
+            // Each failed Job bumps `rollback_attempts`; once we
+            // cross the configured cap, the failed Job is left
+            // in place and the operator surfaces MigrationReady=
+            // False,reason=MigrationFailed for human intervention.
+            // Below the cap we delete the Job so the next
+            // reconcile pass recreates it from a fresh state
+            // (K8s will not re-run a Failed Job on its own when
+            // `backoffLimit=0`, which is the operator's chosen
+            // setting for migration Jobs).
+            let job_api: Api<Job> = Api::namespaced(self.client.clone(), ns);
+            let cap = u32::try_from(migration.attempts_before_failing)
+                .ok()
+                .filter(|c| *c > 0)
+                .unwrap_or(1);
+            if rollback_attempts < cap {
+                let del = job_api
+                    .delete(&job_name, &kube::api::DeleteParams::default())
+                    .await;
+                match del {
+                    Ok(_) => info!(
+                        job = %job_name,
+                        ns,
+                        attempt = rollback_attempts,
+                        cap,
+                        "deleted failed migration Job for retry"
+                    ),
+                    Err(e) => warn!(
+                        job = %job_name,
+                        ns,
+                        error = %e,
+                        "failed to delete migration Job for retry"
+                    ),
+                }
+                return Ok(MigrationOutcome::in_flight(
+                    cm_version.to_string(),
+                    "MigrationRetrying",
+                    format!(
+                        "{job_name}: {reason} (attempt {rollback_attempts}/{cap})"
+                    ),
+                    Some(last_error),
+                    rollback_attempts,
+                ));
+            }
             return Ok(MigrationOutcome::in_flight(
                 cm_version.to_string(),
                 "MigrationFailed",
-                format!("{job_name}: {reason}"),
+                format!(
+                    "{job_name}: {reason} after {rollback_attempts}/{cap} attempts"
+                ),
                 Some(last_error),
                 rollback_attempts,
             ));

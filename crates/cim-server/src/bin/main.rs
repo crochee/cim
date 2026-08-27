@@ -90,8 +90,6 @@ async fn run_server(config: AppConfig) -> Result<()> {
     .await
     .context("could not initialize the database connection pool")?;
 
-    info!("migrations successfully run, initializing axum server...");
-
     // NOTE: key rotation used to be driven by an in-process
     // `tokio::spawn` loop inside `key_rotate(app.clone())`. It has
     // been removed — the operator's CronJob (running `cim-ops`) is

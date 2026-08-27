@@ -13,6 +13,7 @@ metadata:
 apiVersion: v1
 kind: ServiceAccount
 metadata:
+  name: cim-operator
   namespace: cim-system
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -44,9 +45,13 @@ rules:
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch", "list"]
   - apiGroups: ["authentication.k8s.io"]
     resources: ["tokenreviews"]
     verbs: ["create"]
+
   - apiGroups: ["cloud.crochee.io"]
     resources: ["cims", "cims/status"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
@@ -114,9 +119,11 @@ spec:
           type: RuntimeDefault
       containers:
         - name: cim-operator
-          # Local kind: `kind load docker-image localhost:5000/cim-operator:0.1.0`
-          # plus `imagePullPolicy: Never` (see dev/03-operator.yaml).
-          image: localhost:5000/cim-operator:0.1.0
+          # `kind load docker-image` puts the image at
+          # `docker.io/library/<name>:<tag>` in the node's
+          # containerd cache. `IfNotPresent` (kubelet's default)
+          # finds it without trying the registry.
+          image: cim-operator:0.1.0
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

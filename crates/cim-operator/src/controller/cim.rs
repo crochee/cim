@@ -641,7 +641,8 @@ async fn apply(ctx: &ReconcileCtx, cim: Arc<Cim>) -> Result<Action> {
         status_obj.status = Some(fresh_status);
         let api: Api<Cim> =
             Api::namespaced(ctx.state.client.clone(), ns.as_str());
-        api.replace_status(
+        replace_status_with_retry(
+            &api,
             &name,
             &kube::api::PostParams::default(),
             &status_obj,
@@ -733,6 +734,31 @@ fn database_condition(status: &crate::status::DatabaseStatus) -> CimCondition {
             "DatabaseFailed",
             body,
         ),
+    }
+}
+
+/// Replace a `Cim` status subresource, retrying once on a 409
+/// Conflict. The HA operator runs two replicas behind a leader
+/// lease, but the lease hand-off window plus the periodic 30 s
+/// requeue still lets two reconciles reach the apiserver with
+/// the same `resource_version`. Without retry, the loser sees
+/// `409 Conflict`, the controller stream reports a
+/// `ReconcilerFailed` error, and the orchestrator exits the
+/// per-CR reconcile loop on this generation. A single re-PUT
+/// is enough to break the tie in practice; if the second
+/// attempt also conflicts the caller will surface the error.
+async fn replace_status_with_retry(
+    api: &Api<Cim>,
+    name: &str,
+    pp: &kube::api::PostParams,
+    obj: &Cim,
+) -> Result<Cim, kube::Error> {
+    match api.replace_status(name, pp, obj).await {
+        Ok(c) => Ok(c),
+        Err(kube::Error::Api(status)) if status.code == 409 => {
+            api.replace_status(name, pp, obj).await
+        }
+        Err(e) => Err(e),
     }
 }
 

@@ -322,8 +322,10 @@ pub fn bootstrap_job(
     unique_suffix: &str,
     owner: &OwnerReference,
 ) -> Job {
-    let mut labels = db_labels(name);
+    let mut labels = BTreeMap::<String, String>::new();
     labels.insert("cim.crochee.io/bootstrap".to_string(), "true".to_string());
+    labels.insert("app".to_string(), "cim-db-bootstrap".to_string());
+    labels.insert("name".to_string(), name.to_string());
     let container = Container {
         name: "bootstrap".to_string(),
         image: Some(BOOTSTRAP_IMAGE.to_string()),
@@ -359,7 +361,7 @@ pub fn bootstrap_job(
         metadata: ObjectMeta {
             name: Some(job_name),
             namespace: Some(ns.to_string()),
-            labels: Some(labels),
+            labels: Some(labels.clone()),
             owner_references: Some(vec![owner.clone()]),
             ..ObjectMeta::default()
         },
@@ -367,7 +369,7 @@ pub fn bootstrap_job(
             backoff_limit: Some(2),
             template: k8s_openapi::api::core::v1::PodTemplateSpec {
                 metadata: Some(ObjectMeta {
-                    labels: Some(db_labels(name)),
+                    labels: Some(labels.clone()),
                     ..ObjectMeta::default()
                 }),
                 spec: Some(k8s_openapi::api::core::v1::PodSpec {

@@ -47,6 +47,8 @@ Companion documents:
 
 ## 2. Day-0: bring the loop up
 
+> 自动化: `scripts/k8s-deploy.sh up` 一键完成下述全部步骤 (集群 / 镜像 / operator / CR / 就绪等待 / 平台管理员引导); `expose` / `status` / `down` 子命令对应端口转发 / 概览 / 销毁。
+
 ### 2.1 Cluster
 
 ```bash
@@ -64,8 +66,11 @@ docker build -f Dockerfile.operator -t localhost:5000/cim-operator:0.1.0 .
 kind load docker-image localhost:5000/cim-operator:0.1.0 --name cim
 ```
 
-The `kind-config.yaml` injects a `localhost:5000` containerd mirror so
-the control-plane pulls `localhost:5000/cim-operator:0.1.0` directly.
+The `localhost:5000/*` image references are a naming convention only
+(host-side `cim-registry` container); images enter the node via
+`kind load docker-image`, never via a containerd mirror — containerd 1.7+
+refuses to load the CRI plugin when `registry.mirrors` and `config_path`
+are both set.
 
 ### 2.3 RBAC + Service
 

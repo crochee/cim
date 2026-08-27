@@ -214,6 +214,9 @@ pub fn migrate_job(
                             ..Default::default()
                         },
                     ),
+                    init_containers: Some(vec![wait_for_db_init_container(
+                        ops_image,
+                    )]),
                     containers: vec![container],
                     volumes: Some(vec![Volume {
                         name: "migrations".to_string(),
@@ -479,6 +482,41 @@ fn nonzero(v: i32, fallback: i32) -> i64 {
         i64::from(v)
     } else {
         i64::from(fallback)
+    }
+}
+
+/// Init container that polls `cim-db:3306` for an open TCP port.
+/// The migration Job's `cim-ops migrate up` connects to the
+/// database the moment the container starts; if the headless
+/// `cim-db` Service's only endpoint is still a pod in
+/// `ContainerCreating`, the connect fails with `Name or service
+/// not known` (no A/AAAA yet) or `pool timed out` (pod IP
+/// unreachable). The init container serializes the Job behind a
+/// successful TCP probe, eliminating both failure modes.
+///
+/// Reuses the `cim-ops` image so the container inherits the
+/// bash + /dev/tcp probe without adding a second image to the
+/// deployable set; the non-root security context inherited from
+/// the Pod spec is honored.
+fn wait_for_db_init_container(ops_image: &str) -> Container {
+    Container {
+        name: "wait-for-db".to_string(),
+        image: Some(ops_image.to_string()),
+        image_pull_policy: Some("IfNotPresent".to_string()),
+        command: Some(vec![
+            "/bin/bash".to_string(),
+            "-c".to_string(),
+            "set -eu\n\
+             for i in $(seq 1 120); do\n  \
+             if (exec 3<>/dev/tcp/cim-db/3306) 2>/dev/null; then\n    \
+             exec 3<&- 3>&-\n    exit 0\n  fi\n  \
+             sleep 1\ndone\n\
+             echo 'wait-for-db: cim-db:3306 not ready after 120s' >&2\n\
+             exit 1"
+                .to_string(),
+        ]),
+        security_context: Some(migrate_security_context()),
+        ..Container::default()
     }
 }
 

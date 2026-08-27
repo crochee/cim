@@ -345,7 +345,16 @@ spec:
                 --migrations-dir /etc/cim/migrations
           env:
             - name: DATABASE_URL
-              valueFrom: { secretKeyRef: { name: <cr.name>-db, key: url } }
+              # Runtime / migration / key-rotation workloads all
+              # consume the `url` DSN key from the operator-
+              # generated `<cr.name>-db-root` Secret. The root
+              # account accepts TCP because the cim-db
+              # StatefulSet sets `MARIADB_ROOT_HOST=%`. The
+              # root Secret, the StatefulSet PVC, and every
+              # workload reading this DSN share one lifetime —
+              # all operator-managed and GC'd together when the
+              # `Cim` CR is removed. Override via
+              valueFrom: { secretKeyRef: { name: <cr.name>-db-root, key: url } }
             - name: RUST_LOG
               value: info
           resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 256Mi } }
@@ -414,6 +423,50 @@ migration; they have always been `cim.crochee.io/role=server`. They
 simply pick up the new schema the next time a query touches a
 changed column. There is no rolling restart triggered by migration
 success.
+
+### 8.5 Single Secret lifecycle for the database
+
+One operator-managed Secret backs the database — the root
+credentials Secret `<cr.name>-db-root`. The Secret holds two
+keys: `password` (raw root password) and `url` (the runtime
+`mysql://root:<pwd>@…/cim` DSN). The StatefulSet, the PVC, and
+every workload reading the DSN share one lifetime — all
+operator-managed and GC'd together when the `Cim` CR is
+removed, so the password never drifts.
+
+The cim-db StatefulSet renders the following env:
+
+| Env | Source | Effect on first boot |
+| --- | --- | --- |
+| `MARIADB_ROOT_PASSWORD` | Secret `password` key | sets root@localhost + root@% (entry-point uses `MARIADB_ROOT_HOST=%`) |
+| `MARIADB_ROOT_HOST` | `%` (literal) | root accepts TCP from cim-server / migrate / key-rotation Pods |
+| `MARIADB_USER` | `cim` (literal) | provision a non-privileged `cim` account on the database |
+| `MARIADB_USER_HOST` | `%` (literal) | `cim@%` accepts TCP from any runtime Pod |
+| `MARIADB_PASSWORD` | Secret `password` key (same as root) | password for `cim@%` |
+| `MARIADB_DATABASE` | `cim` (literal) | `CREATE DATABASE IF NOT EXISTS cim` |
+
+The entry-point script on a fresh PVC:
+
+1. `CREATE USER 'root'@'%' IDENTIFIED BY '<root password>'`
+2. `GRANT ALL ON *.* TO 'root'@'%' WITH GRANT OPTION`
+3. `CREATE USER 'cim'@'%' IDENTIFIED BY '<cim password>'`
+4. `GRANT ALL ON \`cim\`.* TO 'cim'@'%'`
+
+Both passwords come from the same Secret (`password` key), so
+rotating the Secret rotates both accounts together. When the
+PVC persists across reconciles (a normal case — see
+[reconcile §6 retention]()), the entry-point skips user
+creation; the password injected via `MARIADB_PASSWORD` /
+`MARIADB_ROOT_PASSWORD` must match whatever the entry-point
+originally used. Because the Secret + PVC share one lifetime
+in the operator, this is always true: the Secret is never
+recreated while the PVC exists.
+
+Override via `spec.database.rootPasswordSecretRef` to bring
+your own Secret (e.g. one sealed by an external KMS). When
+overridden, the operator does **not** GC your Secret and does
+not own its lifecycle — your CR reconciliation story owns it.
+
 
 ## 9. Failure handling
 
@@ -665,9 +718,7 @@ with a scheduled run.
 | `<cr.name>-web-root-ca` | yes | yes | immutable; recreate = break chain |
 | `<cr.name>-web-tls` | yes | yes | renew creates new content, not new Secret |
 | `<cr.name>-db-backup` PVC | yes | yes | survives only on `retentionPolicy=Retain` |
-| `cim-db` STS / PVCs | yes | yes | retentionPolicy drives finalizer |
-| `cim-db-root` Secret | yes | yes (unless `rootPasswordSecretRef`) | GC skipped when external |
-| `<cr.name>-cim-migrate-files` | yes | yes | annotation edited in place |
+| `<cr.name>-db-root` Secret | yes | yes (unless `rootPasswordSecretRef`) | Bootstrap password + runtime DSN; shared lifetime with the StatefulSet PVC and every workload reading the DSN |
 | `cim-server` Deployment / Service / ConfigMap | yes | yes | |
 | `cim-web` Deployment / Service / Ingress / ConfigMap | yes | yes | |
 | `cim-key-rotate` CronJob / SA / RoleBinding | yes | yes | |
@@ -708,18 +759,6 @@ Reuses `cim-telemetry` per spec §9.2. Spans carry:
 - `cim.controller = server | web | key_rotation | migration`
 - For migration lifecycle: `cim.migration.phase = detect | up | backup | restore | recover`
 
-## 13. Dockerfile precondition
-
-`Dockerfile.server` must create mount points that are populated by
-Secrets/ConfigMaps at runtime, otherwise volume mounts fail:
-
-```dockerfile
-RUN mkdir -p /etc/cim/jwks /etc/cim/migrations /etc/cim/tls \
- && chmod 755 /etc/cim/jwks /etc/cim/migrations /etc/cim/tls
-```
-
-`Dockerfile.web` needs `/etc/cim/tls` for the intermediate cert.
-
 ## 14. CRD schema validation
 
 ```yaml
@@ -732,6 +771,10 @@ spec:
       commonName: string, max 253
       sans: array<string>, max 64 entries
   database:
+    # Operator-managed default `<cr.name>-db-root`. Override
+    # to bring your own Secret; when overridden the operator
+    # does NOT own the Secret's lifecycle.
+    rootPasswordSecretRef: { name: string, key: "password"|"url" }
     migration:
       autoRollback: boolean
       destructive: boolean

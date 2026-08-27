@@ -184,6 +184,9 @@ pub fn desired_deployment(
                     ..ObjectMeta::default()
                 }),
                 spec: Some(k8s_openapi::api::core::v1::PodSpec {
+                    init_containers: Some(vec![wait_for_db_init_container(
+                        db_name_for_init(db),
+                    )]),
                     containers: vec![container],
                     volumes: Some(volumes),
                     restart_policy: Some("Always".to_string()),
@@ -400,6 +403,42 @@ fn render_env_from(
         .collect()
 }
 
+/// Database Service name the `cim-server` Deployment connects to.
+/// Hardcoded to the canonical `<cr-name>-db` shape so the helper
+/// does not depend on every reconcile site passing the right
+/// value through.
+fn db_name_for_init(_db: &DatabaseSpec) -> &'static str {
+    "cim-db"
+}
+
+/// Init container that polls `cim-db:3306` for an open TCP port.
+/// cim-server's first `connect()` races with MariaDB's first-boot
+/// init script (root password rotation, `CREATE DATABASE`); the
+/// init container serializes the server pod behind a successful
+/// TCP probe and eliminates the `Name or service not known` /
+/// `pool timed out` startup errors observed on freshly reconciled
+/// clusters.
+fn wait_for_db_init_container(db_name: &str) -> Container {
+    Container {
+        name: "wait-for-db".to_string(),
+        image: Some("mariadb:11".to_string()),
+        image_pull_policy: Some("IfNotPresent".to_string()),
+        command: Some(vec![
+            "/bin/bash".to_string(),
+            "-c".to_string(),
+            format!(
+                "set -eu\nfor i in $(seq 1 120); do\n  \
+                 if (exec 3<>/dev/tcp/{db_name}/3306) 2>/dev/null; then\n    \
+                 exec 3<&- 3>&-\n    exit 0\n  fi\n  \
+                 sleep 1\ndone\n\
+                 echo 'wait-for-db: {db_name}:3306 not ready after 120s' >&2\nexit 1"
+            ),
+        ]),
+        ..Container::default()
+    }
+}
+
+#[cfg(test)]
 #[cfg(test)]
 mod tests {
     use super::*;
