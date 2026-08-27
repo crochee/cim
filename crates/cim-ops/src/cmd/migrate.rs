@@ -229,17 +229,20 @@ async fn run_pre_checks(
         }
     }
 
-    // 4. Pending-target sanity: the announced target must be strictly
-    // greater than MAX(version) currently applied.
+    // 4. Pending-target sanity: the announced target must not be
+    // strictly less than MAX(version) currently applied. The equality
+    // case (`target == max`) means the DB is already at the announced
+    // version — treat as success so the operator does not loop on
+    // reapply of an idempotent migration.
     if let Ok(target_str) = std::env::var("MIGRATE_TARGET_VERSION") {
         if let Ok(target) = target_str.parse::<i64>() {
             let max = rows.last().map(|(v, _)| *v).unwrap_or(0);
-            if target <= max {
+            if target < max {
                 warn!(target, max, "PRECHECK_STALE_VERSION");
                 return Err(MigrateError::precheck(
                     5,
                     format!(
-                        "PRECHECK_STALE_VERSION: target {target} <= max {max}"
+                        "PRECHECK_STALE_VERSION: target {target} < max {max}"
                     ),
                 ));
             }
