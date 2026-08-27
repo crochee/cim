@@ -21,6 +21,7 @@ reqwest = { workspace = true }
 # underlying DB error via the source chain.
 sqlx = { workspace = true }
 
+uuid = { workspace = true }
 lazy_static = { workspace = true }
 sonyflake = "0.5"
 rust-argon2 = "3.0"

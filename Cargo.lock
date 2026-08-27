@@ -639,7 +639,6 @@ dependencies = [
  "http",
  "jsonwebkey",
  "jsonwebtoken 11.0.0",
- "lazy_static",
  "mimalloc",
  "mockall",
  "opentelemetry",
@@ -679,6 +678,7 @@ dependencies = [
  "sonyflake",
  "sqlx",
  "thiserror 2.0.20",
+ "uuid",
  "validator",
 ]
 

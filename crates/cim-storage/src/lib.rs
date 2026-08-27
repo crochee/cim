@@ -35,6 +35,28 @@ pub use model::{Claim, ClaimOpts, List, Pagination, ID};
 pub use pool::connection_manager;
 pub use watch::WatchStore;
 
+/// Resolve an id reference used in a `WHERE` against a snowflake-keyed
+/// (`BIGINT`) entity column.
+///
+/// - `Ok(Some(u64))` — snowflake decimal id; compare numerically.
+/// - `Ok(None)` — a valid uuid v4 (`cim_slo::is_valid_id`): a first-class
+///   id that can never match a `BIGINT` key. Callers map it to
+///   not-found / empty-result semantics instead of `BadRequest`.
+/// - `Err` (`BadRequest`) — malformed id: neither snowflake decimal nor
+///   uuid v4.
+///
+/// Insert paths (values stored into `BIGINT` columns) keep parsing
+/// numeric-only — a uuid row id is not representable there.
+pub fn entity_id(id: &str) -> Result<Option<u64>> {
+    if let Some(v) = cim_slo::snowflake_id(id) {
+        return Ok(Some(v));
+    }
+    if cim_slo::is_valid_id(id) {
+        return Ok(None);
+    }
+    Err(cim_slo::errors::bad_request("invalid id format"))
+}
+
 #[async_trait]
 pub trait Interface: Sync {
     type T: DeserializeOwned
