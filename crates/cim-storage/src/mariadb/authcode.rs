@@ -1,5 +1,4 @@
 use async_trait::async_trait;
-use serde_json::value::RawValue;
 use sqlx::{types::Json, MySqlPool, Row};
 
 use cim_slo::{errors, Result};
@@ -32,8 +31,8 @@ impl Interface for AuthCodeImpl {
         sqlx::query(
             r#"REPLACE INTO `auth_code`
             (`id`,`client_id`,`scopes`,`nonce`,`redirect_uri`,`code_challenge`,`code_challenge_method`,
-            `claim`,`connector_id`,`connector_data`,`expiry`)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?);"#,
+            `claim`,`expiry`)
+            VALUES(?,?,?,?,?,?,?,?,?);"#,
         )
         .bind(&content.id)
         .bind(client_id)
@@ -43,8 +42,6 @@ impl Interface for AuthCodeImpl {
         .bind(&content.code_challenge)
         .bind(&content.code_challenge_method)
         .bind(Json(&content.claim))
-        .bind(&content.connector_id)
-        .bind(content.connector_data.as_ref().map(|v| v.to_string()))
         .bind(content.expiry)
         .execute(&self.pool)
         .await
@@ -70,7 +67,7 @@ impl Interface for AuthCodeImpl {
     async fn get(&self, output: &mut Self::T) -> Result<()> {
         let row = match sqlx::query(
             r#"SELECT `id`,`client_id`,`scopes`,`nonce`,`redirect_uri`,`code_challenge`,`code_challenge_method`,
-            `claim`,`connector_id`,`connector_data`,`expiry`,`created_at`,`updated_at`
+            `claim`,`expiry`,`created_at`,`updated_at`
             FROM `auth_code`
             WHERE id = ?;"#)
         .bind(&output.id)
@@ -104,12 +101,6 @@ impl Interface for AuthCodeImpl {
             .try_get::<Json<Claim>, _>("claim")
             .map_err(errors::any)?
             .0;
-        output.connector_id =
-            row.try_get("connector_id").map_err(errors::any)?;
-        output.connector_data = row
-            .try_get::<Option<String>, _>("connector_data")
-            .map_err(errors::any)?
-            .map(|v| RawValue::from_string(v).unwrap());
         output.expiry = row.try_get("expiry").map_err(errors::any)?;
         output.created_at = row.try_get("created_at").map_err(errors::any)?;
         output.updated_at = row.try_get("updated_at").map_err(errors::any)?;

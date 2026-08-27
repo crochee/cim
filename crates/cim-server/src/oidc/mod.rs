@@ -2,7 +2,6 @@
 //! grants, userinfo) and the end-user login (`/login`, `/callback`).
 
 pub mod auth;
-pub mod connect;
 pub mod eu;
 pub mod key;
 pub mod op;
@@ -14,13 +13,12 @@ use chrono::Utc;
 use http::Uri;
 use jsonwebkey as jwk;
 
+use auth::AuthRequest;
 use cim_slo::{errors, next_id, Result};
 use cim_storage::{
-    authcode, authrequest, client, connector, offlinesession, user, Interface,
-    List, WatchInterface,
+    authcode, authrequest, client, offlinesession, user, Interface, List,
+    WatchInterface,
 };
-
-use auth::AuthRequest;
 
 use crate::AppConfig;
 
@@ -39,18 +37,8 @@ const RESPONSE_TYPE_CODE: &str = "code"; // "Regular" flow
 const RESPONSE_TYPE_TOKEN: &str = "token"; // Implicit flow for frontend apps.
 const RESPONSE_TYPE_IDTOKEN: &str = "id_token"; // ID Token in url fragment
 
-pub async fn get_connector<C: Interface<T = connector::Connector>>(
-    connector_store: &C,
-    id: &str,
-) -> Result<connector::Connector> {
-    let mut connector = connector::Connector {
-        id: id.to_string(),
-        ..Default::default()
-    };
-    connector_store.get(&mut connector).await?;
-    Ok(connector)
-}
-
+// Dependency-injection orchestration over six independent stores; a
+// bundling struct would need the same six generic parameters.
 pub async fn get_auth_request<C: Interface<T = authrequest::AuthRequest>>(
     auth_request_store: &C,
     id: &str,
@@ -62,53 +50,10 @@ pub async fn get_auth_request<C: Interface<T = authrequest::AuthRequest>>(
     auth_request_store.get(&mut auth_req).await?;
     Ok(auth_req)
 }
-
-pub fn open_connector<
-    U: WatchInterface<T = user::User> + Send + Sync + Clone + 'static,
->(
-    user_store: &U,
-    conn: Option<&connector::Connector>,
-) -> Result<Box<dyn connect::CallbackConnector + Send>> {
-    match conn {
-        Some(conn) => match conn.connector_type.as_str() {
-            "cim" | "local" => {
-                Ok(Box::new(connect::UserPassword::new(user_store.clone())))
-            }
-            _ => Err(errors::bad_request("unsupported connector type")),
-        },
-        None => Ok(Box::new(connect::UserPassword::new(user_store.clone()))),
-    }
-}
-
-pub async fn redirect_auth_page<
-    S: Interface<T = authrequest::AuthRequest>,
-    U: WatchInterface<T = user::User> + Send + Sync + Clone + 'static,
->(
-    auth_request_store: &S,
-    conn: &connector::Connector,
-    user_store: &U,
-    connector_id: &str,
-    auth_req: &mut authrequest::AuthRequest,
-    expires_in: i64,
-) -> Result<String> {
-    let connector_impl = open_connector(user_store, Some(conn))?;
-    auth_req.id = uuid::Uuid::new_v4().to_string();
-    auth_req.connector_id = connector_id.to_string();
-    auth_req.connector_data = conn.connector_data.clone();
-    auth_req.expiry = Utc::now().timestamp() + expires_in;
-    auth_request_store.put(auth_req).await?;
-    connector_impl
-        .login_url(&auth_req.scopes, "/callback", &auth_req.id)
-        .await
-}
-
-// Dependency-injection orchestration over six independent stores; a
-// bundling struct would need the same six generic parameters.
 #[allow(clippy::too_many_arguments)]
 pub async fn auth_page_callback<
     S: Interface<T = authrequest::AuthRequest>,
     A: Interface<T = authcode::AuthCode>,
-    C: Interface<T = connector::Connector>,
     O: Interface<
         T = offlinesession::OfflineSession,
         L = offlinesession::ListParams,
@@ -119,7 +64,6 @@ pub async fn auth_page_callback<
     auth_request_store: &S,
     user_store: &U,
     auth_code_store: &A,
-    connector_store: &C,
     offline_session_store: &O,
     token_creater: &T,
     auth_request_state: &auth::AuthRequestState,
@@ -132,31 +76,22 @@ pub async fn auth_page_callback<
     };
     auth_request_store.get(&mut auth_req).await?;
 
-    let mut connector = connector::Connector {
-        id: auth_req.connector_id.clone(),
-        ..Default::default()
-    };
-    connector_store.get(&mut connector).await?;
-    let connector_impl = open_connector(user_store, Some(&connector))?;
-
-    let identity = connector_impl
-        .handle_callback(&auth_req.scopes, req)
-        .await?;
+    // Password grant: Basic auth header carries user/password. Look up
+    // the user, verify argon2 PHC against the supplied password, and
+    // hand the resulting identity (Claim) to the same downstream path
+    // the multi-connector dispatcher used to drive.
+    let identity = password::authenticate(user_store.clone(), req).await?;
 
     auth_req.claim = identity.claim.clone();
-    auth_req.connector_data = identity.connector_data.clone();
 
     auth_request_store.put(&auth_req).await?;
 
-    if auth_req.scopes.contains(&String::from("offline_access"))
-        && connector_impl.support_refresh()
-    {
+    if auth_req.scopes.contains(&String::from("offline_access")) {
         let mut sessions = List::default();
         offline_session_store
             .list(
                 &offlinesession::ListParams {
                     user_id: Some(auth_req.claim.sub.clone()),
-                    conn_id: Some(auth_req.connector_id.clone()),
                     pagination: cim_storage::Pagination {
                         count_disable: true,
                         ..Default::default()
@@ -171,17 +106,9 @@ pub async fn auth_page_callback<
                 .put(&offlinesession::OfflineSession {
                     id: id.to_string(),
                     user_id: auth_req.claim.sub.clone(),
-                    conn_id: auth_req.connector_id.clone(),
-                    connector_data: auth_req.connector_data.clone(),
                     ..Default::default()
                 })
                 .await?;
-        } else {
-            let mut session = sessions.data.remove(0);
-            if let Some(connector_data) = &auth_req.connector_data {
-                session.connector_data = Some(connector_data.clone());
-                offline_session_store.put(&session).await?;
-            }
         }
     }
     send_code(
@@ -192,6 +119,54 @@ pub async fn auth_page_callback<
         &auth_req,
     )
     .await
+}
+
+pub mod password {
+    use axum::extract::Request;
+    use axum_extra::headers::authorization::{Basic, Credentials};
+    use cim_slo::{crypto::password::verify, errors, Result};
+    use cim_storage::{user::User, Claim, WatchInterface};
+    use http::header;
+
+    pub struct Identity {
+        pub claim: Claim,
+    }
+
+    pub async fn authenticate<U>(
+        user_store: U,
+        req: Request,
+    ) -> Result<Identity>
+    where
+        U: WatchInterface<T = User> + Send + Sync,
+    {
+        let hv = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .ok_or(errors::unauthorized())?;
+        let info = Basic::decode(hv).ok_or(errors::unauthorized())?;
+
+        let mut user = User {
+            id: info.username().to_string(),
+            ..Default::default()
+        };
+        user_store.get(&mut user).await?;
+        if user.status == 0 {
+            return Err(errors::forbidden("user is disabled"));
+        }
+        if !verify(
+            &user.password.unwrap_or_default(),
+            info.password(),
+            &user.secret.unwrap_or_default(),
+        )? {
+            return Err(errors::not_found("user"));
+        };
+        Ok(Identity {
+            claim: Claim {
+                sub: user.id,
+                opts: user.claim,
+            },
+        })
+    }
 }
 
 pub async fn send_code<
@@ -231,8 +206,6 @@ pub async fn send_code<
                         .code_challenge_method
                         .clone(),
                     claim: auth_request.claim.clone(),
-                    connector_id: auth_request.connector_id.clone(),
-                    connector_data: auth_request.connector_data.clone(),
                     // OAuth 2.1 §4.1.2 / IAM baseline: auth codes expire
                     // in minutes. `config.auth_code_ttl` defaults to
                     // 300s (was hard-coded to 30 min).
@@ -584,7 +557,6 @@ mod tests {
             code_challenge: "R".to_owned(),
             code_challenge_method: None,
             skip_approval: None,
-            connector_id: None,
         };
         let auth_req = parse_auth_request(&client_store, &config, &req)
             .await
@@ -616,7 +588,6 @@ mod tests {
             code_challenge: "R".to_owned(),
             code_challenge_method: Some(CODE_CHALLENGE_METHOD_PLAIN.to_owned()),
             skip_approval: None,
-            connector_id: None,
         };
         let err = parse_auth_request(&client_store, &config, &req)
             .await

@@ -3,14 +3,14 @@ use serde::Deserialize;
 
 use cim_slo::{errors, Result};
 use cim_storage::{
-    client, connector, offlinesession, refresh_token,
-    revocation::RevocationStore, user, Interface, List, WatchInterface,
+    client, offlinesession, refresh_token, revocation::RevocationStore, user,
+    Interface, List, WatchInterface,
 };
 
-use crate::oidc::{connect, open_connector, token, valid_scope};
+use crate::oidc::{token, valid_scope};
 
 #[derive(Debug, Deserialize)]
-pub struct RefreshGrantOpts {
+pub struct RefreshGrantOptions {
     #[serde(default)]
     pub client_id: Option<String>,
     #[serde(default)]
@@ -23,10 +23,9 @@ pub struct RefreshGrantOpts {
     pub scope: Option<String>,
 }
 
-pub struct RefreshGrant<'a, S, R, C, T, O, U, V> {
+pub struct RefreshGrant<'a, S, R, T, O, U, V> {
     pub client_store: &'a S,
     pub refresh_store: &'a R,
-    pub connector_store: &'a C,
     pub token_creator: &'a T,
     pub offline_session_store: &'a O,
     pub user_store: &'a U,
@@ -42,11 +41,10 @@ pub struct RefreshGrant<'a, S, R, C, T, O, U, V> {
     pub rotate_refresh_tokens: bool,
 }
 
-impl<S, R, C, T, O, U, V> RefreshGrant<'_, S, R, C, T, O, U, V>
+impl<S, R, T, O, U, V> RefreshGrant<'_, S, R, T, O, U, V>
 where
     S: Interface<T = client::Client>,
     R: Interface<T = refresh_token::RefreshToken>,
-    C: Interface<T = connector::Connector>,
     T: token::Token,
     O: Interface<
         T = offlinesession::OfflineSession,
@@ -80,7 +78,7 @@ where
     pub async fn grant(
         &self,
         client_info: &client::Client,
-        opts: &RefreshGrantOpts,
+        opts: &RefreshGrantOptions,
     ) -> Result<token::TokenResponse> {
         let mut claim_refresh_token: token::ClaimRefreshToken =
             serde_json::from_str(&opts.refresh_token).map_err(errors::any)?;
@@ -116,18 +114,12 @@ where
         {
             return Err(errors::bad_request("refresh token has been revoked"));
         }
-        let mut connector_value = connector::Connector {
-            id: refresh_token.connector_id.clone(),
-            ..Default::default()
-        };
-        self.connector_store.get(&mut connector_value).await?;
 
         let mut sessions = List::default();
         self.offline_session_store
             .list(
                 &offlinesession::ListParams {
                     user_id: Some(refresh_token.claim.sub.clone()),
-                    conn_id: Some(refresh_token.connector_id.clone()),
                     pagination: cim_storage::Pagination {
                         count_disable: true,
                         ..Default::default()
@@ -141,12 +133,6 @@ where
         }
         let mut session = sessions.data.remove(0);
 
-        match &refresh_token.connector_data {
-            Some(v) => connector_value.connector_data = Some(v.clone()),
-            None => {
-                connector_value.connector_data = session.connector_data.clone()
-            }
-        }
         let scopes: Vec<String> = match opts.scope.as_deref() {
             Some(s) if !s.trim().is_empty() => {
                 s.split_whitespace().map(|x| x.to_owned()).collect()
@@ -182,7 +168,6 @@ where
             .update_refresh_token(
                 &mut claim_refresh_token,
                 &mut refresh_token,
-                &connector_value,
                 &mut session,
                 &scopes,
             )
@@ -191,7 +176,7 @@ where
             serde_json::to_string(&claim_refresh_token).map_err(errors::any)?;
 
         let mut claims = token::Claims {
-            claim: identity.claim.clone(),
+            claim: identity.claim,
             nonce: refresh_token.nonce.clone(),
             aud,
             ..Default::default()
@@ -215,20 +200,13 @@ where
         &self,
         claim_refresh_token: &mut token::ClaimRefreshToken,
         refresh_token: &mut refresh_token::RefreshToken,
-        connector_value: &connector::Connector,
         offline_session: &mut offlinesession::OfflineSession,
-        scopes: &[String],
-    ) -> Result<connect::Identity> {
-        let mut ident = connect::Identity {
-            claim: refresh_token.claim.clone(),
-            connector_data: connector_value.connector_data.clone(),
-        };
+        _scopes: &[String],
+    ) -> Result<token::Claims> {
+        let claim = refresh_token.claim.clone();
         let mut last_used = self.now();
         let reused_allow =
             self.allow_reused(refresh_token.last_used_at.and_utc());
-        // `connector_data` is only dropped when the token is rotated.
-        // Non-rotating refreshes must keep the upstream IdP's state so
-        // the next refresh can still talk to the upstream provider.
         let rotates = self.rotate_refresh_tokens;
         if rotates && reused_allow {
             if !refresh_token.token.eq(&claim_refresh_token.token)
@@ -253,18 +231,7 @@ where
         }
         refresh_token.token = claim_refresh_token.token.clone();
         refresh_token.last_used_at = last_used.naive_utc();
-        if rotates {
-            refresh_token.connector_data = None;
-        }
-        let connector_impl =
-            open_connector(self.user_store, Some(connector_value))?;
-        if connector_impl.support_refresh() {
-            ident = connector_impl.refresh(scopes, &ident).await?;
-        }
-        // Capture whatever the connector returned for the next refresh,
-        // whether or not we rotated this time.
-        refresh_token.connector_data = ident.connector_data.clone();
-        refresh_token.claim = ident.claim.clone();
+        refresh_token.claim = claim.clone();
         self.refresh_store.put(refresh_token).await?;
 
         if let Some(offline_session_value) =
@@ -274,12 +241,12 @@ where
                 return Err(errors::bad_request("refresh token invalid"));
             }
             offline_session_value.last_used_at = last_used.naive_utc();
-            if let Some(connector_data) = &ident.connector_data {
-                offline_session.connector_data = Some(connector_data.clone());
-            }
         }
 
         self.offline_session_store.put(offline_session).await?;
-        Ok(ident)
+        Ok(token::Claims {
+            claim,
+            ..Default::default()
+        })
     }
 }

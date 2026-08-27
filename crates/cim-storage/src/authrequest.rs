@@ -1,6 +1,5 @@
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
 
 use crate::Claim;
 
@@ -19,10 +18,6 @@ pub struct AuthRequest {
     #[serde(flatten)]
     pub claim: Claim,
 
-    pub connector_id: String,
-    #[schema(format = Binary, value_type = String)]
-    pub connector_data: Option<Box<RawValue>>,
-
     pub expiry: i64,
 
     pub created_at: NaiveDateTime,
@@ -31,7 +26,7 @@ pub struct AuthRequest {
 
 impl PartialEq for AuthRequest {
     fn eq(&self, other: &Self) -> bool {
-        if self.id == other.id
+        self.id == other.id
             && self.client_id == other.client_id
             && self.response_types == other.response_types
             && self.scopes == other.scopes
@@ -41,17 +36,8 @@ impl PartialEq for AuthRequest {
             && self.nonce == other.nonce
             && self.state == other.state
             && self.claim == other.claim
-            && self.connector_id == other.connector_id
             && self.expiry == other.expiry
             && self.created_at == other.created_at
             && self.updated_at == other.updated_at
-        {
-            if let Some(connector_data) = &self.connector_data {
-                if let Some(other_connector_data) = &other.connector_data {
-                    return connector_data.get() == other_connector_data.get();
-                }
-            }
-        }
-        false
     }
 }

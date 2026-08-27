@@ -13,4 +13,3 @@ DROP TABLE IF EXISTS `auth_code`;
 DROP TABLE IF EXISTS `refresh_token`;
 DROP TABLE IF EXISTS `key`;
 DROP TABLE IF EXISTS `offline_session`;
-DROP TABLE IF EXISTS `connector`;

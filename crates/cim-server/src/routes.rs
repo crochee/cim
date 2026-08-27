@@ -193,7 +193,6 @@ impl AppRouter {
             || path.starts_with("/v1/")
             || path.starts_with("/.well-known/")
             || path.starts_with("/static/")
-            || path.starts_with("/connectors/")
             || matches!(
                 path.as_str(),
                 "/token"

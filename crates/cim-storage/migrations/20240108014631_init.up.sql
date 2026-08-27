@@ -143,8 +143,7 @@ CREATE TABLE `auth_request` (
 
 	`claim` LONGTEXT NOT NULL CHECK (json_valid(`claim`)),
 
-	`connector_id` TEXT NOT NULL,
-	`connector_data` TEXT,
+
 
 	`expiry` BIGINT(20) NOT NULL,
 
@@ -165,8 +164,7 @@ CREATE TABLE `auth_code` (
 
 	`claim` LONGTEXT NOT NULL CHECK (json_valid(`claim`)),
 
-	`connector_id` TEXT NOT NULL,
-	`connector_data` TEXT,
+
 
 	`expiry` BIGINT(20) NOT NULL,
 
@@ -186,8 +184,7 @@ CREATE TABLE `refresh_token` (
 
     `claim` LONGTEXT NOT NULL CHECK (json_valid(`claim`)),
 
-	`connector_id` TEXT NOT NULL,
-	`connector_data` TEXT,
+
 
     `last_used_at` DATETIME(3) NOT NULL COMMENT 'last used time',
 
@@ -217,31 +214,14 @@ CREATE TABLE `key` (
 CREATE TABLE `offline_session` (
     `id` BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'offline_session ID',
 	`user_id` VARCHAR(255) NOT NULL,
-	`conn_id` VARCHAR(255) NOT NULL,
-	`refresh` LONGTEXT NOT NULL CHECK (json_valid(`refresh`)),
-	`connector_data` TEXT,
+
 
     `deleted` BIGINT(20) UNSIGNED NOT NULL DEFAULT '0' COMMENT 'soft delete flag',
     `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT 'create time',
     `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT 'update time',
     `deleted_at` DATETIME(3) NULL DEFAULT NULL COMMENT 'delete time',
     PRIMARY KEY (`id`),
-	UNIQUE KEY (`user_id`, `conn_id`),
+    INDEX `idx_user_id` (`user_id`) USING BTREE,
     INDEX `idx_deleted` (`deleted`) USING BTREE
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = 'offline_session info';
 
-CREATE TABLE `connector` (
-    `id` BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'connector ID',
-	`type` VARCHAR(255) NOT NULL,
-	`name` TEXT NOT NULL,
-	`resource_version` TEXT NOT NULL,
-	`config` TEXT,
-    `connector_data` TEXT,
-
-    `deleted` BIGINT(20) UNSIGNED NOT NULL DEFAULT '0' COMMENT 'soft delete flag',
-    `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT 'create time',
-    `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT 'update time',
-    `deleted_at` DATETIME(3) NULL DEFAULT NULL COMMENT 'delete time',
-	PRIMARY KEY (`id`),
-    INDEX `idx_deleted` (`deleted`) USING BTREE
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = 'connector info';

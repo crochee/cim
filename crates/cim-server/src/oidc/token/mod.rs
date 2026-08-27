@@ -8,7 +8,6 @@ pub mod tokenx;
 use async_trait::async_trait;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
 
 use cim_slo::{errors, next_id, Result};
 use cim_storage::{
@@ -160,8 +159,6 @@ where
         client_id: &str,
         nonce: &str,
         claim: &Claim,
-        connector_id: &str,
-        connector_data: Option<Box<RawValue>>,
     ) -> Result<String> {
         let refresh_token = refresh_token::RefreshToken {
             id: next_id().map_err(errors::any)?.to_string(),
@@ -170,8 +167,6 @@ where
             nonce: nonce.to_string(),
             token: uuid::Uuid::new_v4().to_string(),
             claim: claim.clone(),
-            connector_id: connector_id.to_string(),
-            connector_data: connector_data.clone(),
             last_used_at: Utc::now().naive_utc(),
             ..Default::default()
         };
@@ -220,7 +215,6 @@ where
             .list(
                 &offlinesession::ListParams {
                     user_id: Some(refresh_token.claim.sub.clone()),
-                    conn_id: Some(refresh_token.connector_id.clone()),
                     pagination: cim_storage::Pagination {
                         count_disable: true,
                         ..Default::default()
@@ -233,8 +227,6 @@ where
             let mut offline_session = offlinesession::OfflineSession {
                 id: next_id().map_err(errors::any)?.to_string(),
                 user_id: refresh_token.claim.sub.clone(),
-                conn_id: refresh_token.connector_id.clone(),
-                connector_data: refresh_token.connector_data.clone(),
                 ..Default::default()
             };
             offline_session
@@ -252,7 +244,6 @@ where
             session
                 .refresh
                 .insert(token_ref.client_id.clone(), token_ref);
-            session.connector_data = refresh_token.connector_data.clone();
             self.offline_session_store.put(&session).await?;
         }
 

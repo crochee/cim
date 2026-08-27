@@ -2,10 +2,6 @@ use serde::{Deserialize, Serialize};
 use validator::Validate;
 
 use cim_slo::{errors, Result};
-use cim_storage::{
-    connector::{Connector, ListParams},
-    Interface,
-};
 
 #[derive(Debug, Deserialize, Serialize, Validate)]
 pub struct AuthRequest {
@@ -26,30 +22,28 @@ pub struct AuthRequest {
     pub code_challenge_method: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[validate(length(min = 1))]
-    pub connector_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub skip_approval: Option<bool>,
 }
 
-pub async fn auth<S: Interface<T = Connector, L = ListParams>>(
-    connector_store: &S,
-    req: &mut AuthRequest,
-) -> Result<String> {
-    let mut connector = String::from("/connectors");
-    if let Some(connector_id) = &req.connector_id {
-        let mut connector_data = Connector {
-            id: connector_id.to_owned(),
-            ..Default::default()
-        };
-        connector_store.get(&mut connector_data).await?;
-        connector.push('/');
-        connector.push_str(&connector_data.id);
+/// Build the login-page URL for an `/authorize` request. With no
+/// connector abstraction to route through, every authorize lands on the
+/// local password login page — the callback `state` carries the
+/// pending AuthRequest id, the user round-trips through `/login`,
+/// and `/callback` finalizes the code.
+pub fn auth(req: &mut AuthRequest) -> Result<String> {
+    let mut url = String::from("/login?");
+    let state = req.state.clone();
+    req.state = String::new();
+    url.push_str(&serde_urlencoded::to_string(req).map_err(errors::any)?);
+    if url.contains('=') {
+        url.push('&');
+    } else {
+        url.pop();
+        url.push('?');
     }
-    connector.push('?');
-    req.connector_id = None;
-    connector.push_str(&serde_urlencoded::to_string(req).map_err(errors::any)?);
-    Ok(connector)
+    url.push_str("state=");
+    url.push_str(&state);
+    Ok(url)
 }
 
 #[derive(Debug, Deserialize, Serialize, Validate)]

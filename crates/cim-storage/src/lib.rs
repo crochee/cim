@@ -3,7 +3,6 @@ pub mod audit_event;
 pub mod authcode;
 pub mod authrequest;
 pub mod client;
-pub mod connector;
 pub mod convert;
 pub mod group;
 pub mod group_user;

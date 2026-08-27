@@ -2,8 +2,7 @@ use rand::distr::SampleString;
 
 use cim_slo::{crypto::password, errors, next_id, Result};
 use cim_storage::{
-    account, client, connector, user, Interface, List, Pagination,
-    WatchInterface,
+    account, client, user, Interface, List, Pagination, WatchInterface,
 };
 
 use crate::AppState;
@@ -116,19 +115,6 @@ pub async fn create_user(
         None,
     )
     .await?;
-
-    let connector_id = next_id().map_err(errors::any)?;
-    app.store
-        .connector
-        .put(&connector::Connector {
-            id: connector_id.to_string(),
-            connector_type: "local".to_owned(),
-            name: "owner".to_owned(),
-            response_version: "v1.0.0".to_owned(),
-            config: "{}".to_owned(),
-            connector_data: None,
-        })
-        .await?;
 
     let client_id = next_id().map_err(errors::any)?;
     // RFC 6749 §A.2 calls for client secrets with high entropy. The

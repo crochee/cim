@@ -3,16 +3,15 @@ use axum_extra::headers::{authorization::Credentials, Authorization};
 use http::header;
 use serde::Deserialize;
 
-use cim_slo::{errors, Result};
+use cim_slo::{crypto::password::verify, errors, Result};
 use cim_storage::{
-    client, connector, offlinesession, refresh_token, user, Interface, List,
-    Pagination, WatchInterface,
+    client, offlinesession, refresh_token, user, Interface, WatchInterface,
 };
 
-use crate::oidc::{open_connector, token, valid_scope};
+use crate::oidc::{token, valid_scope};
 
 #[derive(Debug, Deserialize)]
-pub struct PasswordGrantOpts {
+pub struct PasswordGrantOptions {
     #[serde(default)]
     pub client_id: Option<String>,
     #[serde(default)]
@@ -24,19 +23,17 @@ pub struct PasswordGrantOpts {
     pub password: String,
 }
 
-pub struct PasswordGrant<'a, C, S, T, R, O, U> {
+pub struct PasswordGrant<'a, C, T, R, O, U> {
     pub client_store: &'a C,
-    pub connector_store: &'a S,
     pub token_creator: &'a T,
     pub refresh_token_store: &'a R,
     pub offline_session_store: &'a O,
     pub user_store: &'a U,
 }
 
-impl<C, S, T, R, O, U> PasswordGrant<'_, C, S, T, R, O, U>
+impl<C, T, R, O, U> PasswordGrant<'_, C, T, R, O, U>
 where
     C: Interface<T = client::Client>,
-    S: Interface<T = connector::Connector, L = connector::ListParams>,
     T: token::Token,
     R: Interface<T = refresh_token::RefreshToken>,
     O: Interface<
@@ -48,7 +45,7 @@ where
     pub async fn grant(
         &self,
         client_value: &client::Client,
-        opts: &PasswordGrantOpts,
+        opts: &PasswordGrantOptions,
     ) -> Result<token::TokenResponse> {
         let scopes: Vec<String> = opts
             .scope
@@ -68,17 +65,44 @@ where
         } else {
             serde_json::to_string(&audience).map_err(errors::any)?
         };
-        let connector_impl = open_connector(self.user_store, None)?;
 
-        let mut req = Request::default();
+        // Inline password authentication — Basic header carries the
+        // username/password; argon2 PHC check against the user's stored
+        // hash produces the Claim that drives token issuance.
+        let mut req: http::Request<()> = Request::default();
         let headers = req.headers_mut();
         let Authorization(ab) =
             Authorization::basic(&opts.username, &opts.password);
         headers.insert(header::AUTHORIZATION, ab.encode());
-        let identity = connector_impl.handle_callback(&scopes, req).await?;
+
+        let hv = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .ok_or(errors::unauthorized())?;
+        let info = axum_extra::headers::authorization::Basic::decode(hv)
+            .ok_or(errors::unauthorized())?;
+        let mut user_row = user::User {
+            id: info.username().to_string(),
+            ..Default::default()
+        };
+        self.user_store.get(&mut user_row).await?;
+        if user_row.status == 0 {
+            return Err(errors::forbidden("user is disabled"));
+        }
+        if !verify(
+            &user_row.password.unwrap_or_default(),
+            info.password(),
+            &user_row.secret.unwrap_or_default(),
+        )? {
+            return Err(errors::not_found("user"));
+        };
+        let claim = cim_storage::Claim {
+            sub: user_row.id,
+            opts: user_row.claim,
+        };
 
         let mut claims = token::Claims {
-            claim: identity.claim.clone(),
+            claim,
             nonce: opts.nonce.clone(),
             aud,
             ..Default::default()
@@ -88,37 +112,17 @@ where
         let (id_token, expires_in) = self.token_creator.token(&claims).await?;
 
         let mut refresh_token_value = None;
-        if connector_impl.support_refresh()
-            && scopes.contains(&"offline_access".to_string())
-        {
+        if scopes.contains(&"offline_access".to_string()) {
             let rt = token::RefreshTokenHandler {
                 refresh_token_store: self.refresh_token_store,
                 offline_session_store: self.offline_session_store,
             };
-            let mut connectors = List::default();
-            self.connector_store
-                .list(
-                    &connector::ListParams {
-                        connector_type: Some("local".to_string()),
-                        pagination: Pagination {
-                            count_disable: true,
-                            ..Default::default()
-                        },
-                    },
-                    &mut connectors,
-                )
-                .await?;
-            if connectors.data.is_empty() {
-                return Err(errors::not_found("no connectors"));
-            }
             refresh_token_value = Some(
                 rt.handle(
                     scopes.clone(),
                     &client_value.id,
                     &opts.nonce,
-                    &identity.claim,
-                    &connectors.data[0].id,
-                    identity.connector_data.clone(),
+                    &claims.claim,
                 )
                 .await?,
             );

@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use serde_json::value::RawValue;
 use sqlx::{types::Json, MySqlPool, Row};
 
 use cim_slo::{errors, Result};
@@ -32,14 +31,12 @@ impl Interface for OfflineSessionImpl {
     async fn put(&self, content: &Self::T) -> Result<()> {
         sqlx::query(
             r#"REPLACE INTO `offline_session`
-            (`id`,`user_id`,`conn_id`,`refresh`,`connector_data`)
-            VALUES(?,?,?,?,?);"#,
+            (`id`,`user_id`,`refresh`)
+            VALUES(?,?,?);"#,
         )
         .bind(&content.id)
         .bind(&content.user_id)
-        .bind(&content.conn_id)
         .bind(Json(&content.refresh))
-        .bind(content.connector_data.as_ref().map(|v| v.to_string()))
         .execute(&self.pool)
         .await
         .map_err(errors::any)?;
@@ -71,7 +68,7 @@ impl Interface for OfflineSessionImpl {
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
         let row = match sqlx::query(
-            r#"SELECT `id`,`user_id`,`conn_id`,`refresh`,`connector_data`
+            r#"SELECT `id`,`user_id`,`refresh`
              FROM `offline_session`
             WHERE id = ? AND deleted = 0;"#,
         )
@@ -93,14 +90,8 @@ impl Interface for OfflineSessionImpl {
             .try_get::<Json<HashMap<String, RefreshTokenRef>>, _>("refresh")
             .map_err(errors::any)?
             .0;
-        output.connector_data = row
-            .try_get::<Option<String>, _>("connector_data")
-            .map_err(errors::any)?
-            .map(|v| RawValue::from_string(v).unwrap());
         output.user_id =
             row.try_get::<String, _>("user_id").map_err(errors::any)?;
-        output.conn_id =
-            row.try_get::<String, _>("conn_id").map_err(errors::any)?;
         Ok(())
     }
 
@@ -139,7 +130,7 @@ impl Interface for OfflineSessionImpl {
         output.offset = opts.pagination.offset;
 
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT `id`,`user_id`,`conn_id`,`refresh`,`connector_data`
+            r#"SELECT `id`,`user_id`,`refresh`
             FROM `offline_session`
             WHERE {};"#,
             wheres,
@@ -156,19 +147,12 @@ impl Interface for OfflineSessionImpl {
                 user_id: row
                     .try_get::<String, _>("user_id")
                     .map_err(errors::any)?,
-                conn_id: row
-                    .try_get::<String, _>("conn_id")
-                    .map_err(errors::any)?,
                 refresh: row
                     .try_get::<Json<HashMap<String, RefreshTokenRef>>, _>(
                         "refresh",
                     )
                     .map_err(errors::any)?
                     .0,
-                connector_data: row
-                    .try_get::<Option<String>, _>("connector_data")
-                    .map_err(errors::any)?
-                    .map(|v| RawValue::from_string(v).unwrap()),
             })
         }
         Ok(())
@@ -182,13 +166,6 @@ fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
         }
         wheres.push_str(r#"`user_id` = "#);
         convert_param(wheres, user_id);
-    }
-    if let Some(conn_id) = &opts.conn_id {
-        if !wheres.is_empty() {
-            wheres.push_str(" AND ");
-        }
-        wheres.push_str(r#"`conn_id` = "#);
-        convert_param(wheres, conn_id);
     }
     Ok(())
 }

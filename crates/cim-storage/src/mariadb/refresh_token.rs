@@ -1,5 +1,4 @@
 use async_trait::async_trait;
-use serde_json::value::RawValue;
 use sqlx::{types::Json, MySqlPool, Row};
 
 use cim_slo::{errors, Result};
@@ -37,8 +36,8 @@ impl Interface for RefreshTokenImpl {
         sqlx::query(
             r#"REPLACE INTO `refresh_token`
             (`id`,`client_id`,`scopes`,`nonce`,`token`,`obsolete_token`,
-            `claim`,`connector_id`,`connector_data`,`last_used_at`)
-            VALUES(?,?,?,?,?,?,?,?,?,?);"#,
+            `claim`,`last_used_at`)
+            VALUES(?,?,?,?,?,?,?,?);"#,
         )
         .bind(&content.id)
         .bind(client_id)
@@ -47,8 +46,6 @@ impl Interface for RefreshTokenImpl {
         .bind(&content.token)
         .bind(&content.obsolete_token)
         .bind(Json(&content.claim))
-        .bind(&content.connector_id)
-        .bind(content.connector_data.as_ref().map(|v| v.to_string()))
         .bind(content.last_used_at)
         .execute(&self.pool)
         .await
@@ -82,7 +79,7 @@ impl Interface for RefreshTokenImpl {
 
         let row = match sqlx::query(
             r#"SELECT `id`,`client_id`,`scopes`,`nonce`,`token`,`obsolete_token`,
-            `claim`,`connector_id`,`connector_data`,`last_used_at`,`created_at`,`updated_at`
+            `claim`,`last_used_at`,`created_at`,`updated_at`
             FROM `refresh_token`
             WHERE id = ? AND deleted = 0;"#,
         )
@@ -117,12 +114,6 @@ impl Interface for RefreshTokenImpl {
             .try_get::<Json<Claim>, _>("claim")
             .map_err(errors::any)?
             .0;
-        output.connector_id =
-            row.try_get("connector_id").map_err(errors::any)?;
-        output.connector_data = row
-            .try_get::<Option<String>, _>("connector_data")
-            .map_err(errors::any)?
-            .map(|v| RawValue::from_string(v).unwrap());
         output.created_at = row.try_get("created_at").map_err(errors::any)?;
         output.updated_at = row.try_get("updated_at").map_err(errors::any)?;
         output.last_used_at =

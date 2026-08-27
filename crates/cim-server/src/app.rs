@@ -101,7 +101,6 @@ pub struct Store {
     pub key: cim_storage::KeysImpl,
     pub auth_request: cim_storage::AuthRequestImpl,
     pub auth_code: cim_storage::AuthCodeImpl,
-    pub connector: cim_storage::ConnectorImpl,
     pub client: cim_storage::ClientImpl,
     pub refresh: cim_storage::RefreshTokenImpl,
     pub offline_session: cim_storage::OfflineSessionImpl,
@@ -146,7 +145,6 @@ impl Store {
         let key = cim_storage::KeysImpl::new(pool.clone());
         let auth_request = cim_storage::AuthRequestImpl::new(pool.clone());
         let auth_code = cim_storage::AuthCodeImpl::new(pool.clone());
-        let connector = cim_storage::ConnectorImpl::new(pool.clone());
         let client = cim_storage::ClientImpl::new(pool.clone());
         let refresh = cim_storage::RefreshTokenImpl::new(pool.clone());
         let offline_session = cim_storage::OfflineSessionImpl::new(pool);
@@ -169,7 +167,6 @@ impl Store {
             key,
             auth_request,
             auth_code,
-            connector,
             client,
             refresh,
             offline_session,

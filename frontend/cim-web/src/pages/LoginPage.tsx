@@ -65,7 +65,7 @@ export function LoginPage() {
               required
             />
             <span className="cim-form__hint">
-              The local connector authenticates by user id + password.
+              Local authentication uses your user id and password.
             </span>
           </label>
           <label className="cim-form__label">

@@ -138,10 +138,9 @@ async fn jwk_handler(
 }
 
 async fn auth_handler(
-    app: AppState,
     Valid(mut auth_request): Valid<AuthRequest>,
 ) -> Result<(StatusCode, HeaderMap)> {
-    let login_uri = auth(&app.store.connector, &mut auth_request).await?;
+    let login_uri = auth(&mut auth_request)?;
     // redirect to EU login uri
     let mut headers = HeaderMap::new();
     headers.insert(header::LOCATION, login_uri.parse().map_err(errors::any)?);
@@ -183,7 +182,7 @@ async fn token_handler(
     let basic = crate::auth::basic_credentials(&headers);
     let toekn_result = match grant_opts.grant_type.as_str() {
         token::GRANT_TYPE_AUTHORIZATION_CODE => {
-            let opts: token::code::CodeGrantOpts =
+            let opts: token::code::CodeGrantOptions =
                 serde_urlencoded::from_bytes(&bytes).map_err(errors::any)?;
             // Authorization-code grant always needs a confidential
             // client: the auth code is bound to one and we use the
@@ -197,7 +196,6 @@ async fn token_handler(
                     .await?;
             let cg = token::code::CodeGrant {
                 auth_store: &app.store.auth_code,
-                connector_store: &app.store.connector,
                 token_creator: &app.access_token,
                 refresh_token_store: &app.store.refresh,
                 offline_session_store: &app.store.offline_session,
@@ -206,7 +204,7 @@ async fn token_handler(
             cg.grant(&client_info, &opts).await?
         }
         token::GRANT_TYPE_REFRESH_TOKEN => {
-            let opts: token::refresh::RefreshGrantOpts =
+            let opts: token::refresh::RefreshGrantOptions =
                 serde_urlencoded::from_bytes(&bytes).map_err(errors::any)?;
             // Every refresh token is issued bound to a confidential
             // client (the password / code grants require one), so the
@@ -225,7 +223,6 @@ async fn token_handler(
             let rg = token::refresh::RefreshGrant {
                 client_store: &app.store.client,
                 refresh_store: &app.store.refresh,
-                connector_store: &app.store.connector,
                 token_creator: &app.access_token,
                 offline_session_store: &app.store.offline_session,
                 user_store: &app.store.user,
@@ -243,7 +240,7 @@ async fn token_handler(
         }
 
         token::GRANT_TYPE_PASSWORD => {
-            let opts: token::password::PasswordGrantOpts =
+            let opts: token::password::PasswordGrantOptions =
                 serde_urlencoded::from_bytes(&bytes).map_err(errors::any)?;
             // Password grant is confidential-client-only (RFC 6749 §4.3,
             // OAuth 2.1 §4.3): the token endpoint must authenticate the
@@ -259,7 +256,6 @@ async fn token_handler(
 
             let pg = token::password::PasswordGrant {
                 client_store: &app.store.client,
-                connector_store: &app.store.connector,
                 token_creator: &app.access_token,
                 refresh_token_store: &app.store.refresh,
                 offline_session_store: &app.store.offline_session,

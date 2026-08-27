@@ -14,17 +14,13 @@ use crate::template::HtmlTemplate;
 use cim_slo::errors;
 
 use crate::{
-    oidc::{
-        auth, auth_page_callback, get_auth_request, get_connector,
-        parse_auth_request, redirect_auth_page,
-    },
-    valid::{Valid, ValidPath},
+    oidc::{auth, auth_page_callback, get_auth_request},
+    valid::Valid,
     AppState,
 };
 
 pub fn new_router(state: AppState) -> Router {
     Router::new()
-        .route("/connectors/{connector_id}", get(connector_handle))
         .route("/callback", get(callback_handle))
         // cim impl callback
         .route("/login", get(password_login_html))
@@ -39,29 +35,6 @@ async fn redirect_callback(
     Json(hm)
 }
 
-/// redirect to user auth page,example password_login_html or server auth page
-async fn connector_handle(
-    app: AppState,
-    ValidPath(connector_id): ValidPath<String>,
-    Valid(auth_request): Valid<auth::AuthRequest>,
-) -> Result<Redirect> {
-    let mut auth_req =
-        parse_auth_request(&app.store.client, &app.config, &auth_request)
-            .await?;
-    let connector = get_connector(&app.store.connector, &connector_id).await?;
-
-    let redirect_uri = redirect_auth_page(
-        &app.store.auth_request,
-        &connector,
-        &app.store.user,
-        &connector_id,
-        &mut auth_req,
-        app.config.expiration,
-    )
-    .await?;
-    Ok(Redirect::to(&redirect_uri))
-}
-
 async fn callback_handle(
     app: AppState,
     Valid(state): Valid<auth::AuthRequestState>,
@@ -71,7 +44,6 @@ async fn callback_handle(
         &app.store.auth_request,
         &app.store.user,
         &app.store.auth_code,
-        &app.store.connector,
         &app.store.offline_session,
         &app.access_token,
         &state,

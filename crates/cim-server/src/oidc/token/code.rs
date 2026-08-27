@@ -5,14 +5,14 @@ use sha2::{Digest, Sha256};
 
 use cim_slo::{errors, Result};
 use cim_storage::{
-    authcode, client, connector, offlinesession, refresh_token, user,
-    Interface, WatchInterface,
+    authcode, client, offlinesession, refresh_token, user, Interface,
+    WatchInterface,
 };
 
-use crate::oidc::{self, get_connector, open_connector, token};
+use crate::oidc::token;
 
 #[derive(Debug, Deserialize)]
-pub struct CodeGrantOpts {
+pub struct CodeGrantOptions {
     #[serde(default)]
     pub client_id: Option<String>,
     #[serde(default)]
@@ -23,19 +23,17 @@ pub struct CodeGrantOpts {
     pub code_verifier: Option<String>,
 }
 
-pub struct CodeGrant<'a, A, S, T, R, O, U> {
+pub struct CodeGrant<'a, A, T, R, O, U> {
     pub auth_store: &'a A,
-    pub connector_store: &'a S,
     pub token_creator: &'a T,
     pub refresh_token_store: &'a R,
     pub offline_session_store: &'a O,
     pub user_store: &'a U,
 }
 
-impl<A, S, T, R, O, U> CodeGrant<'_, A, S, T, R, O, U>
+impl<A, T, R, O, U> CodeGrant<'_, A, T, R, O, U>
 where
     A: Interface<T = authcode::AuthCode>,
-    S: Interface<T = connector::Connector>,
     T: token::Token,
     R: Interface<T = refresh_token::RefreshToken>,
     O: Interface<
@@ -47,7 +45,7 @@ where
     pub async fn grant(
         &self,
         client_value: &client::Client,
-        opts: &CodeGrantOpts,
+        opts: &CodeGrantOptions,
     ) -> Result<token::TokenResponse> {
         if opts.code.is_empty() {
             return Err(errors::bad_request("code is empty"));
@@ -100,15 +98,8 @@ where
 
         self.auth_store.delete(&auth_code).await?;
 
-        let connector =
-            get_connector(self.connector_store, &auth_code.connector_id)
-                .await?;
-
         let mut refresh_token_value = None;
-        let connector_impl = open_connector(self.user_store, Some(&connector))?;
-        if connector_impl.support_refresh()
-            && auth_code.scopes.contains(&"offline_access".to_string())
-        {
+        if auth_code.scopes.contains(&"offline_access".to_string()) {
             let rt = token::RefreshTokenHandler {
                 refresh_token_store: self.refresh_token_store,
                 offline_session_store: self.offline_session_store,
@@ -119,8 +110,6 @@ where
                     &client_value.id,
                     &auth_code.nonce,
                     &auth_code.claim,
-                    &connector.id,
-                    auth_code.connector_data.clone(),
                 )
                 .await?,
             );
@@ -141,12 +130,12 @@ fn calculate_code_challenge(
     code_verifier: &str,
     code_challenge_method: &str,
 ) -> Result<String> {
-    match code_challenge_method {
-        oidc::CODE_CHALLENGE_METHOD_PLAIN => Ok(code_verifier.to_owned()),
-        oidc::CODE_CHALLENGE_METHOD_S256 => {
-            Ok(general_purpose::URL_SAFE_NO_PAD
-                .encode(Sha256::new().chain_update(code_verifier).finalize()))
-        }
-        _ => Err(errors::bad_request("Invalid code_challenge_method value")),
+    if code_challenge_method == "S256" {
+        let mut hasher = Sha256::new();
+        hasher.update(code_verifier.as_bytes());
+        let hash = hasher.finalize();
+        Ok(general_purpose::URL_SAFE_NO_PAD.encode(hash))
+    } else {
+        Ok(code_verifier.to_owned())
     }
 }
