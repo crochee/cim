@@ -45,13 +45,11 @@ describe('TokenEndpoint', () => {
     fetch: fetchMock as unknown as typeof fetch,
   });
 
-  it('sends the password grant with client credentials and scope', async () => {
+  it('sends the password grant with scope', async () => {
     enqueue(200, tokenResponse());
     await client.tokens.password({
       username: 'admin',
       password: 'pw',
-      client_id: 'cid',
-      client_secret: 'cs',
     });
 
     const body = new URLSearchParams(String(calls[0]!.init.body));
@@ -59,23 +57,22 @@ describe('TokenEndpoint', () => {
     expect(body.get('username')).toBe('admin');
     expect(body.get('scope')).toContain('offline_access');
     expect(body.get('nonce')).toMatch(/^[0-9a-f-]{36}$/);
-    expect(body.get('client_id')).toBe('cid');
-    expect(body.get('client_secret')).toBe('cs');
+    // The client registry is retired: no client fields on the wire.
+    expect(body.get('client_id')).toBeNull();
+    expect(body.get('client_secret')).toBeNull();
   });
 
-  it('sends the refresh grant with client credentials', async () => {
+  it('sends the refresh grant without client credentials', async () => {
     enqueue(200, tokenResponse());
     await client.tokens.refresh({
       refresh_token: 'rt',
-      client_id: 'cid',
-      client_secret: 'cs',
     });
 
     const body = new URLSearchParams(String(calls[0]!.init.body));
     expect(body.get('grant_type')).toBe('refresh_token');
     expect(body.get('refresh_token')).toBe('rt');
-    expect(body.get('client_id')).toBe('cid');
-    expect(body.get('client_secret')).toBe('cs');
+    expect(body.get('client_id')).toBeNull();
+    expect(body.get('client_secret')).toBeNull();
   });
 
   it('sends the exchange grant with narrowing fields', async () => {
@@ -127,8 +124,6 @@ describe('SessionManager', () => {
       baseUrl: 'http://x',
       fetch: fetchMock as unknown as typeof fetch,
       store,
-      clientId: 'cid',
-      clientSecret: 'cs',
     });
 
     enqueue(200, tokenResponse());
@@ -150,16 +145,14 @@ describe('SessionManager', () => {
     const body = new URLSearchParams(String(calls[1]!.init.body));
     expect(body.get('grant_type')).toBe('refresh_token');
     expect(body.get('refresh_token')).toBe('rt');
-    expect(body.get('client_id')).toBe('cid');
-    expect(body.get('client_secret')).toBe('cs');
+    expect(body.get('client_id')).toBeNull();
+    expect(body.get('client_secret')).toBeNull();
   });
 
   it('collapses concurrent refreshes into one request', async () => {
     const session = new SessionManager({
       baseUrl: 'http://x',
       fetch: fetchMock as unknown as typeof fetch,
-      clientId: 'cid',
-      clientSecret: 'cs',
     });
     enqueue(200, tokenResponse());
     await session.loginPassword('u', 'p');
@@ -184,8 +177,6 @@ describe('SessionManager', () => {
       baseUrl: 'http://x',
       fetch: fetchMock as unknown as typeof fetch,
       store,
-      clientId: 'cid',
-      clientSecret: 'cs',
     });
     enqueue(200, tokenResponse());
     await session.loginPassword('u', 'p');
@@ -199,8 +190,6 @@ describe('SessionManager', () => {
     const session = new SessionManager({
       baseUrl: 'http://x',
       fetch: fetchMock as unknown as typeof fetch,
-      clientId: 'cid',
-      clientSecret: 'cs',
     });
     const wired = new CimClient({
       baseUrl: 'http://x',

@@ -7,9 +7,9 @@ use axum_extra::{
     headers::{authorization::Bearer, Authorization},
     TypedHeader,
 };
-use chrono::{Duration, Utc};
+use chrono::Utc;
 use http::{header, HeaderMap, StatusCode};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::error::Result;
 use cim_slo::errors;
@@ -18,11 +18,11 @@ use cim_storage::{Interface, List};
 use crate::{
     oidc::{
         auth::{auth, AuthRequest},
-        key,
+        key, parse_auth_request,
         token::{self, Claims, Token},
     },
     valid::Valid,
-    AppState,
+    AppConfig, AppState,
 };
 
 pub fn new_router(state: AppState) -> Router {
@@ -42,8 +42,9 @@ pub struct OpenIDConfiguration {
     pub issuer: String,
     pub authorization_endpoint: String,
     pub token_endpoint: String,
-    pub jwks_uri: String,
     pub userinfo_endpoint: String,
+    pub jwks_uri: String,
+    pub revocation_endpoint: String,
     pub id_token_signing_alg_values_supported: Vec<String>,
     pub grant_types_supported: Vec<String>,
     pub subject_types_supported: Vec<String>,
@@ -54,14 +55,19 @@ pub struct OpenIDConfiguration {
     pub claims_supported: Vec<String>,
 }
 
-async fn discovery_handler(app: AppState) -> Json<OpenIDConfiguration> {
-    let issuer = format!("http://{}:{}", app.config.issuer, app.config.port);
-    Json(OpenIDConfiguration {
+/// Single source of truth for the OP discovery document. The
+/// self-registered `oidc_provider` row (name = 'cim') stores exactly
+/// this value in its `attrs` column, so the well-known endpoint and
+/// the provider record can never drift.
+pub fn openid_configuration(config: &AppConfig) -> OpenIDConfiguration {
+    let issuer = format!("http://{}:{}", config.issuer, config.port);
+    OpenIDConfiguration {
         issuer: issuer.to_string(),
         authorization_endpoint: format!("{issuer}/authorize"),
         token_endpoint: format!("{issuer}/token"),
         jwks_uri: format!("{issuer}/jwks"),
         userinfo_endpoint: format!("{issuer}/userinfo"),
+        revocation_endpoint: format!("{issuer}/revoke"),
         id_token_signing_alg_values_supported: vec!["RS256".to_string()],
         grant_types_supported: vec![
             "authorization_code".to_string(),
@@ -84,6 +90,7 @@ async fn discovery_handler(app: AppState) -> Json<OpenIDConfiguration> {
         token_endpoint_auth_methods_supported: vec![
             "client_secret_post".to_string(),
             "client_secret_basic".to_string(),
+            "none".to_string(),
         ],
         code_challenge_methods_supported: vec![
             "plain".to_string(),
@@ -106,8 +113,13 @@ async fn discovery_handler(app: AppState) -> Json<OpenIDConfiguration> {
             "client_id".to_string(),
             "act".to_string(),
         ],
-    })
+    }
 }
+
+async fn discovery_handler(app: AppState) -> Json<OpenIDConfiguration> {
+    Json(openid_configuration(&app.config))
+}
+
 async fn jwk_handler(
     app: AppState,
 ) -> Result<(http::HeaderMap, Json<key::JsonWebKeySet>)> {
@@ -138,8 +150,24 @@ async fn jwk_handler(
 }
 
 async fn auth_handler(
+    app: AppState,
     Valid(mut auth_request): Valid<AuthRequest>,
 ) -> Result<(StatusCode, HeaderMap)> {
+    // Validate the request against the self provider row (the only
+    // relying party) and the redirect policy, then persist it: the
+    // end-user login page loads it back by `state`. The row `id` is a
+    // server-side UUID — the client-supplied `state` is only a lookup
+    // key, never our primary key (states can exceed CHAR(36)).
+    let mut pending = parse_auth_request(
+        &app.store.oidc_provider,
+        &app.config,
+        &auth_request,
+    )
+    .await?;
+    pending.id = uuid::Uuid::new_v4().to_string();
+    pending.expiry = Utc::now().timestamp() + app.config.auth_code_ttl;
+    app.store.auth_request.put(&pending).await?;
+
     let login_uri = auth(&mut auth_request)?;
     // redirect to EU login uri
     let mut headers = HeaderMap::new();
@@ -147,29 +175,9 @@ async fn auth_handler(
     Ok((StatusCode::FOUND, headers))
 }
 
-#[derive(Deserialize)]
+#[derive(serde::Deserialize)]
 struct GrantOpts {
     grant_type: String,
-}
-
-/// Resolve client credentials from the form (client_secret_post) or
-/// the Basic header, preferring whichever half each source provides.
-/// Fails the request when the caller didn't present a complete pair:
-/// every token-endpoint grant in cim is confidential-client-only
-/// (authorization_code, password, client_credentials, refresh_token).
-fn resolve_client_required(
-    form: (Option<String>, Option<String>),
-    basic: &Option<(String, String)>,
-) -> Result<(String, String)> {
-    let id = form.0.or_else(|| basic.as_ref().map(|(i, _)| i.clone()));
-    let secret = form.1.or_else(|| basic.as_ref().map(|(_, s)| s.clone()));
-    match (id, secret) {
-        (Some(id), Some(secret)) => Ok((id, secret)),
-        _ => Err(errors::bad_request(
-            "missing client credentials: use client_secret_post or client_secret_basic",
-        )
-        .into()),
-    }
 }
 
 async fn token_handler(
@@ -179,21 +187,13 @@ async fn token_handler(
 ) -> Result<(HeaderMap, Json<serde_json::Value>)> {
     let grant_opts: GrantOpts =
         serde_urlencoded::from_bytes(&bytes).map_err(errors::any)?;
-    let basic = crate::auth::basic_credentials(&headers);
     let toekn_result = match grant_opts.grant_type.as_str() {
         token::GRANT_TYPE_AUTHORIZATION_CODE => {
             let opts: token::code::CodeGrantOptions =
                 serde_urlencoded::from_bytes(&bytes).map_err(errors::any)?;
-            // Authorization-code grant always needs a confidential
-            // client: the auth code is bound to one and we use the
-            // client secret to authenticate that exchange.
-            let (id, secret) = resolve_client_required(
-                (opts.client_id.clone(), opts.client_secret.clone()),
-                &basic,
-            )?;
-            let client_info =
-                token::get_client_and_valid(&app.store.client, &id, &secret)
-                    .await?;
+            // The authorization code is the bearer credential; PKCE and
+            // redirect_uri binding protect the exchange. The client
+            // registry is gone — the code itself names its issuer.
             let cg = token::code::CodeGrant {
                 auth_store: &app.store.auth_code,
                 token_creator: &app.access_token,
@@ -201,67 +201,51 @@ async fn token_handler(
                 offline_session_store: &app.store.offline_session,
                 user_store: &app.store.user,
             };
-            cg.grant(&client_info, &opts).await?
+            let client_id =
+                token::self_provider_id(&app.store.oidc_provider).await?;
+            cg.grant(&client_id, &opts).await?
         }
         token::GRANT_TYPE_REFRESH_TOKEN => {
             let opts: token::refresh::RefreshGrantOptions =
                 serde_urlencoded::from_bytes(&bytes).map_err(errors::any)?;
-            // Every refresh token is issued bound to a confidential
-            // client (the password / code grants require one), so the
-            // refresh exchange must present the SAME client's
-            // credentials. This is what makes the grant's
-            // `refresh_token.client_id == client.id` binding check
-            // meaningful: a stolen refresh token is useless without
-            // the owning client's secret (RFC 6749 §10.4).
-            let (id, secret) = resolve_client_required(
-                (opts.client_id.clone(), opts.client_secret.clone()),
-                &basic,
-            )?;
-            let client_info =
-                token::get_client_and_valid(&app.store.client, &id, &secret)
-                    .await?;
+            // Possession of the rotating refresh token is the
+            // credential; the row carries its own relying-party label,
+            // so no client lookup happens on this path.
             let rg = token::refresh::RefreshGrant {
-                client_store: &app.store.client,
                 refresh_store: &app.store.refresh,
                 token_creator: &app.access_token,
                 offline_session_store: &app.store.offline_session,
                 user_store: &app.store.user,
-                revocation_store: &app.store.revocation,
-                absolute_lifetime: Duration::seconds(
+                absolute_lifetime: chrono::Duration::seconds(
                     app.config.absolute_lifetime,
                 ),
-                valid_if_not_used_for: Duration::seconds(
+                valid_if_not_used_for: chrono::Duration::seconds(
                     app.config.valid_if_not_used_for,
                 ),
-                reuse_interval: Duration::seconds(app.config.reuse_interval),
+                reuse_interval: chrono::Duration::seconds(
+                    app.config.reuse_interval,
+                ),
                 rotate_refresh_tokens: app.config.rotate_refresh_tokens,
             };
-            rg.grant(&client_info, &opts).await?
+            rg.grant(&opts).await?
         }
 
         token::GRANT_TYPE_PASSWORD => {
             let opts: token::password::PasswordGrantOptions =
                 serde_urlencoded::from_bytes(&bytes).map_err(errors::any)?;
-            // Password grant is confidential-client-only (RFC 6749 §4.3,
-            // OAuth 2.1 §4.3): the token endpoint must authenticate the
-            // caller, otherwise the resource owner's password is exposed
-            // to any anonymous network position that can reach /token.
-            let (id, secret) = resolve_client_required(
-                (opts.client_id.clone(), opts.client_secret.clone()),
-                &basic,
-            )?;
-            let client_info =
-                token::get_client_and_valid(&app.store.client, &id, &secret)
-                    .await?;
-
+            // The resource owner's username/password authenticate the
+            // call; the relying-party label defaults to the self
+            // provider (the console/CLI are cim's own first-party
+            // clients).
             let pg = token::password::PasswordGrant {
-                client_store: &app.store.client,
                 token_creator: &app.access_token,
                 refresh_token_store: &app.store.refresh,
                 offline_session_store: &app.store.offline_session,
                 user_store: &app.store.user,
             };
-            let result = pg.grant(&client_info, &opts).await;
+            let client_id =
+                token::self_provider_id(&app.store.oidc_provider).await?;
+            let result = pg.grant(&client_id, &opts).await;
             crate::services::audit::record(
                 &app,
                 "authn",
@@ -271,7 +255,7 @@ async fn token_handler(
                 None,
                 Some(serde_json::json!({
                     "ok": result.is_ok(),
-                    "client_id": client_info.id,
+                    "client_id": client_id,
                 })),
             )
             .await;
@@ -280,26 +264,21 @@ async fn token_handler(
         token::GRANT_TYPE_CLIENT_CREDENTIALS => {
             let opts: token::client_credentials::ClientCredentialsGrantOpts =
                 serde_urlencoded::from_bytes(&bytes).map_err(errors::any)?;
-            // Client-credentials grant is by definition a confidential
-            // client authenticating as itself.
-            let (id, secret) = resolve_client_required(
-                (opts.client_id.clone(), opts.client_secret.clone()),
-                &basic,
-            )?;
-            let client_info =
-                token::get_client_and_valid(&app.store.client, &id, &secret)
-                    .await?;
+            // Machine credentials: the `client_id`/`client_secret`
+            // pair authenticates a service account (the client
+            // registry was retired; service_account is the machine
+            // principal store).
             let cg = token::client_credentials::ClientCredentialsGrant {
                 token_creator: &app.access_token,
+                service_account_store: &app.store.service_account,
             };
-            cg.grant(&client_info, &opts).await?
+            cg.grant(&headers, &opts).await?
         }
         token::GRANT_TYPE_TOKEN_EXCHANGE => {
             let opts: token::exchange::ExchangeGrantOpts =
                 serde_urlencoded::from_bytes(&bytes).map_err(errors::any)?;
             let eg = token::exchange::ExchangeGrant {
                 token_creator: &app.access_token,
-                revocation_store: &app.store.revocation,
                 account_store: &app.store.account_impl,
                 default_ttl: app.config.expiration,
             };
@@ -353,66 +332,7 @@ async fn userinfo(
     TypedHeader(info): TypedHeader<Authorization<Bearer>>,
 ) -> Result<Json<Claims>> {
     let claims = app.access_token.verify(info.token()).await?;
-    if app
-        .store
-        .revocation
-        .is_revoked(&claims.jti, Utc::now().timestamp())
-        .await?
-    {
-        return Err(errors::forbidden("token has been revoked").into());
-    }
+    // No jti deny list: access tokens are short-lived and die at their
+    // own expiry; session revocation is a refresh-token property.
     Ok(Json(claims))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::resolve_client_required;
-
-    /// Both halves supplied via the form → caller presents client auth.
-    #[test]
-    fn resolve_client_required_accepts_form() {
-        let got = resolve_client_required(
-            (Some("id".into()), Some("secret".into())),
-            &None,
-        )
-        .unwrap();
-        assert_eq!(got, ("id".into(), "secret".into()));
-    }
-
-    /// Form-first: form beats Basic when both halves are present.
-    #[test]
-    fn resolve_client_required_form_beats_basic() {
-        let got = resolve_client_required(
-            (Some("form".into()), Some("formsec".into())),
-            &Some(("basic".into(), "basicsec".into())),
-        )
-        .unwrap();
-        assert_eq!(got, ("form".into(), "formsec".into()));
-    }
-
-    /// No form values, only Basic header → Basic wins.
-    #[test]
-    fn resolve_client_required_basic_only() {
-        let got = resolve_client_required(
-            (None, None),
-            &Some(("b".into(), "bs".into())),
-        )
-        .unwrap();
-        assert_eq!(got, ("b".into(), "bs".into()));
-    }
-
-    /// Missing one half (or both) → rejected. Every grant is
-    /// confidential-client-only now, including refresh_token.
-    #[test]
-    fn resolve_client_required_rejects_anonymous() {
-        let err = resolve_client_required((None, None), &None).unwrap_err();
-        assert!(err.message.contains("missing client credentials"));
-        assert!(
-            resolve_client_required((Some("id".into()), None), &None).is_err()
-        );
-        assert!(
-            resolve_client_required((None, Some("secret".into())), &None)
-                .is_err()
-        );
-    }
 }

@@ -5,19 +5,13 @@ use sha2::{Digest, Sha256};
 
 use cim_slo::{errors, Result};
 use cim_storage::{
-    authcode, client, offlinesession, refresh_token, user, Interface,
-    WatchInterface,
+    authcode, offlinesession, refresh_token, user, Interface, WatchInterface,
 };
 
 use crate::oidc::token;
 
 #[derive(Debug, Deserialize)]
 pub struct CodeGrantOptions {
-    #[serde(default)]
-    pub client_id: Option<String>,
-    #[serde(default)]
-    pub client_secret: Option<String>,
-
     pub code: String,
     pub redirect_uri: String,
     pub code_verifier: Option<String>,
@@ -42,9 +36,14 @@ where
     >,
     U: WatchInterface<T = user::User> + Send + Sync + Clone + 'static,
 {
+    /// `client_id` is the relying-party label the refresh session is
+    /// bound to (the self provider id). The code itself carries the
+    /// client it was minted for; PKCE + redirect_uri + single-use are
+    /// the protections — with the client registry retired there is no
+    /// authenticated client to bind against.
     pub async fn grant(
         &self,
-        client_value: &client::Client,
+        client_id: &str,
         opts: &CodeGrantOptions,
     ) -> Result<token::TokenResponse> {
         if opts.code.is_empty() {
@@ -58,9 +57,6 @@ where
 
         if Utc::now().timestamp() > auth_code.expiry {
             return Err(errors::bad_request("code is expired"));
-        }
-        if !auth_code.client_id.eq(client_value.id.as_str()) {
-            return Err(errors::bad_request("code is not belong to client"));
         }
         // code_challenge check
         let code_verifier = opts.code_verifier.clone().unwrap_or_default();
@@ -107,7 +103,7 @@ where
             refresh_token_value = Some(
                 rt.handle(
                     auth_code.scopes.clone(),
-                    &client_value.id,
+                    client_id,
                     &auth_code.nonce,
                     &auth_code.claim,
                 )

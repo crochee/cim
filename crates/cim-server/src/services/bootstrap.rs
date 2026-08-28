@@ -1,22 +1,76 @@
-use rand::distr::SampleString;
-
-use cim_slo::{crypto::password, errors, next_id, Result};
+use cim_slo::{errors, next_id, Result};
 use cim_storage::{
-    account, client, user, Interface, List, Pagination, WatchInterface,
+    account, oidc_provider, user, Interface, List, Pagination, WatchInterface,
 };
 
+use crate::oidc::provider::openid_configuration;
+use crate::oidc::SELF_PROVIDER_NAME;
 use crate::AppState;
 
-/// Result of user creation: the user id, plus the OAuth client
-/// credentials when this call bootstrapped the platform.
+/// Result of user creation: the user id. The OAuth client registry is
+/// retired, so platform bootstrap no longer mints client credentials —
+/// the console/CLI log in with the user's own username/password.
 #[derive(Debug, serde::Serialize)]
 pub struct Created {
     pub id: String,
-    /// OAuth client credentials minted during platform bootstrap.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub client_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub client_secret: Option<String>,
+}
+
+/// Register cim's own provider row (name = 'cim') at server startup,
+/// and ensure the OIDC signing key exists.
+///
+/// cim is itself an OIDC provider: its `issuer`/`jwks_uri` mirror the
+/// discovery document and `attrs` holds the full well-known JSON
+/// (built by [`openid_configuration`], the same function the
+/// `/.well-known/openid-configuration` endpoint serves) — so the
+/// discovery endpoint, the end-user login page (`oidc/end_user.rs`)
+/// and the stored record can never drift. Idempotent: an existing row
+/// is left untouched, so restarts are no-ops and a pre-provisioned row
+/// survives.
+///
+/// The signing key is provisioned alongside the provider row so the
+/// OIDC provider can mint tokens from the very first boot, without a
+/// manual `cim-ops keys rotate` step. This is bootstrap-only: it
+/// writes a key only when the `Keys` table is empty and never re-keys
+/// an existing row — scheduled rotation stays with the cim-ops
+/// CronJob.
+pub async fn register_self_provider(app: &AppState) -> Result<()> {
+    let mut providers = List::default();
+    app.store
+        .oidc_provider
+        .list(
+            &oidc_provider::ListParams {
+                id: None,
+                name: Some(SELF_PROVIDER_NAME.to_string()),
+                pagination: Pagination {
+                    count_disable: true,
+                    limit: 1,
+                    ..Default::default()
+                },
+            },
+            &mut providers,
+        )
+        .await?;
+    if providers.data.is_empty() {
+        let config = openid_configuration(&app.config);
+        let id = next_id().map_err(errors::any)?;
+        app.store
+            .oidc_provider
+            .put(&oidc_provider::OidcProvider {
+                id: id.to_string(),
+                account_id: None,
+                name: SELF_PROVIDER_NAME.to_string(),
+                issuer: config.issuer.clone(),
+                jwks_uri: Some(config.jwks_uri.clone()),
+                audience: None,
+                attrs: Some(serde_json::to_value(config).map_err(errors::any)?),
+                ..Default::default()
+            })
+            .await?;
+    }
+
+    // The provider can only sign once a signing key row exists; create
+    // the initial one when the table is empty (no-op otherwise).
+    crate::oidc::key::ensure_initial_key(&app.store.key).await
 }
 
 /// Creates a user. With `account_id` the account must exist. Without it,
@@ -47,11 +101,7 @@ pub async fn create_user(
                 ..Default::default()
             })
             .await?;
-        return Ok(Created {
-            id: id.to_string(),
-            client_id: None,
-            client_secret: None,
-        });
+        return Ok(Created { id: id.to_string() });
     }
 
     // Bootstrap: only allowed while the platform has no account yet.
@@ -61,7 +111,6 @@ pub async fn create_user(
         .list(
             &account::ListParams {
                 id: None,
-                parent_id: None,
                 name: None,
                 pagination: Pagination {
                     limit: 1,
@@ -83,7 +132,6 @@ pub async fn create_user(
         .account
         .create(&account::Account {
             id: account_id.to_string(),
-            parent_id: None,
             name: "platform".to_owned(),
             desc: "platform account".to_owned(),
             ..Default::default()
@@ -116,35 +164,7 @@ pub async fn create_user(
     )
     .await?;
 
-    let client_id = next_id().map_err(errors::any)?;
-    // RFC 6749 §A.2 calls for client secrets with high entropy. The
-    // bootstrap owner client is the operator's first credential, so we
-    // issue a 32-character alphanumeric secret — well above the
-    // 12-char minimum and resistant to offline guessing after the
-    // initial copy into a secret manager. Rotate it after bootstrap
-    // via PUT. The cleartext secret leaves the box exactly once, in
-    // the HTTP response below; only its argon2 PHC string is stored.
-    let cleartext =
-        rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 32);
-    let secret_hash = password::encrypt(&cleartext, "")?;
-    app.store
-        .client
-        .put(&client::Client {
-            id: client_id.to_string(),
-            redirect_uris: vec!["http://localhost:30050/redirect".to_owned()],
-            secret: secret_hash,
-            name: "owner".to_owned(),
-            logo_url: "".to_owned(),
-            account_id: account_id.to_string(),
-            ..Default::default()
-        })
-        .await?;
-
-    // The only channel to hand the operator the bootstrap client
-    // credentials is this response.
     Ok(Created {
         id: user_id.to_string(),
-        client_id: Some(client_id.to_string()),
-        client_secret: Some(cleartext),
     })
 }

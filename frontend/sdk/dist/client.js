@@ -1,7 +1,7 @@
 import { CimError } from './error.js';
 import { Http } from './http.js';
 import { TokenEndpoint, UserInfoEndpoint } from './tokens.js';
-import { AccountsResource, AuditEventsResource, GroupUsersResource, GroupsResource, OidcProvidersResource, PoliciesResource, PolicyRolesResource, RevocationsResource, RoleAssignmentsResource, RolesResource, ServiceAccountsResource, UsersResource, } from './resources.js';
+import { AccountsResource, AuditEventsResource, GroupUsersResource, GroupsResource, OidcProvidersResource, PoliciesResource, RefreshTokensResource, RoleAssignmentsResource, RolePolicyBindingsResource, RolesResource, ServiceAccountsResource, StsSessionsResource, UsersResource, } from './resources.js';
 /**
  * Entry point of the SDK: one server, one optional session, typed
  * access to every resource family.
@@ -24,10 +24,11 @@ export class CimClient {
     serviceAccounts;
     roles;
     policies;
-    policyRoles;
+    rolePolicyBindings;
     roleAssignments;
     auditEvents;
-    revocations;
+    refreshTokens;
+    stsSessions;
     oidcProviders;
     constructor(options) {
         this.session = options.session;
@@ -58,10 +59,11 @@ export class CimClient {
         this.serviceAccounts = new ServiceAccountsResource(this.http);
         this.roles = new RolesResource(this.http);
         this.policies = new PoliciesResource(this.http);
-        this.policyRoles = new PolicyRolesResource(this.http);
+        this.rolePolicyBindings = new RolePolicyBindingsResource(this.http);
         this.roleAssignments = new RoleAssignmentsResource(this.http);
         this.auditEvents = new AuditEventsResource(this.http);
-        this.revocations = new RevocationsResource(this.http);
+        this.refreshTokens = new RefreshTokensResource(this.http);
+        this.stsSessions = new StsSessionsResource(this.http);
         this.oidcProviders = new OidcProvidersResource(this.http);
     }
     /**

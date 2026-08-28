@@ -20,27 +20,27 @@ import type {
   Policy,
   PolicyContent,
   PolicyListParams,
-  PolicyRole,
-  PolicyRoleContent,
-  PolicyRoleListParams,
-  Revocation,
-  RevocationContent,
-  RevocationListParams,
+  RefreshTokenListParams,
+  RefreshTokenSession,
   Role,
+  RoleContent,
+  RoleListParams,
+  RolePolicyBinding,
+  RolePolicyBindingContent,
+  RolePolicyBindingListParams,
   RoleAssignment,
   RoleAssignmentContent,
   RoleAssignmentListParams,
-  RoleContent,
-  RoleListParams,
   SecretRotation,
   ServiceAccount,
   ServiceAccountContent,
   ServiceAccountListParams,
+  StsSession,
+  StsSessionListParams,
   User,
   UserContent,
   UserListParams,
 } from './types.js';
-
 /** CRUD over one REST collection under /apis/v1. */
 class CrudResource<T, C, L extends Pagination> {
   constructor(
@@ -130,18 +130,18 @@ export class PoliciesResource extends CrudResource<Policy, PolicyContent, Policy
   }
 }
 
-export class PolicyRolesResource extends CrudResource<
-  PolicyRole,
-  PolicyRoleContent,
-  PolicyRoleListParams
+export class RolePolicyBindingsResource extends CrudResource<
+  RolePolicyBinding,
+  RolePolicyBindingContent,
+  RolePolicyBindingListParams
 > {
   constructor(http: Http) {
-    super(http, '/apis/v1/policy_roles');
+    super(http, '/apis/v1/role_policy_bindings');
   }
 
-  /** Attach a policy to a role — semantic alias for create. */
-  attach(policyId: string, roleId: string): Promise<Created> {
-    return this.create({ policy_id: policyId, role_id: roleId });
+  /** Bind a policy to a role — semantic alias for create. */
+  bind(roleId: string, policyId: string): Promise<Created> {
+    return this.create({ role_id: roleId, policy_id: policyId });
   }
 }
 
@@ -168,16 +168,6 @@ export class RoleAssignmentsResource extends CrudResource<
   }
 }
 
-export class RevocationsResource extends CrudResource<
-  Revocation,
-  RevocationContent,
-  RevocationListParams
-> {
-  constructor(http: Http) {
-    super(http, '/apis/v1/revocations');
-  }
-}
-
 export class OidcProvidersResource extends CrudResource<
   OidcProvider,
   OidcProviderContent,
@@ -194,6 +184,46 @@ export class AuditEventsResource {
 
   list(params?: AuditListParams): Promise<ListResult<AuditEvent>> {
     return this.http.get<ListResult<AuditEvent>>('/apis/v1/audit_events', toQuery(params));
+  }
+}
+
+/** Live refresh-token sessions — list/get/revoke only. */
+export class RefreshTokensResource {
+  constructor(private readonly http: Http) {}
+
+  list(params?: RefreshTokenListParams): Promise<ListResult<RefreshTokenSession>> {
+    return this.http.get<ListResult<RefreshTokenSession>>(
+      '/apis/v1/refresh_tokens',
+      toQuery(params),
+    );
+  }
+
+  get(id: string): Promise<RefreshTokenSession> {
+    return this.http.get<RefreshTokenSession>(`/apis/v1/refresh_tokens/${id}`);
+  }
+
+  remove(id: string): Promise<void> {
+    return this.http.delete(`/apis/v1/refresh_tokens/${id}`);
+  }
+}
+
+/** Federation STS sessions — list/get/revoke only. */
+export class StsSessionsResource {
+  constructor(private readonly http: Http) {}
+
+  list(params?: StsSessionListParams): Promise<ListResult<StsSession>> {
+    return this.http.get<ListResult<StsSession>>(
+      '/apis/v1/sts_sessions',
+      toQuery(params),
+    );
+  }
+
+  get(id: string): Promise<StsSession> {
+    return this.http.get<StsSession>(`/apis/v1/sts_sessions/${id}`);
+  }
+
+  remove(id: string): Promise<void> {
+    return this.http.delete(`/apis/v1/sts_sessions/${id}`);
   }
 }
 

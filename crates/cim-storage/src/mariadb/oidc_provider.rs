@@ -1,7 +1,6 @@
 use async_trait::async_trait;
 use sqlx::{types::Json, MySqlPool, Row};
 
-use cim_pim::Statement;
 use cim_slo::{errors, Result};
 
 use crate::{
@@ -37,14 +36,10 @@ impl Interface for OidcProviderImpl {
             ),
             None => None,
         };
-        let role_id = input
-            .role_id
-            .parse::<u64>()
-            .map_err(|err| errors::bad_request(&err))?;
         sqlx::query(
             r#"REPLACE INTO `oidc_provider`
-            (`id`,`account_id`,`name`,`issuer`,`jwks_uri`,`audience`,`trust_policy`,`role_id`)
-            VALUES(?,?,?,?,?,?,?,?);"#,
+            (`id`,`account_id`,`name`,`issuer`,`jwks_uri`,`audience`,`attrs`)
+            VALUES(?,?,?,?,?,?,?);"#,
         )
         .bind(id)
         .bind(account_id)
@@ -52,8 +47,7 @@ impl Interface for OidcProviderImpl {
         .bind(&input.issuer)
         .bind(&input.jwks_uri)
         .bind(&input.audience)
-        .bind(Json(&input.trust_policy))
-        .bind(role_id)
+        .bind(input.attrs.as_ref().map(Json))
         .execute(&self.pool)
         .await
         .map_err(errors::any)?;
@@ -86,7 +80,7 @@ impl Interface for OidcProviderImpl {
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
         let row = match sqlx::query(
-            r#"SELECT `id`,`account_id`,`name`,`issuer`,`jwks_uri`,`audience`,`trust_policy`,`role_id`,`created_at`,`updated_at`
+            r#"SELECT `id`,`account_id`,`name`,`issuer`,`jwks_uri`,`audience`,`attrs`,`created_at`,`updated_at`
                 FROM `oidc_provider`
                 WHERE id = ? AND `deleted` = 0;"#,
         )
@@ -113,14 +107,10 @@ impl Interface for OidcProviderImpl {
         output.issuer = row.try_get("issuer").map_err(errors::any)?;
         output.jwks_uri = row.try_get("jwks_uri").map_err(errors::any)?;
         output.audience = row.try_get("audience").map_err(errors::any)?;
-        output.trust_policy = row
-            .try_get::<Json<Vec<Statement>>, _>("trust_policy")
+        output.attrs = row
+            .try_get::<Option<Json<serde_json::Value>>, _>("attrs")
             .map_err(errors::any)?
-            .0;
-        output.role_id = row
-            .try_get::<u64, _>("role_id")
-            .map_err(errors::any)?
-            .to_string();
+            .map(|v| v.0);
         output.created_at = row.try_get("created_at").map_err(errors::any)?;
         output.updated_at = row.try_get("updated_at").map_err(errors::any)?;
         Ok(())
@@ -160,7 +150,7 @@ impl Interface for OidcProviderImpl {
         output.offset = opts.pagination.offset;
 
         let rows = sqlx::query(sqlx::AssertSqlSafe( format!(
-                r#"SELECT `id`,`account_id`,`name`,`issuer`,`jwks_uri`,`audience`,`trust_policy`,`role_id`,`created_at`,`updated_at`
+                r#"SELECT `id`,`account_id`,`name`,`issuer`,`jwks_uri`,`audience`,`attrs`,`created_at`,`updated_at`
                 FROM `oidc_provider`
                 WHERE {};"#,
                 wheres,
@@ -182,14 +172,10 @@ impl Interface for OidcProviderImpl {
                 issuer: row.try_get("issuer").map_err(errors::any)?,
                 jwks_uri: row.try_get("jwks_uri").map_err(errors::any)?,
                 audience: row.try_get("audience").map_err(errors::any)?,
-                trust_policy: row
-                    .try_get::<Json<Vec<Statement>>, _>("trust_policy")
+                attrs: row
+                    .try_get::<Option<Json<serde_json::Value>>, _>("attrs")
                     .map_err(errors::any)?
-                    .0,
-                role_id: row
-                    .try_get::<u64, _>("role_id")
-                    .map_err(errors::any)?
-                    .to_string(),
+                    .map(|v| v.0),
                 created_at: row.try_get("created_at").map_err(errors::any)?,
                 updated_at: row.try_get("updated_at").map_err(errors::any)?,
             });

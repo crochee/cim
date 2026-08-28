@@ -1,7 +1,7 @@
 use serde::Deserialize;
 
 use cim_slo::{errors, Result};
-use cim_storage::{AccountImpl, RevocationImpl};
+use cim_storage::AccountImpl;
 
 use crate::oidc::token::{self, Token};
 
@@ -49,17 +49,15 @@ fn split_list(value: &Option<String>, seps: &[char]) -> Vec<String> {
 /// new JWT for the same subject that can only be *more* restricted than
 /// the subject token — narrower account subtree, narrower permissions and
 /// a shorter life. No refresh token is issued for exchanged tokens.
-pub struct ExchangeGrant<'a, T, R, A> {
+pub struct ExchangeGrant<'a, T, A> {
     pub token_creator: &'a T,
-    pub revocation_store: &'a R,
     pub account_store: &'a A,
     pub default_ttl: i64,
 }
 
-impl<T, R, A> ExchangeGrant<'_, T, R, A>
+impl<T, A> ExchangeGrant<'_, T, A>
 where
     T: Token + Sync,
-    R: RevocationCheck + Sync,
     A: AccountChain + Sync,
 {
     pub async fn grant(
@@ -85,13 +83,9 @@ where
         if parent.exp <= now {
             return Err(errors::unauthorized());
         }
-        if self.revocation_store.check(&parent.jti, now).await? {
-            return Err(errors::forbidden("token has been revoked"));
-        }
         // Exchange narrows an existing token. The subject token MUST
-        // already carry a restriction — otherwise the call is a way
-        // to mint a fresh JWT with a new `jti` (sidestepping the old
-        // token's revocation status) without actually narrowing
+        // already carry a restriction — otherwise the call mints a
+        // fresh JWT with a new `jti` without actually narrowing
         // anything. Restricted tokens are the only kind worth
         // exchanging; the new token inherits `accounts`/`permissions`
         // from the parent when the caller doesn't override.
@@ -169,20 +163,6 @@ where
             scopes: None,
             issued_token_type: Some(TOKEN_TYPE_JWT.to_owned()),
         })
-    }
-}
-
-/// Revocation check seam so the grant stays unit-testable.
-#[async_trait::async_trait]
-pub trait RevocationCheck {
-    /// Ok(true) when the token id has an active revocation.
-    async fn check(&self, jti: &str, now: i64) -> Result<bool>;
-}
-
-#[async_trait::async_trait]
-impl RevocationCheck for RevocationImpl {
-    async fn check(&self, jti: &str, now: i64) -> Result<bool> {
-        self.is_revoked(jti, now).await
     }
 }
 

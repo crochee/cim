@@ -36,6 +36,7 @@ pub enum PrincipalType {
     User,
     Group,
     ServiceAccount,
+    OidcProvider,
 }
 
 impl PrincipalType {
@@ -44,6 +45,7 @@ impl PrincipalType {
             Self::User => 1,
             Self::Group => 2,
             Self::ServiceAccount => 3,
+            Self::OidcProvider => 5,
         }
     }
 }
@@ -62,6 +64,7 @@ impl TryFrom<u8> for PrincipalType {
             1 => Ok(Self::User),
             2 => Ok(Self::Group),
             3 => Ok(Self::ServiceAccount),
+            5 => Ok(Self::OidcProvider),
             _ => Err(()),
         }
     }

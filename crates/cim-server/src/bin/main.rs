@@ -96,6 +96,15 @@ async fn run_server(config: AppConfig) -> Result<()> {
     // the only driver.
     let app = Arc::new(App::new(store, config.clone())?);
 
+    // cim is itself an OIDC provider: register the self 'cim'
+    // oidc_provider row (idempotent) so /authorize, the end-user
+    // login page and federation resolution see it before serving.
+    cim_server::services::bootstrap::register_self_provider(&AppState(
+        app.clone(),
+    ))
+    .await
+    .context("could not register the self oidc provider")?;
+
     let router = AppRouter::build(AppState(app))
         .context("could not initialize application routes")?;
     let host = format!("[::]:{}", config.port);

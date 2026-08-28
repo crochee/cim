@@ -10,12 +10,19 @@ import {
 import { client, session } from '../sdk';
 import { isUnauthorized } from '@cim/sdk';
 import type { SessionState } from '@cim/sdk';
+import { exchangeAuthorizationCode } from './oidc';
 
 interface AuthContextValue {
   state: SessionState | undefined;
   ready: boolean;
-  login: (username: string, password: string, clientId: string, clientSecret: string) => Promise<void>;
   logout: () => Promise<void>;
+  /**
+   * Finish an authorization-code round-trip: exchange the callback
+   * code (PKCE) for tokens and adopt the session. Returns false when
+   * the state does not match a pending flow — the caller restarts
+   * login.
+   */
+  completeLogin: (code: string, state: string) => Promise<boolean>;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -40,17 +47,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // Global 401 sentinel: a dead refresh token (rotation reuse, server
   // restart) lands here via the transport's retry hook and drops the
-  // session, bouncing the user to the login page exactly once.
+  // session, bouncing the user to the server login page exactly once.
   useEffect(() => {
     const off = onUnauthorized(() => setState(undefined));
     return off;
   }, []);
 
-  const login = useCallback(
-    async (username: string, password: string, clientId: string, clientSecret: string) => {
-      session.setClientCredentials(clientId, clientSecret);
-      const next = await session.loginPassword(username, password);
-      setState(next);
+  const completeLogin = useCallback(
+    async (code: string, state: string): Promise<boolean> => {
+      const next = await exchangeAuthorizationCode(code, state);
+      if (next !== undefined) setState(next);
+      return next !== undefined;
     },
     [],
   );
@@ -61,8 +68,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ state, ready, login, logout }),
-    [state, ready, login, logout],
+    () => ({ state, ready, logout, completeLogin }),
+    [state, ready, logout, completeLogin],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
@@ -91,11 +98,13 @@ export function onUnauthorized(listener: () => void): () => void {
 export async function withAuth<T>(operation: () => Promise<T>): Promise<T> {
   try {
     return await operation();
-  } catch (err) {
-    if (isUnauthorized(err)) {
-      unauthorizedListeners.forEach((l) => l());
+  } catch (cause) {
+    if (isUnauthorized(cause)) {
+      for (const listener of unauthorizedListeners) {
+        listener();
+      }
     }
-    throw err;
+    throw cause;
   }
 }
 

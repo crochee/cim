@@ -17,9 +17,17 @@ validator = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 jsonwebkey = { workspace = true }
-sqlx = { workspace = true }
+sqlx = { workspace = true, optional = true }
 rand = { workspace = true }
 utoipa = { workspace = true }
+
+[features]
+# `mariadb` is the server-side persistence backend. The `cim-client`
+# SDK only consumes the data model (User, Role, …) so it builds with
+# `--no-default-features` and skips sqlx entirely. `cim-server`
+# enables `mariadb` by default.
+default = ["mariadb"]
+mariadb = ["dep:sqlx"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }

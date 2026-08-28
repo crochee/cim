@@ -2,22 +2,22 @@ pub mod account;
 pub mod audit_event;
 pub mod authcode;
 pub mod authrequest;
-pub mod client;
 pub mod convert;
 pub mod group;
 pub mod group_user;
 pub mod key;
+#[cfg(feature = "mariadb")]
 mod mariadb;
 mod model;
 pub mod offlinesession;
 pub mod oidc_provider;
 pub mod policy;
-pub mod policy_role;
+#[cfg(feature = "mariadb")]
 mod pool;
 pub mod refresh_token;
-pub mod revocation;
 pub mod role;
 pub mod role_assignment;
+pub mod role_policy_binding;
 pub mod service_account;
 pub mod sts_session;
 pub mod user;
@@ -25,12 +25,16 @@ mod watch;
 
 use async_trait::async_trait;
 use cim_watch::{WatchGuard, Watcher};
+#[cfg(feature = "mariadb")]
+pub use mariadb::*;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use cim_slo::Result;
-
+#[cfg(feature = "mariadb")]
+#[allow(unused_imports)]
 pub use mariadb::*;
 pub use model::{Claim, ClaimOpts, List, Pagination, ID};
+#[cfg(feature = "mariadb")]
 pub use pool::connection_manager;
 pub use watch::WatchStore;
 

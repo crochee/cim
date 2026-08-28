@@ -72,8 +72,8 @@ impl AppRouter {
         // trace_id/span_id fields it records land on the span and on
         // every log line emitted under it.
         let api = Router::new()
-            .merge(oidc::op::new_router(state.clone()))
-            .merge(oidc::eu::new_router(state.clone()))
+            .merge(oidc::provider::new_router(state.clone()))
+            .merge(oidc::end_user::new_router(state.clone()))
             .merge(oidc::revoke::new_router(state.clone()))
             .merge(authz::check::new_router(state.clone()))
             // internal STS endpoint (service-to-service)
@@ -82,18 +82,20 @@ impl AppRouter {
                 "/apis/v1",
                 Router::new()
                     .merge(authz::policies::new_router(state.clone()))
-                    .merge(authz::policy_roles::new_router(state.clone()))
                     .merge(authz::role_assignments::new_router(state.clone()))
                     .merge(authz::audit::new_router(state.clone()))
-                    .merge(identity::users::new_router(state.clone()))
+                    .merge(authz::role_policy_bindings::new_router(
+                        state.clone(),
+                    ))
                     .merge(authz::roles::new_router(state.clone()))
                     .merge(identity::group_users::new_router(state.clone()))
                     .merge(identity::groups::new_router(state.clone()))
                     .merge(identity::accounts::new_router(state.clone()))
+                    .merge(identity::users::new_router(state.clone()))
                     .merge(identity::service_accounts::new_router(
                         state.clone(),
                     ))
-                    .merge(sts::revocations::new_router(state.clone()))
+                    .merge(sts::sessions::new_router(state.clone()))
                     .merge(sts::oidc_providers::new_router(state.clone())),
             )
             // Innermost: extract/mint the W3C trace context and stamp

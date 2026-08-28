@@ -20,9 +20,10 @@ crates/cim-server/src/
 ├── api/              # HTTP controllers, grouped by domain
 │   ├── identity/     #   accounts, users, groups, service_accounts
 │   ├── authz/        #   policies, policy_roles, roles, role_assignments, check, audit
-│   └── sts/          #   revocations, oidc_providers, internal token
-├── oidc/             # the OIDC provider: flows, grants, connectors, keys
-│   ├── op.rs / eu.rs #   discovery/authorize/token/userinfo, login pages
+│   └── sts/          #   sessions, oidc_providers, internal token
+├── oidc/             # the OIDC provider: flows, grants, keys
+│   ├── provider.rs   #   discovery/authorize/token/userinfo
+│   ├── end_user.rs   #   self login pages (/login, /callback)
 │   └── token/        #   code, refresh, password, exchange, client_credentials
 ├── services/         # domain logic (no HTTP)
 │   ├── bootstrap.rs  #   platform bootstrap
@@ -45,7 +46,7 @@ frontend/cim-web/     # management console (Vite + React 19 + TS), uses @cim/sdk
 
 | Entity | Purpose |
 | :--- | :--- |
-| **Account** | Tenant container; hierarchical (`parent_id`), billing/isolation boundary. |
+| **Account** | Tenant container; flat (no parent tree), billing/isolation boundary. |
 | **User** | Human; `status` (enable/disable), argon2 password, `attrs` (ABAC subject attributes). |
 | **Group** | Batch role assignment for users. |
 | **ServiceAccount** | Machine identity; argon2-hashed secret with `credential_version`, rotated via PUT. |
@@ -100,10 +101,15 @@ caller-supplied values. Default deny; explicit `Deny` overrides.
 | STS session token + AK/SK | `sts_ttl` 1h (1-12h) | federation only |
 | Internal service token | `internal_token_ttl` 30min | service accounts |
 
-All issued tokens carry a unique `jti`; `POST /apis/v1/revocations`
-kills any of them (checked at verification). Password and refresh
-grant tokens self-aud to the calling OAuth client so resource servers
-can reject cross-client replay.
+All refresh tokens carry a `revoked_at` column; revocation lives on
+the refresh-token row itself — `DELETE /apis/v1/refresh_tokens/{id}`
+(session admin) or RFC 7009 `POST /revoke` stamp it, and the refresh
+grant rejects revoked rows. Access tokens are short-lived JWTs with no
+server-side kill switch and die at their own expiry. The OAuth client
+registry is retired: human grants (password / refresh / authorization
+code) authenticate the user alone, machine credentials authenticate a
+`service_account` (client_credentials grant and `/v1/internal/token`),
+and the console/CLI log in with the bootstrap user id + password.
 
 ## Audit
 
@@ -189,7 +195,7 @@ TypeScript** on `@cim/sdk`, styled with a "Linear restrained" token
 theme (Inter/JetBrains Mono, hairline borders, white cards) shared
 with the synthia family of consoles. Sidebar groups: Identity
 (accounts/users/groups/service accounts), Access (roles/policies/
-assignments), Security (audit/revocations/federation).
+assignments), Security (audit/sessions/federation).
 
 Both frontend projects live under `frontend/` (npm workspaces), and
 the console consumes the SDK as a plain library dependency — see

@@ -4,7 +4,7 @@
 //!
 //! - [`identity`]: accounts, users, groups, service accounts
 //! - [`authz`]: policies, roles, role assignments, the `/authz` check
-//! - [`sts`]: token revocations, OIDC provider trust, internal tokens
+//! - [`sts`]: session admin, OIDC provider trust, internal tokens
 
 pub mod authz;
 pub mod identity;

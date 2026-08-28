@@ -51,8 +51,10 @@ impl Interface for PolicyImpl {
             .id
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
+        // A policy in use by any role (m:n on `role_policy_binding`)
+        // cannot be deleted — the PDP would silently lose statements.
         if sqlx::query(
-            r#"SELECT COUNT(*) as count FROM `policy_role` WHERE `policy_id` = ? AND `deleted` = 0"#,
+            r#"SELECT COUNT(*) as count FROM `role_policy_binding` WHERE `policy_id` = ? AND `deleted` = 0"#,
         )
         .bind(id)
         .fetch_one(&self.pool)
@@ -220,7 +222,7 @@ fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
         }
         let group_id_u64: u64 =
             group_id.parse().map_err(|err| errors::bad_request(&err))?;
-        wheres.push_str(format!(r#"`id` IN (SELECT `policy_id` FROM `policy_role` pr JOIN `role_assignment` ra ON ra.`role_id` = pr.`role_id` WHERE ra.`principal_type` = 2 AND ra.`principal_id` = {} AND ra.`deleted` = 0 AND pr.`deleted` = 0)"#,
+        wheres.push_str(format!(r#"`id` IN (SELECT `policy_id` FROM `role_policy_binding` rpb WHERE rpb.`role_id` IN (SELECT `role_id` FROM `role_assignment` WHERE `principal_type` = 2 AND `principal_id` = {} AND `deleted` = 0) AND rpb.`deleted` = 0)"#,
             group_id_u64).as_str());
     };
     if let Some(user_id) = &opts.user_id {
@@ -229,7 +231,7 @@ fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
         }
         let user_id_u64: u64 =
             user_id.parse().map_err(|err| errors::bad_request(&err))?;
-        wheres.push_str(format!(r#"`id` IN (SELECT `policy_id` FROM `policy_role` pr JOIN `role_assignment` ra ON ra.`role_id` = pr.`role_id` WHERE ra.`principal_type` = 1 AND ra.`principal_id` = {} AND ra.`deleted` = 0 AND pr.`deleted` = 0)"#,
+        wheres.push_str(format!(r#"`id` IN (SELECT `policy_id` FROM `role_policy_binding` rpb WHERE rpb.`role_id` IN (SELECT `role_id` FROM `role_assignment` WHERE `principal_type` = 1 AND `principal_id` = {} AND `deleted` = 0) AND rpb.`deleted` = 0)"#,
             user_id_u64).as_str());
     };
     if let Some(role_id) = &opts.role_id {
@@ -238,7 +240,7 @@ fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
         }
         let role_id_u64: u64 =
             role_id.parse().map_err(|err| errors::bad_request(&err))?;
-        wheres.push_str(format!(r#"`id` IN (SELECT `policy_id` FROM `policy_role` WHERE `role_id` = {} AND `deleted` = 0)"#,
+        wheres.push_str(format!(r#"`id` IN (SELECT `policy_id` FROM `role_policy_binding` WHERE `role_id` = {} AND `deleted` = 0)"#,
             role_id_u64).as_str());
     }
     Ok(())
@@ -256,10 +258,10 @@ impl StatementStore for PolicyImpl {
     /// target account's chain (a3s downward propagation). Assignment
     /// conditions are ANDed into each statement they unlocked.
     async fn get_statement(&self, req: &Request) -> Result<Vec<Statement>> {
-        // a3s-style downward propagation: when the request targets an
-        // account (context `account_id`), only policies attached to that
-        // account, one of its ancestors, or globally (account_id IS NULL)
-        // apply. Policies can never affect sibling or parent accounts.
+        // Accounts are flat: when the request targets an account
+        // (context `account_id`), only policies attached to that
+        // account or globally (account_id IS NULL) apply. Sibling
+        // accounts are never affected.
         let mut chain: Vec<u64> = Vec::new();
         if let Some(v) = req
             .context
@@ -269,35 +271,16 @@ impl StatementStore for PolicyImpl {
             // An empty account id carries no scoping information (e.g.
             // a federated principal without a home account): treat it
             // as absent so only global policies apply instead of
-            // failing the whole evaluation.
+            // failing the whole evaluation. Accounts are flat: the
+            // scoping set is the account itself whether or not the row
+            // exists (an unknown account still matches policies
+            // attached to that id, plus global ones).
             let account_id: String =
                 serde_json::from_str(v.get()).map_err(errors::any)?;
             let id = account_id
                 .parse::<u64>()
                 .map_err(|err| errors::bad_request(&err))?;
-            let rows = sqlx::query(
-                r#"WITH RECURSIVE `chain` AS (
-                    SELECT `id`, `parent_id` FROM `account` WHERE `id` = ? AND `deleted` = 0
-                    UNION ALL
-                    SELECT a.`id`, a.`parent_id` FROM `account` a
-                    INNER JOIN `chain` c ON a.`id` = c.`parent_id`
-                    WHERE a.`deleted` = 0
-                )
-                SELECT `id` FROM `chain`;"#,
-            )
-            .bind(id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(errors::any)?;
-            chain = rows
-                .iter()
-                .map(|row| row.try_get::<u64, _>("id").map_err(errors::any))
-                .collect::<std::result::Result<Vec<u64>, _>>()?;
-            if chain.is_empty() {
-                // Unknown account: only policies attached to the id
-                // itself (if any) plus global ones apply.
-                chain.push(id);
-            }
+            chain.push(id);
         }
 
         // Roles granted by the token itself (federation / STS).
@@ -347,7 +330,9 @@ impl StatementStore for PolicyImpl {
             r#"
             )
             t1
-            INNER JOIN `policy_role` t2 ON t1.`role_id` = t2.`role_id` AND t2.`deleted` = 0
+            INNER JOIN `role_policy_binding` t2
+                ON t2.`role_id` = t1.`role_id`
+               AND t2.`deleted` = 0
             INNER JOIN `policy` t3 ON t2.`policy_id` = t3.`id`
             WHERE t3.`deleted` = 0"#,
         );

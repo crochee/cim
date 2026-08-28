@@ -75,18 +75,6 @@ pub fn cli() -> Command {
                         .value_name("PASS")
                         .env("CIM_PASSWORD")
                         .help("Omit to be prompted (hidden input)"),
-                )
-                .arg(
-                    Arg::new("client_id")
-                        .long("client-id")
-                        .value_name("ID")
-                        .env("CIM_CLIENT_ID"),
-                )
-                .arg(
-                    Arg::new("client_secret")
-                        .long("client-secret")
-                        .value_name("SECRET")
-                        .env("CIM_CLIENT_SECRET"),
                 ),
         )
         .subcommand(Command::new("logout").about("Drop the stored session"))
@@ -104,7 +92,6 @@ pub fn cli() -> Command {
         .subcommand(crud_command("policies", "Policies"))
         .subcommand(crud_command("policy-roles", "Policy ↔ role bindings"))
         .subcommand(crud_command("role-assignments", "Role ↔ principal assignments"))
-        .subcommand(crud_command("revocations", "Token revocations (kill by jti)"))
         .subcommand(crud_command("oidc-providers", "Federated OIDC providers"))
         .subcommand(
             Command::new("audit")
@@ -196,10 +183,10 @@ pub fn cli() -> Command {
                 .arg(body_arg("file", "JSON body file ('-' for stdin)")),
         )
         .subcommand(
-            Command::new("attach")
-                .about("Attach a policy to a role")
-                .arg(Arg::new("policy_id").required(true))
-                .arg(Arg::new("role_id").required(true)),
+            Command::new("bind")
+                .about("Bind a policy to a role")
+                .arg(Arg::new("role_id").required(true))
+                .arg(Arg::new("policy_id").required(true)),
         )
         .subcommand(
             Command::new("assign")
@@ -212,18 +199,6 @@ pub fn cli() -> Command {
                         .value_parser(["User", "Group", "ServiceAccount"])
                         .default_value("User"),
                 ),
-        )
-        .subcommand(
-            Command::new("revoke")
-                .about("Revoke a token by jti")
-                .arg(Arg::new("token_id").required(true))
-                .arg(
-                    Arg::new("expiration")
-                        .long("expiration")
-                        .value_name("UNIX_SECS")
-                        .help("Default: now + 24h"),
-                )
-                .arg(Arg::new("desc").long("desc")),
         )
         .subcommand(Command::new("completion").about("Print shell completion script hints"))
 }
@@ -483,13 +458,13 @@ async fn dispatch_command(
             output::print_json(&serde_json::to_value(&rotation)?);
             Ok(())
         }
-        "attach" => {
-            let sub = matches.subcommand_matches("attach").unwrap();
+        "bind" => {
+            let sub = matches.subcommand_matches("bind").unwrap();
             let created = client
-                .policy_roles()
-                .attach(
-                    sub.get_one::<String>("policy_id").unwrap(),
+                .role_policy_bindings()
+                .bind(
                     sub.get_one::<String>("role_id").unwrap(),
+                    sub.get_one::<String>("policy_id").unwrap(),
                 )
                 .await
                 .map_err(|err| anyhow::anyhow!("{err}"))?;
@@ -513,27 +488,6 @@ async fn dispatch_command(
                     principal_type,
                     sub.get_one::<String>("principal_id").unwrap(),
                 )
-                .await
-                .map_err(|err| anyhow::anyhow!("{err}"))?;
-            output::print_json(&serde_json::to_value(&created)?);
-            Ok(())
-        }
-        "revoke" => {
-            let sub = matches.subcommand_matches("revoke").unwrap();
-            let expiration = sub
-                .get_one::<String>("expiration")
-                .and_then(|value| value.parse::<i64>().ok())
-                .unwrap_or_else(|| config::now_unix() + 86_400);
-            let created = client
-                .revocations()
-                .create(cim_client::RevocationContent {
-                    token_id: sub
-                        .get_one::<String>("token_id")
-                        .unwrap()
-                        .clone(),
-                    expiration,
-                    desc: sub.get_one::<String>("desc").cloned(),
-                })
                 .await
                 .map_err(|err| anyhow::anyhow!("{err}"))?;
             output::print_json(&serde_json::to_value(&created)?);
@@ -569,40 +523,18 @@ async fn login(matches: &clap::ArgMatches) -> Result<()> {
         None => rpassword::prompt_password("password: ")?,
     };
 
-    let client_id = matches
-        .get_one::<String>("client_id")
-        .cloned()
-        .or_else(|| config.effective_client_id());
-    let client_secret = matches
-        .get_one::<String>("client_secret")
-        .cloned()
-        .or_else(|| config.effective_client_secret());
-
-    // Every cim grant is confidential-client-only: a login without
-    // the console client pair can never succeed, so fail fast with
-    // actionable guidance instead of letting the server reject it.
-    let client_id = client_id.ok_or_else(|| {
-        anyhow::anyhow!(
-            "--client-id is required (or set CIM_CLIENT_ID, or configure \
-             it once via a previous `cim login`)"
-        )
-    })?;
-    let client_secret = client_secret.ok_or_else(|| {
-        anyhow::anyhow!(
-            "--client-secret is required (or set CIM_CLIENT_SECRET, or \
-             configure it once via a previous `cim login`)"
-        )
-    })?;
-    let session = SessionManager::new(&server, &client_id, &client_secret)
-        .map_err(|err| anyhow::anyhow!("{err}"))?;
+    // The OAuth client registry is retired: the password grant
+    // authenticates the user alone, so no client pair is needed.
+    let session =
+        SessionManager::new(&server).map_err(|err| anyhow::anyhow!("{err}"))?;
     let state = session
         .login_password(&username, &password)
         .await
         .map_err(|err| anyhow::anyhow!("login failed: {err}"))?;
 
     config.server = server;
-    config.client_id = Some(client_id);
-    config.client_secret = Some(client_secret);
+    config.client_id = None;
+    config.client_secret = None;
     config.session = Some(stored_session(state));
     config::save(&config)?;
 
@@ -650,23 +582,10 @@ async fn connected_client(
 ) -> Result<(CimClient, Arc<SessionManager>, crate::config::Config)> {
     let config = config::load()?;
     let server = config.effective_server();
-    // The stored config must carry the console client pair: every
-    // grant (including refresh) is confidential-client-only now.
-    let client_id = config.effective_client_id().ok_or_else(|| {
-        anyhow::anyhow!(
-            "no console client configured — run `cim login --server {server} \
-             --client-id ID --client-secret SECRET` first"
-        )
-    })?;
-    let client_secret = config.effective_client_secret().ok_or_else(|| {
-        anyhow::anyhow!(
-            "console client secret missing — re-run `cim login` with both \
-             --client-id and --client-secret"
-        )
-    })?;
+    // The OAuth client registry is retired: sessions authenticate the
+    // user alone, so no client pair rides on the manager.
     let session = Arc::new(
-        SessionManager::new(&server, &client_id, &client_secret)
-            .map_err(|err| anyhow::anyhow!("{err}"))?,
+        SessionManager::new(&server).map_err(|err| anyhow::anyhow!("{err}"))?,
     );
     if let Some(state) = config.to_session_state() {
         session.restore(state).await;

@@ -133,12 +133,12 @@ crud_resource!(
     "/apis/v1/policies"
 );
 crud_resource!(
-    /// Policy ↔ role bindings.
-    PolicyRoles,
-    PolicyRole,
-    PolicyRoleContent,
-    PolicyRoleListParams,
-    "/apis/v1/policy_roles"
+    /// Role ↔ policy bindings.
+    RolePolicyBindings,
+    RolePolicyBinding,
+    RolePolicyBindingContent,
+    RolePolicyBindingListParams,
+    "/apis/v1/role_policy_bindings"
 );
 crud_resource!(
     /// Role ↔ principal bindings with optional conditions.
@@ -147,14 +147,6 @@ crud_resource!(
     RoleAssignmentContent,
     RoleAssignmentListParams,
     "/apis/v1/role_assignments"
-);
-crud_resource!(
-    /// Token kill-switch entries by `jti`.
-    Revocations,
-    Revocation,
-    RevocationContent,
-    RevocationListParams,
-    "/apis/v1/revocations"
 );
 crud_resource!(
     /// External OIDC IdP trust entries for federation.
@@ -177,22 +169,21 @@ impl ServiceAccounts<'_> {
         self.client.put_json(&path, &content).await
     }
 }
-
-impl PolicyRoles<'_> {
-    /// Attach a policy to a role — semantic alias for [`create`](Self::create).
-    pub async fn attach(
+impl RolePolicyBindings<'_> {
+    /// Bind a policy to a role — semantic alias for [`create`](Self::create).
+    pub async fn bind(
         &self,
-        policy_id: &str,
         role_id: &str,
+        policy_id: &str,
     ) -> Result<Created> {
-        self.create(PolicyRoleContent {
-            policy_id: policy_id.to_string(),
+        self.create(RolePolicyBindingContent {
             role_id: role_id.to_string(),
+            policy_id: policy_id.to_string(),
+            ..Default::default()
         })
         .await
     }
 }
-
 impl RoleAssignments<'_> {
     /// Assign a role to a principal — semantic alias for [`create`](Self::create).
     pub async fn assign(

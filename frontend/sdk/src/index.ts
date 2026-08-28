@@ -10,6 +10,7 @@ export { TokenEndpoint, UserInfoEndpoint } from './tokens.js';
 export type {
   ClientCredentials,
   PasswordGrantInput,
+  AuthorizationCodeGrantInput,
   RefreshGrantInput,
 } from './tokens.js';
 export { watchCollection } from './watch.js';
@@ -22,10 +23,10 @@ export {
   ServiceAccountsResource,
   RolesResource,
   PoliciesResource,
-  PolicyRolesResource,
+  RolePolicyBindingsResource,
   RoleAssignmentsResource,
-  AuditEventsResource,
-  RevocationsResource,
   OidcProvidersResource,
+  RefreshTokensResource,
+  StsSessionsResource,
 } from './resources.js';
 export * from './types.js';

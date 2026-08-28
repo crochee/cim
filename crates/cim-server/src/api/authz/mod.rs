@@ -4,6 +4,6 @@
 pub mod audit;
 pub mod check;
 pub mod policies;
-pub mod policy_roles;
 pub mod role_assignments;
+pub mod role_policy_bindings;
 pub mod roles;

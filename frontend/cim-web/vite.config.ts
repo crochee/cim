@@ -13,11 +13,22 @@ export default defineConfig({
     port: 3000,
     proxy: {
       // Management API + OAuth token endpoint + authz check: everything
-      // the console calls on the backend, proxied to avoid CORS.
+      // the console calls on the backend, proxied to avoid CORS. The
+      // OIDC login surface (/authorize, /login, /callback, /static) is
+      // proxied too so the browser's redirect round-trip stays on the
+      // dev origin (localhost:3000), which the backend accepts via
+      // ALLOW_LOCALHOST_REDIRECT. The console's own /console/callback
+      // is deliberately NOT proxied — it is SPA territory.
       '/apis': BACKEND_TARGET,
       '/token': BACKEND_TARGET,
       '/authz': BACKEND_TARGET,
       '/userinfo': BACKEND_TARGET,
+      '/authorize': BACKEND_TARGET,
+      '/login': BACKEND_TARGET,
+      '/callback': BACKEND_TARGET,
+      '/static': BACKEND_TARGET,
+      '/.well-known': BACKEND_TARGET,
+      '/jwks': BACKEND_TARGET,
     },
   },
   build: {

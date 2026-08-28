@@ -117,30 +117,29 @@ echo "== 启动后端 (cargo run -p cim-server, 端口 ${SERVER_PORT}) =="
 setsid env \
     DATABASE_URL="${DATABASE_URL}" \
     RUN_MIGRATIONS=true \
+    CIM_MIGRATIONS_DIR="${ROOT}/crates/cim-storage/migrations" \
     CORS_ORIGIN="${CORS_ORIGIN}" \
     PORT="${SERVER_PORT}" \
+    ALLOW_LOCALHOST_REDIRECT=true \
     cargo run -p cim-server >"${LOG_DIR}/server.log" 2>&1 &
 SERVER_PID=$!
 wait_port 127.0.0.1 "${SERVER_PORT}" server
 echo "   后端就绪: http://localhost:${SERVER_PORT}  (/livez /readyz /metrics)"
 
 # ---- 2.5 初始管理员 (首次启动自动引导) ----
-# 无账号 POST /apis/v1/users 即平台引导: 创建平台账号 + 管理员 + OAuth client,
-# 响应返回 {id, client_id, client_secret}。已有账号时返回无 `id` 的错误 → 跳过。
+# 无账号 POST /apis/v1/users 即平台引导: 创建平台账号 + 管理员,
+# 响应返回 {id}。已有账号时返回无 `id` 的错误 → 跳过。
+# (OAuth client registry 已退役: 控制台/CLI 用 用户id+密码 登录。)
 echo "== 检查平台初始化 =="
 BOOTSTRAP_RESP=$(curl -s -X POST "http://127.0.0.1:${SERVER_PORT}/apis/v1/users" \
     -H 'Content-Type: application/json' \
     -d "{\"desc\":\"platform admin\",\"password\":\"${ADMIN_PASSWORD}\",\"email\":\"${ADMIN_EMAIL}\",\"name\":\"${ADMIN_NAME}\"}")
 ADMIN_ID=$(printf '%s' "${BOOTSTRAP_RESP}" | jq -r '.id // empty' 2>/dev/null)
 if [[ -n "${ADMIN_ID}" ]]; then
-    ADMIN_CLIENT_ID=$(printf '%s' "${BOOTSTRAP_RESP}" | jq -r '.client_id // empty')
-    ADMIN_CLIENT_SECRET=$(printf '%s' "${BOOTSTRAP_RESP}" | jq -r '.client_secret // empty')
     cat >"${LOG_DIR}/admin.txt" <<EOF
 cim 初始管理员凭据 (控制台登录用)
   账号 (user id):  ${ADMIN_ID}
   密码:            ${ADMIN_PASSWORD}
-  OAuth client id:     ${ADMIN_CLIENT_ID}
-  OAuth client secret: ${ADMIN_CLIENT_SECRET}
 EOF
     echo "   已创建初始管理员, 凭据已保存到 ${LOG_DIR}/admin.txt"
 else
@@ -182,8 +181,6 @@ if [[ -n "${ADMIN_ID}" ]]; then
   ── 初始管理员 (登录控制台用) ──
      账号 (user id):  ${ADMIN_ID}
      密码:            ${ADMIN_PASSWORD}
-     OAuth client id:     ${ADMIN_CLIENT_ID}
-     OAuth client secret: ${ADMIN_CLIENT_SECRET}
      已保存: ${LOG_DIR}/admin.txt
 EOF
 fi

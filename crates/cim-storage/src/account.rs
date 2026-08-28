@@ -4,15 +4,14 @@ use validator::Validate;
 
 use crate::Pagination;
 
-/// A cloud tenant account. Accounts form a tree (`parent_id` NULL = root
-/// tenant). Policies attached to an account apply to it and all children,
-/// mirroring a3s namespace authorizations.
+/// A cloud tenant account. Accounts are flat tenant containers — there
+/// is no parent/child hierarchy, so every account is a root tenant and
+/// policies attached to it apply only to it.
 #[derive(
     Debug, Default, Deserialize, Serialize, PartialEq, Clone, utoipa::ToSchema,
 )]
 pub struct Account {
     pub id: String,
-    pub parent_id: Option<String>,
     pub name: String,
     pub desc: String,
     pub created_at: NaiveDateTime,
@@ -25,16 +24,12 @@ pub struct Content {
     pub name: String,
     #[validate(length(min = 1, max = 255))]
     pub desc: String,
-    #[validate(length(min = 1))]
-    pub parent_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Validate)]
 pub struct ListParams {
     #[validate(length(min = 1))]
     pub id: Option<String>,
-    #[validate(length(min = 1))]
-    pub parent_id: Option<String>,
     #[validate(length(min = 1))]
     pub name: Option<String>,
     #[serde(flatten)]

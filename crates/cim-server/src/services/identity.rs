@@ -1,8 +1,8 @@
 use cim_pim::{Effect, Statement};
 use cim_slo::{errors, next_id, Result};
 use cim_storage::{
-    account, group, group_user, policy, policy_role, role, role_assignment,
-    user, Interface, WatchInterface,
+    account, group, group_user, policy, role, role_assignment,
+    role_policy_binding, user, WatchInterface,
 };
 use serde::Deserialize;
 use validator::Validate;
@@ -28,28 +28,43 @@ pub struct CreateContent {
     pub name: String,
     #[validate(length(min = 1, max = 255))]
     pub desc: String,
-    #[validate(length(min = 1))]
-    pub parent_id: Option<String>,
-    #[validate(nested)]
+    /// Optional admin user payload. When omitted, an admin user is
+    /// still bootstrapped with id == account_id and a random secret —
+    /// every tenant starts with a usable administrator.
     pub admin: Option<AdminContent>,
+    /// Optional override for the admin password. Used by platform
+    /// bootstrap where `admin` is skipped.
+    #[serde(skip)]
+    pub admin_password: Option<String>,
 }
 
 #[derive(Debug, serde::Serialize)]
 pub struct Created {
     pub id: String,
+    /// Always present: the same-id admin user bootstrapped with the
+    /// account. May carry a freshly-minted secret for the operator to
+    /// capture once.
+    pub admin_id: String,
+    /// Plaintext password of the bootstrapped admin user, returned
+    /// only on creation. Never persisted and never returned again.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub admin_id: Option<String>,
+    pub admin_password: Option<String>,
 }
 
 fn check_password(password: &str) -> Result<(), validator::ValidationError> {
     cim_slo::regexp::check_password(password)
 }
 
+fn gen_password() -> String {
+    use rand::distr::Alphanumeric;
+    use rand::distr::SampleString;
+    Alphanumeric.sample_string(&mut rand::rng(), 24)
+}
+
 /// Provisions the admin skeleton shared by platform bootstrap and
 /// tenant creation: Admin group + membership, an allow-all admin role,
-/// its policy (`policy_account_id` None = platform-global, Some =
-/// subtree-scoped), the policy-role binding and the group role
-/// assignment.
+/// its policy, the role<->policy binding on the dedicated
+/// `role_policy_binding` table, and the user role assignment.
 pub(crate) async fn provision_admin(
     app: &AppState,
     scope: &str,
@@ -80,7 +95,6 @@ pub(crate) async fn provision_admin(
         })
         .await?;
 
-    // Role discipline: policy -> role -> Admin group.
     let role_name = match scope {
         "platform" => "PlatformAdmin",
         _ => "AccountAdmin",
@@ -117,13 +131,18 @@ pub(crate) async fn provision_admin(
         })
         .await?;
 
-    let policy_role_id = next_id().map_err(errors::any)?;
+    // Role <-> policy binding: written via the dedicated
+    // `role_policy_binding` table. The PDP unions the statements of
+    // every policy bound to a role when evaluating requests.
+    let role_policy_id = next_id().map_err(errors::any)?;
     app.store
-        .policy_role
-        .create(&policy_role::PolicyRole {
-            id: policy_role_id.to_string(),
-            policy_id: policy_id.to_string(),
+        .role_policy_binding
+        .create(&role_policy_binding::RolePolicyBinding {
+            id: role_policy_id.to_string(),
+            account_id: account_id.to_owned(),
             role_id: role_id.to_string(),
+            policy_id: policy_id.to_string(),
+            condition: None,
             ..Default::default()
         })
         .await?;
@@ -143,58 +162,59 @@ pub(crate) async fn provision_admin(
     Ok(())
 }
 
-/// Creates a tenant account, optionally provisioning its administrator
-/// user and a subtree-scoped admin policy in one call. The admin policy
-/// is attached to the new account, so — a3s style — it only ever applies
-/// inside that account subtree.
+/// Creates a tenant account. The new tenant is bootstrapped in one
+/// transaction:
+///
+///   1. the `account` row,
+///   2. a `user` row whose `id` equals `account_id` (same-id),
+///   3. a default `role` (`AccountAdmin`) bound to a freshly created
+///      admin `policy` via the `role_policy_binding` m:n table,
+///   4. the admin user is bound to that role via
+///      `role_assignment(principal_type=Group)` (the Admin group is
+///      attached to the role, and the user is a group member, so the
+///      role assignment reaches the user transitively).
+///
+/// The admin user payload is optional — when omitted, a random
+/// password is generated and returned to the caller exactly once.
 pub async fn create_account(
     app: AppState,
     input: CreateContent,
 ) -> Result<Created> {
-    if let Some(parent_id) = &input.parent_id {
-        let mut parent = account::Account {
-            id: parent_id.clone(),
-            ..Default::default()
-        };
-        app.store.account.get(&mut parent).await?;
-    }
-
     let account_id = next_id().map_err(errors::any)?;
     app.store
         .account
         .create(&account::Account {
             id: account_id.to_string(),
-            parent_id: input.parent_id.clone(),
             name: input.name,
             desc: input.desc,
             ..Default::default()
         })
         .await?;
 
-    let Some(admin) = input.admin else {
-        return Ok(Created {
-            id: account_id.to_string(),
-            admin_id: None,
-        });
+    // Same-id admin user — every account gets an admin user whether
+    // the caller provided one or not.
+    let user_id = account_id;
+    let (admin_desc, admin_password) = match input.admin {
+        Some(admin) => (admin.desc, admin.password),
+        None => (
+            "tenant admin".to_owned(),
+            input.admin_password.unwrap_or_else(gen_password),
+        ),
     };
-
-    let user_id = next_id().map_err(errors::any)?;
     app.store
         .user
         .create(&user::User {
             id: user_id.to_string(),
             account_id: account_id.to_string(),
-            desc: admin.desc,
-            claim: admin.claim,
+            desc: admin_desc,
+            claim: cim_storage::ClaimOpts::default(),
             secret: None,
-            password: Some(admin.password),
+            password: Some(admin_password.clone()),
             status: 1,
             ..Default::default()
         })
         .await?;
 
-    // Role discipline: policy attached to the account (a3s downward
-    // propagation) -> account-admin role -> Admin group.
     provision_admin(
         &app,
         "account",
@@ -206,6 +226,7 @@ pub async fn create_account(
 
     Ok(Created {
         id: account_id.to_string(),
-        admin_id: Some(user_id.to_string()),
+        admin_id: user_id.to_string(),
+        admin_password: Some(admin_password),
     })
 }

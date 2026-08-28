@@ -24,13 +24,6 @@ export interface SessionOptions {
     baseUrl: string;
     /** Injectable fetch (tests, proxies). */
     fetch?: typeof fetch;
-    /**
-     * OAuth client credentials identifying the console/CLI/etc. itself.
-     * Both halves are required — the server's password / refresh grants
-     * are confidential-client-only.
-     */
-    clientId: string;
-    clientSecret: string;
     store?: SessionStore;
     /** Refresh this many ms before actual expiry. Default 30s. */
     refreshMarginMs?: number;
@@ -38,25 +31,18 @@ export interface SessionOptions {
     onStateChange?: ((state: SessionState | undefined) => void) | undefined;
 }
 /**
- * Owns the access/refresh token pair for one principal. Caller-supplied
- * client credentials identify the SDK host to cim; rotate them via
- * [`setClientCredentials`] on rotation events.
+ * Owns the access/refresh token pair for one principal. The OAuth
+ * client registry is retired: the password grant authenticates the
+ * user alone, so the manager carries no client credentials.
  */
 export declare class SessionManager {
     private readonly http;
     private readonly store;
     private readonly refreshMarginMs;
     private readonly onStateChange;
-    private clientCredentials;
     private state;
     private refreshing;
     constructor(options: SessionOptions);
-    /**
-     * Update the OAuth client credentials used by login/refresh grants.
-     * The console calls this right before `loginPassword` so a freshly
-     * typed pair is used even when the session was constructed earlier.
-     */
-    setClientCredentials(clientId: string, clientSecret: string): void;
     /** Restore a persisted session. Call once before first use. */
     restore(): Promise<SessionState | undefined>;
     state_snapshot(): SessionState | undefined;

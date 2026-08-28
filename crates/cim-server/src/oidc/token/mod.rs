@@ -11,10 +11,48 @@ use serde::{Deserialize, Serialize};
 
 use cim_slo::{errors, next_id, Result};
 use cim_storage::{
-    client, offlinesession, refresh_token, Claim, Interface, List,
+    offlinesession, oidc_provider, refresh_token, Claim, Interface, List,
+    Pagination,
 };
 
 pub use tokenx::AccessToken;
+
+/// Name of the self `oidc_provider` row that backs cim's own OP role.
+/// Grants use its id as the relying-party label stored on issued
+/// refresh tokens and offline sessions.
+pub const SELF_PROVIDER_NAME: &str = "cim";
+
+/// Resolve the self provider id (the relying party of record for
+/// first-party grants). Falls back to the provider name when no row is
+/// registered yet so the id is never empty.
+pub async fn self_provider_id(
+    provider_store: &impl Interface<
+        T = oidc_provider::OidcProvider,
+        L = oidc_provider::ListParams,
+    >,
+) -> Result<String> {
+    let mut providers = List::default();
+    provider_store
+        .list(
+            &oidc_provider::ListParams {
+                id: None,
+                name: Some(SELF_PROVIDER_NAME.to_string()),
+                pagination: Pagination {
+                    count_disable: true,
+                    limit: 1,
+                    ..Default::default()
+                },
+            },
+            &mut providers,
+        )
+        .await?;
+    Ok(providers
+        .data
+        .into_iter()
+        .next()
+        .map(|p| p.id)
+        .unwrap_or_else(|| SELF_PROVIDER_NAME.to_string()))
+}
 
 #[async_trait]
 pub trait Token {
@@ -48,6 +86,7 @@ pub struct Restriction {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Claims {
     pub aud: String, // Optional. Audience
+    pub iat: i64,    // Issued at (UTC timestamp); required on id_tokens
     pub exp: i64, // Required (validate_exp defaults to true in validation). Expiration time (as UTC timestamp)
     pub nbf: i64, // Optional. Not Before (as UTC timestamp)
     pub iss: String, // Optional. Issuer
@@ -112,33 +151,6 @@ pub const GRANT_TYPE_TOKEN_EXCHANGE: &str =
 /// RFC 7523 assertion grant (federation, AssumeRoleWithOIDC).
 pub const GRANT_TYPE_JWT_BEARER: &str =
     "urn:ietf:params:oauth:grant-type:jwt-bearer";
-
-pub async fn get_client_and_valid<C: Interface<T = client::Client>>(
-    client_store: &C,
-    client_id: &str,
-    client_secret: &str,
-) -> Result<client::Client> {
-    let mut client = client::Client {
-        id: client_id.to_string(),
-        ..Default::default()
-    };
-    client_store.get(&mut client).await?;
-
-    // produced by `cim_slo::crypto::password::encrypt`. The envelope
-    // is a fixed-length hex blob; we check its shape rather than any
-    // algorithm prefix so DB rows do not advertise the underlying
-    // scheme. Plaintext is rejected at the storage layer if it ever
-    // gets that far, so reaching here implies the row was hashed.
-    if client.secret.len() != cim_slo::crypto::password::ENVELOPE_HEX_LEN {
-        return Err(errors::forbidden("invalid client secret"));
-    }
-    let ok =
-        cim_slo::crypto::password::verify(&client.secret, client_secret, "")?;
-    if !ok {
-        return Err(errors::forbidden("invalid client secret"));
-    }
-    Ok(client)
-}
 
 pub struct RefreshTokenHandler<'a, R, O> {
     pub refresh_token_store: &'a R,

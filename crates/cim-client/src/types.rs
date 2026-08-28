@@ -133,7 +133,6 @@ pub enum Effect {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Account {
     pub id: String,
-    pub parent_id: Option<String>,
     pub name: String,
     pub desc: String,
     pub created_at: NaiveDateTime,
@@ -144,8 +143,6 @@ pub struct Account {
 pub struct AccountContent {
     pub name: String,
     pub desc: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parent_id: Option<String>,
     /// Provision the account's first admin (user + Admin group + role).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub admin: Option<AccountAdmin>,
@@ -163,8 +160,6 @@ pub struct AccountAdmin {
 pub struct AccountListParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parent_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(flatten)]
@@ -375,22 +370,27 @@ pub struct PolicyListParams {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PolicyRole {
+pub struct RolePolicyBinding {
     pub id: String,
-    pub policy_id: String,
+    pub account_id: String,
     pub role_id: String,
+    pub policy_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub condition: Option<Box<serde_json::value::RawValue>>,
     pub created_at: NaiveDateTime,
     pub updated_at: NaiveDateTime,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PolicyRoleContent {
-    pub policy_id: String,
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RolePolicyBindingContent {
     pub role_id: String,
+    pub policy_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub condition: Option<Box<serde_json::value::RawValue>>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct PolicyRoleListParams {
+pub struct RolePolicyBindingListParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -473,38 +473,6 @@ pub struct AuditListParams {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Revocation {
-    pub id: String,
-    /// Token `jti`.
-    pub token_id: String,
-    /// Unix seconds.
-    pub expiration: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub desc: Option<String>,
-    pub created_at: NaiveDateTime,
-    pub updated_at: NaiveDateTime,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct RevocationContent {
-    pub token_id: String,
-    /// Unix seconds; <= now makes the server default to now + 86400.
-    pub expiration: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub desc: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct RevocationListParams {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub token_id: Option<String>,
-    #[serde(flatten)]
-    pub pagination: Pagination,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OidcProvider {
     pub id: String,
     pub account_id: Option<String>,
@@ -512,8 +480,7 @@ pub struct OidcProvider {
     pub issuer: String,
     pub jwks_uri: Option<String>,
     pub audience: Option<String>,
-    pub trust_policy: Vec<Statement>,
-    pub role_id: String,
+    pub attrs: Option<serde_json::Value>,
     pub created_at: NaiveDateTime,
     pub updated_at: NaiveDateTime,
 }
@@ -527,7 +494,10 @@ pub struct OidcProviderContent {
     pub jwks_uri: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audience: Option<String>,
-    pub trust_policy: Vec<Statement>,
+    /// Statements persisted as a regular `policy` row, bound to the
+    /// same role as the provider through the polymorphic
+    /// `role_assignment` table.
+    pub statement: Vec<Statement>,
     pub role_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,

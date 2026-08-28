@@ -120,6 +120,7 @@ where
         let now = self.now();
 
         let mut token_claims = claims.clone();
+        token_claims.iat = now;
         token_claims.exp = now + ttl_sec;
         token_claims.nbf = now;
         if token_claims.iss.is_empty() {

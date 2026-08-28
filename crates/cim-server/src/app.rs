@@ -83,16 +83,17 @@ pub struct Store {
     pub account_impl: cim_storage::AccountImpl,
     pub account: cim_storage::WatchStore<cim_storage::AccountImpl>,
 
-    // authorization (role discipline: policy -> role -> principal)
+    // authorization (role ↔ policy is m:n on `role_policy_binding`,
+    // principal ↔ role is polymorphic on `role_assignment`).
     pub statement: cim_storage::PolicyImpl,
     pub policy: cim_storage::WatchStore<cim_storage::PolicyImpl>,
-    pub policy_role: cim_storage::WatchStore<cim_storage::PolicyRoleImpl>,
+    pub role_policy_binding:
+        cim_storage::WatchStore<cim_storage::RolePolicyBindingImpl>,
     pub role: cim_storage::WatchStore<cim_storage::RoleImpl>,
     pub role_assignment:
         cim_storage::WatchStore<cim_storage::RoleAssignmentImpl>,
 
     // sts / audit
-    pub revocation: cim_storage::RevocationImpl,
     pub oidc_provider: cim_storage::WatchStore<cim_storage::OidcProviderImpl>,
     pub sts_session: cim_storage::StsSessionImpl,
     pub audit: cim_storage::AuditEventImpl,
@@ -101,11 +102,9 @@ pub struct Store {
     pub key: cim_storage::KeysImpl,
     pub auth_request: cim_storage::AuthRequestImpl,
     pub auth_code: cim_storage::AuthCodeImpl,
-    pub client: cim_storage::ClientImpl,
     pub refresh: cim_storage::RefreshTokenImpl,
     pub offline_session: cim_storage::OfflineSessionImpl,
 }
-
 impl Store {
     pub fn new(pool: MySqlPool) -> Self {
         let user = cim_storage::WatchStore::new(cim_storage::UserImpl::new(
@@ -125,8 +124,8 @@ impl Store {
 
         let statement = cim_storage::PolicyImpl::new(pool.clone());
         let policy = cim_storage::WatchStore::new(statement.clone());
-        let policy_role = cim_storage::WatchStore::new(
-            cim_storage::PolicyRoleImpl::new(pool.clone()),
+        let role_policy_binding = cim_storage::WatchStore::new(
+            cim_storage::RolePolicyBindingImpl::new(pool.clone()),
         );
         let role = cim_storage::WatchStore::new(cim_storage::RoleImpl::new(
             pool.clone(),
@@ -135,7 +134,6 @@ impl Store {
             cim_storage::RoleAssignmentImpl::new(pool.clone()),
         );
 
-        let revocation = cim_storage::RevocationImpl::new(pool.clone());
         let oidc_provider = cim_storage::WatchStore::new(
             cim_storage::OidcProviderImpl::new(pool.clone()),
         );
@@ -145,7 +143,6 @@ impl Store {
         let key = cim_storage::KeysImpl::new(pool.clone());
         let auth_request = cim_storage::AuthRequestImpl::new(pool.clone());
         let auth_code = cim_storage::AuthCodeImpl::new(pool.clone());
-        let client = cim_storage::ClientImpl::new(pool.clone());
         let refresh = cim_storage::RefreshTokenImpl::new(pool.clone());
         let offline_session = cim_storage::OfflineSessionImpl::new(pool);
         Self {
@@ -157,17 +154,15 @@ impl Store {
             account,
             statement,
             policy,
-            policy_role,
+            role_policy_binding,
             role,
             role_assignment,
-            revocation,
             oidc_provider,
             sts_session,
             audit,
             key,
             auth_request,
             auth_code,
-            client,
             refresh,
             offline_session,
         }

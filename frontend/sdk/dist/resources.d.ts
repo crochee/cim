@@ -1,5 +1,5 @@
 import type { Http } from './http.js';
-import type { Account, AccountContent, AccountListParams, AuditEvent, AuditListParams, Created, Group, GroupContent, GroupListParams, GroupUser, GroupUserContent, GroupUserListParams, ListResult, OidcProvider, OidcProviderContent, OidcProviderListParams, Pagination, Policy, PolicyContent, PolicyListParams, PolicyRole, PolicyRoleContent, PolicyRoleListParams, Revocation, RevocationContent, RevocationListParams, Role, RoleAssignment, RoleAssignmentContent, RoleAssignmentListParams, RoleContent, RoleListParams, SecretRotation, ServiceAccount, ServiceAccountContent, ServiceAccountListParams, User, UserContent, UserListParams } from './types.js';
+import type { Account, AccountContent, AccountListParams, AuditEvent, AuditListParams, Created, Group, GroupContent, GroupListParams, GroupUser, GroupUserContent, GroupUserListParams, ListResult, OidcProvider, OidcProviderContent, OidcProviderListParams, Pagination, Policy, PolicyContent, PolicyListParams, RefreshTokenListParams, RefreshTokenSession, Role, RoleContent, RoleListParams, RolePolicyBinding, RolePolicyBindingContent, RolePolicyBindingListParams, RoleAssignment, RoleAssignmentContent, RoleAssignmentListParams, SecretRotation, ServiceAccount, ServiceAccountContent, ServiceAccountListParams, StsSession, StsSessionListParams, User, UserContent, UserListParams } from './types.js';
 /** CRUD over one REST collection under /apis/v1. */
 declare class CrudResource<T, C, L extends Pagination> {
     protected readonly http: Http;
@@ -37,18 +37,15 @@ export declare class RolesResource extends CrudResource<Role, RoleContent, RoleL
 export declare class PoliciesResource extends CrudResource<Policy, PolicyContent, PolicyListParams> {
     constructor(http: Http);
 }
-export declare class PolicyRolesResource extends CrudResource<PolicyRole, PolicyRoleContent, PolicyRoleListParams> {
+export declare class RolePolicyBindingsResource extends CrudResource<RolePolicyBinding, RolePolicyBindingContent, RolePolicyBindingListParams> {
     constructor(http: Http);
-    /** Attach a policy to a role — semantic alias for create. */
-    attach(policyId: string, roleId: string): Promise<Created>;
+    /** Bind a policy to a role — semantic alias for create. */
+    bind(roleId: string, policyId: string): Promise<Created>;
 }
 export declare class RoleAssignmentsResource extends CrudResource<RoleAssignment, RoleAssignmentContent, RoleAssignmentListParams> {
     constructor(http: Http);
     /** Assign a role to a principal — semantic alias for create. */
     assign(roleId: string, principalType: RoleAssignmentContent['principal_type'], principalId: string): Promise<Created>;
-}
-export declare class RevocationsResource extends CrudResource<Revocation, RevocationContent, RevocationListParams> {
-    constructor(http: Http);
 }
 export declare class OidcProvidersResource extends CrudResource<OidcProvider, OidcProviderContent, OidcProviderListParams> {
     constructor(http: Http);
@@ -58,5 +55,21 @@ export declare class AuditEventsResource {
     private readonly http;
     constructor(http: Http);
     list(params?: AuditListParams): Promise<ListResult<AuditEvent>>;
+}
+/** Live refresh-token sessions — list/get/revoke only. */
+export declare class RefreshTokensResource {
+    private readonly http;
+    constructor(http: Http);
+    list(params?: RefreshTokenListParams): Promise<ListResult<RefreshTokenSession>>;
+    get(id: string): Promise<RefreshTokenSession>;
+    remove(id: string): Promise<void>;
+}
+/** Federation STS sessions — list/get/revoke only. */
+export declare class StsSessionsResource {
+    private readonly http;
+    constructor(http: Http);
+    list(params?: StsSessionListParams): Promise<ListResult<StsSession>>;
+    get(id: string): Promise<StsSession>;
+    remove(id: string): Promise<void>;
 }
 export {};

@@ -30,15 +30,11 @@ async fn create_account(
     app: AppState,
     Valid(Json(input)): Valid<Json<services::identity::CreateContent>>,
 ) -> Result<(StatusCode, Json<Created>)> {
-    // Authorize against the account the new node will live in:
-    // - child account: the parent's chain, so tenant admins can create
-    //   children of their own subtree;
-    // - root account: the not-yet-existing id itself, so only globally
-    //   scoped (platform) policies allow creating root tenants.
-    let target = match &input.parent_id {
-        Some(parent) => parent.clone(),
-        None => cim_slo::next_id().map_err(errors::any)?.to_string(),
-    };
+    // Authorize against the account being created: accounts are flat
+    // (no parent tree), so the target is the not-yet-existing id
+    // itself — only globally scoped (platform) policies allow creating
+    // tenants.
+    let target = cim_slo::next_id().map_err(errors::any)?.to_string();
     info.is_allow(&app, account_context(&target)).await?;
     let created = services::identity::create_account(app, input).await?;
     Ok((StatusCode::CREATED, Json(created)))
@@ -71,7 +67,6 @@ async fn list_account(
             .list(
                 &account::ListParams {
                     id: None,
-                    parent_id: None,
                     name: None,
                     pagination: cim_storage::Pagination {
                         limit: 1000,
@@ -144,13 +139,8 @@ async fn put_account(
     info.is_allow(&app, account_context(&result.id)).await?;
     result.name = content.name;
     result.desc = content.desc;
-    // `parent_id` is immutable on PUT: moving an account to a
-    // different subtree is a structural change with downstream effects
-    // on policy propagation that warrants its own dedicated endpoint
-    // and explicit ACL on the new parent. Until that endpoint exists,
-    // silently ignoring caller-supplied `parent_id` here is the safe
-    // default — a confused-deputy cannot migrate accounts into other
-    // subtrees through a metadata PUT.
+    // Accounts are flat (no parent tree): PUT only ever mutates
+    // name/desc, so there is no structural move to guard.
     app.store.account.put(&result).await?;
     Ok(StatusCode::NO_CONTENT)
 }

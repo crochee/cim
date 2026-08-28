@@ -154,8 +154,8 @@ fn login_list_logout_roundtrip() {
 
     assert!(run_cli(&["users", "ls", "--json"]).is_err());
 
-    // The password grant is confidential-client-only: the console
-    // client pair is part of the login contract now.
+    // The password grant authenticates the user alone — no client
+    // pair rides the login (the client registry is retired).
     run_cli(&[
         "login",
         "-s",
@@ -164,18 +164,14 @@ fn login_list_logout_roundtrip() {
         "admin",
         "-p",
         "AdminPassword12345",
-        "--client-id",
-        "7",
-        "--client-secret",
-        "s3cret",
     ])
     .expect("login should succeed");
     let config = home.config();
     assert!(config.contains("access_token = \"t1\""), "config: {config}");
     assert!(config.contains(&format!("server = \"{server}\"")));
     assert!(
-        config.contains("client_id = \"7\""),
-        "client pair should persist: {config}"
+        !config.contains("client_id = \"7\""),
+        "no client pair should persist: {config}"
     );
 
     *valid.lock() = vec!["t1".into()];

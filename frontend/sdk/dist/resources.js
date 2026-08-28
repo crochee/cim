@@ -64,13 +64,13 @@ export class PoliciesResource extends CrudResource {
         super(http, '/apis/v1/policies');
     }
 }
-export class PolicyRolesResource extends CrudResource {
+export class RolePolicyBindingsResource extends CrudResource {
     constructor(http) {
-        super(http, '/apis/v1/policy_roles');
+        super(http, '/apis/v1/role_policy_bindings');
     }
-    /** Attach a policy to a role — semantic alias for create. */
-    attach(policyId, roleId) {
-        return this.create({ policy_id: policyId, role_id: roleId });
+    /** Bind a policy to a role — semantic alias for create. */
+    bind(roleId, policyId) {
+        return this.create({ role_id: roleId, policy_id: policyId });
     }
 }
 export class RoleAssignmentsResource extends CrudResource {
@@ -86,11 +86,6 @@ export class RoleAssignmentsResource extends CrudResource {
         });
     }
 }
-export class RevocationsResource extends CrudResource {
-    constructor(http) {
-        super(http, '/apis/v1/revocations');
-    }
-}
 export class OidcProvidersResource extends CrudResource {
     constructor(http) {
         super(http, '/apis/v1/oidc_providers');
@@ -104,6 +99,38 @@ export class AuditEventsResource {
     }
     list(params) {
         return this.http.get('/apis/v1/audit_events', toQuery(params));
+    }
+}
+/** Live refresh-token sessions — list/get/revoke only. */
+export class RefreshTokensResource {
+    http;
+    constructor(http) {
+        this.http = http;
+    }
+    list(params) {
+        return this.http.get('/apis/v1/refresh_tokens', toQuery(params));
+    }
+    get(id) {
+        return this.http.get(`/apis/v1/refresh_tokens/${id}`);
+    }
+    remove(id) {
+        return this.http.delete(`/apis/v1/refresh_tokens/${id}`);
+    }
+}
+/** Federation STS sessions — list/get/revoke only. */
+export class StsSessionsResource {
+    http;
+    constructor(http) {
+        this.http = http;
+    }
+    list(params) {
+        return this.http.get('/apis/v1/sts_sessions', toQuery(params));
+    }
+    get(id) {
+        return this.http.get(`/apis/v1/sts_sessions/${id}`);
+    }
+    remove(id) {
+        return this.http.delete(`/apis/v1/sts_sessions/${id}`);
     }
 }
 function toQuery(params) {

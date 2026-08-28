@@ -9,11 +9,12 @@ import {
   GroupsResource,
   OidcProvidersResource,
   PoliciesResource,
-  PolicyRolesResource,
-  RevocationsResource,
+  RefreshTokensResource,
   RoleAssignmentsResource,
+  RolePolicyBindingsResource,
   RolesResource,
   ServiceAccountsResource,
+  StsSessionsResource,
   UsersResource,
 } from './resources.js';
 import type { AuthzCheck } from './types.js';
@@ -49,10 +50,11 @@ export class CimClient {
   readonly serviceAccounts: ServiceAccountsResource;
   readonly roles: RolesResource;
   readonly policies: PoliciesResource;
-  readonly policyRoles: PolicyRolesResource;
+  readonly rolePolicyBindings: RolePolicyBindingsResource;
   readonly roleAssignments: RoleAssignmentsResource;
   readonly auditEvents: AuditEventsResource;
-  readonly revocations: RevocationsResource;
+  readonly refreshTokens: RefreshTokensResource;
+  readonly stsSessions: StsSessionsResource;
   readonly oidcProviders: OidcProvidersResource;
 
   constructor(options: CimClientOptions) {
@@ -83,10 +85,11 @@ export class CimClient {
     this.serviceAccounts = new ServiceAccountsResource(this.http);
     this.roles = new RolesResource(this.http);
     this.policies = new PoliciesResource(this.http);
-    this.policyRoles = new PolicyRolesResource(this.http);
+    this.rolePolicyBindings = new RolePolicyBindingsResource(this.http);
     this.roleAssignments = new RoleAssignmentsResource(this.http);
     this.auditEvents = new AuditEventsResource(this.http);
-    this.revocations = new RevocationsResource(this.http);
+    this.refreshTokens = new RefreshTokensResource(this.http);
+    this.stsSessions = new StsSessionsResource(this.http);
     this.oidcProviders = new OidcProvidersResource(this.http);
   }
 

@@ -18,36 +18,31 @@ impl AccountImpl {
         Self { pool }
     }
 
-    /// Returns the account itself plus every ancestor, root first.
-    /// Used for a3s-style downward policy propagation and restricted-token
-    /// subtree checks. Unknown ids yield an empty chain.
+    /// Returns the account itself. Accounts are flat (no parent tree),
+    /// so a chain is at most the account's own id; unknown ids yield
+    /// an empty chain. Kept as a method so restricted-token and
+    /// authorization call sites stay shape-stable.
     #[tracing::instrument]
     pub async fn chain(&self, account_id: &str) -> Result<Vec<String>> {
         let id = account_id
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
-        let rows = sqlx::query(
-            r#"WITH RECURSIVE `chain` AS (
-                SELECT `id`, `parent_id` FROM `account` WHERE `id` = ? AND `deleted` = 0
-                UNION ALL
-                SELECT a.`id`, a.`parent_id` FROM `account` a
-                INNER JOIN `chain` c ON a.`id` = c.`parent_id`
-                WHERE a.`deleted` = 0
-            )
-            SELECT `id` FROM `chain`;"#,
+        let row = sqlx::query(
+            r#"SELECT `id` FROM `account` WHERE `id` = ? AND `deleted` = 0;"#,
         )
         .bind(id)
-        .fetch_all(&self.pool)
+        .fetch_optional(&self.pool)
         .await
         .map_err(errors::any)?;
-        rows.iter()
-            .map(|row| {
-                Ok(row
-                    .try_get::<u64, _>("id")
+        let mut chain = Vec::new();
+        if let Some(row) = row {
+            chain.push(
+                row.try_get::<u64, _>("id")
                     .map_err(errors::any)?
-                    .to_string())
-            })
-            .collect()
+                    .to_string(),
+            );
+        }
+        Ok(chain)
     }
 }
 
@@ -62,19 +57,12 @@ impl Interface for AccountImpl {
             .id
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
-        let parent_id = match &input.parent_id {
-            Some(v) => Some(
-                v.parse::<u64>().map_err(|err| errors::bad_request(&err))?,
-            ),
-            None => None,
-        };
         sqlx::query(
             r#"REPLACE INTO `account`
-            (`id`,`parent_id`,`name`,`desc`)
-            VALUES(?,?,?,?);"#,
+            (`id`,`name`,`desc`)
+            VALUES(?,?,?);"#,
         )
         .bind(id)
-        .bind(parent_id)
         .bind(&input.name)
         .bind(&input.desc)
         .execute(&self.pool)
@@ -90,21 +78,6 @@ impl Interface for AccountImpl {
             .id
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
-        if sqlx::query(
-            r#"SELECT COUNT(*) as count FROM `account` WHERE `parent_id` = ? AND `deleted` = 0"#,
-        )
-        .bind(id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(errors::any)?
-        .try_get::<i64, _>("count")
-        .map_err(errors::any)?
-            != 0
-        {
-            return Err(errors::forbidden(
-                &"can't delete account, because it has child accounts".to_string(),
-            ));
-        };
         if sqlx::query(
             r#"SELECT COUNT(*) as count FROM `user` WHERE `account_id` = ? AND `deleted` = 0"#,
         )
@@ -139,7 +112,7 @@ impl Interface for AccountImpl {
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
         let row = match sqlx::query(
-            r#"SELECT `id`,`parent_id`,`name`,`desc`,`created_at`,`updated_at`
+            r#"SELECT `id`,`name`,`desc`,`created_at`,`updated_at`
                 FROM `account`
                 WHERE id = ? AND `deleted` = 0;"#,
         )
@@ -158,10 +131,6 @@ impl Interface for AccountImpl {
             .try_get::<u64, _>("id")
             .map_err(errors::any)?
             .to_string();
-        output.parent_id = row
-            .try_get::<Option<u64>, _>("parent_id")
-            .map_err(errors::any)?
-            .map(|v| v.to_string());
         output.name = row.try_get("name").map_err(errors::any)?;
         output.desc = row.try_get("desc").map_err(errors::any)?;
         output.created_at = row.try_get("created_at").map_err(errors::any)?;
@@ -203,7 +172,7 @@ impl Interface for AccountImpl {
         output.offset = opts.pagination.offset;
 
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT `id`,`parent_id`,`name`,`desc`,`created_at`,`updated_at`
+            r#"SELECT `id`,`name`,`desc`,`created_at`,`updated_at`
                 FROM `account`
                 WHERE {};"#,
             wheres,
@@ -217,10 +186,6 @@ impl Interface for AccountImpl {
                     .try_get::<u64, _>("id")
                     .map_err(errors::any)?
                     .to_string(),
-                parent_id: row
-                    .try_get::<Option<u64>, _>("parent_id")
-                    .map_err(errors::any)?
-                    .map(|v| v.to_string()),
                 name: row.try_get("name").map_err(errors::any)?,
                 desc: row.try_get("desc").map_err(errors::any)?,
                 created_at: row.try_get("created_at").map_err(errors::any)?,
@@ -241,19 +206,6 @@ fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
         wheres.push_str(
             format!(
                 r#"`id` = {}"#,
-                v.parse::<u64>().map_err(|err| errors::bad_request(&err))?
-            )
-            .as_str(),
-        );
-    }
-
-    if let Some(v) = &opts.parent_id {
-        if !wheres.is_empty() {
-            wheres.push_str(" AND ");
-        }
-        wheres.push_str(
-            format!(
-                r#"`parent_id` = {}"#,
                 v.parse::<u64>().map_err(|err| errors::bad_request(&err))?
             )
             .as_str(),

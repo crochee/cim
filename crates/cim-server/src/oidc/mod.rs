@@ -1,10 +1,18 @@
 //! OIDC provider flows (discovery, authorization code + PKCE, token
 //! grants, userinfo) and the end-user login (`/login`, `/callback`).
+//!
+//! cim is itself an OIDC provider. The OAuth2 client registry was
+//! retired: the only relying party is cim's own console/CLI, whose
+//! identity in the data model is the self `oidc_provider` row
+//! (name = [`SELF_PROVIDER_NAME`]) registered by the server at
+//! startup. The OP protocol storage (auth_request / auth_code /
+//! refresh_token / key / offline_session) is grouped at the bottom of
+//! the init schema — see the migration comments.
 
 pub mod auth;
-pub mod eu;
+pub mod end_user;
 pub mod key;
-pub mod op;
+pub mod provider;
 pub mod revoke;
 pub mod token;
 
@@ -16,11 +24,17 @@ use jsonwebkey as jwk;
 use auth::AuthRequest;
 use cim_slo::{errors, next_id, Result};
 use cim_storage::{
-    authcode, authrequest, client, offlinesession, user, Interface, List,
-    WatchInterface,
+    authcode, authrequest, offlinesession, oidc_provider, user, Interface,
+    List, Pagination, WatchInterface,
 };
 
 use crate::AppConfig;
+
+/// Name of the self-registered `oidc_provider` row that represents cim
+/// acting as its own OIDC provider (see
+/// `services::bootstrap::register_self_provider`). The discovery
+/// document it carries mirrors the well-known configuration exactly.
+pub const SELF_PROVIDER_NAME: &str = "cim";
 
 const CODE_CHALLENGE_METHOD_PLAIN: &str = "plain";
 const CODE_CHALLENGE_METHOD_S256: &str = "S256";
@@ -31,7 +45,6 @@ const SCOPE_GROUPS: &str = "groups";
 const SCOPE_EMAIL: &str = "email";
 const SCOPE_PROFILE: &str = "profile";
 const SCOPE_FEDERATED_ID: &str = "federated:id";
-const SCOPE_CROSS_CLIENT_PREFIX: &str = "audience:server:client_id:";
 
 const RESPONSE_TYPE_CODE: &str = "code"; // "Regular" flow
 const RESPONSE_TYPE_TOKEN: &str = "token"; // Implicit flow for frontend apps.
@@ -39,20 +52,14 @@ const RESPONSE_TYPE_IDTOKEN: &str = "id_token"; // ID Token in url fragment
 
 // Dependency-injection orchestration over six independent stores; a
 // bundling struct would need the same six generic parameters.
-pub async fn get_auth_request<C: Interface<T = authrequest::AuthRequest>>(
-    auth_request_store: &C,
-    id: &str,
+pub async fn get_auth_request(
+    auth_request_store: &cim_storage::AuthRequestImpl,
+    state: &str,
 ) -> Result<authrequest::AuthRequest> {
-    let mut auth_req = authrequest::AuthRequest {
-        id: id.to_string(),
-        ..Default::default()
-    };
-    auth_request_store.get(&mut auth_req).await?;
-    Ok(auth_req)
+    auth_request_store.get_by_state(state).await
 }
 #[allow(clippy::too_many_arguments)]
 pub async fn auth_page_callback<
-    S: Interface<T = authrequest::AuthRequest>,
     A: Interface<T = authcode::AuthCode>,
     O: Interface<
         T = offlinesession::OfflineSession,
@@ -61,7 +68,7 @@ pub async fn auth_page_callback<
     T: token::Token,
     U: WatchInterface<T = user::User> + Send + Sync + Clone + 'static,
 >(
-    auth_request_store: &S,
+    auth_request_store: &cim_storage::AuthRequestImpl,
     user_store: &U,
     auth_code_store: &A,
     offline_session_store: &O,
@@ -70,11 +77,9 @@ pub async fn auth_page_callback<
     config: &AppConfig,
     req: Request,
 ) -> Result<String> {
-    let mut auth_req = authrequest::AuthRequest {
-        id: auth_request_state.state.clone(),
-        ..Default::default()
-    };
-    auth_request_store.get(&mut auth_req).await?;
+    let mut auth_req = auth_request_store
+        .get_by_state(&auth_request_state.state)
+        .await?;
 
     // Password grant: Basic auth header carries user/password. Look up
     // the user, verify argon2 PHC against the supplied password, and
@@ -276,58 +281,23 @@ pub async fn send_code<
     Ok(ru)
 }
 
-pub async fn valid_scope<C: Interface<T = client::Client>>(
-    client_store: &C,
+/// Validate a scope set: `openid` is mandatory, every other scope must
+/// be one the OP recognises. The cross-client audience scopes
+/// (`audience:server:client_id:`) died with the client registry.
+/// Returns the audience list — with no registry to consult, the
+/// audience is the caller-declared relying-party label.
+pub async fn valid_scope(
     client_id: &str,
-    scopes: &Vec<String>,
+    scopes: &[String],
 ) -> Result<Vec<String>> {
     let mut has_open_id_scope = false;
     let mut unrecognized = Vec::new();
-    let mut invalid_scopes = Vec::new();
-    let mut audience = Vec::new();
     for scope in scopes {
         match scope.as_str() {
             SCOPE_OPENID => has_open_id_scope = true,
-            SCOPE_OFFLINE_ACCESS
-            | SCOPE_EMAIL
-            | SCOPE_PROFILE
-            | SCOPE_GROUPS
-            | SCOPE_FEDERATED_ID
-            | SCOPE_CROSS_CLIENT_PREFIX => {}
-            _ => {
-                if !scope.starts_with(SCOPE_CROSS_CLIENT_PREFIX) {
-                    unrecognized.push(scope.clone());
-                    continue;
-                }
-                let peer_id =
-                    scope.trim_start_matches(SCOPE_CROSS_CLIENT_PREFIX);
-                if !client_id.eq(peer_id) {
-                    invalid_scopes.push(scope.clone());
-                    continue;
-                }
-                let mut client_value = client::Client {
-                    id: peer_id.to_string(),
-                    ..Default::default()
-                };
-                if let Err(err) = client_store.get(&mut client_value).await {
-                    if matches!(err, errors::Error::NotFound { .. }) {
-                        invalid_scopes.push(scope.clone());
-                    }
-                    return Err(err);
-                }
-                let mut trusted_peers = false;
-                for id in client_value.trusted_peers {
-                    if id.eq(&client_id) {
-                        trusted_peers = true;
-                        break;
-                    }
-                }
-                if !trusted_peers {
-                    invalid_scopes.push(scope.clone());
-                    continue;
-                }
-                audience.push(peer_id.to_owned());
-            }
+            SCOPE_OFFLINE_ACCESS | SCOPE_EMAIL | SCOPE_PROFILE
+            | SCOPE_GROUPS | SCOPE_FEDERATED_ID => {}
+            _ => unrecognized.push(scope.clone()),
         }
     }
     if !has_open_id_scope {
@@ -341,27 +311,26 @@ pub async fn valid_scope<C: Interface<T = client::Client>>(
             unrecognized
         )));
     }
-    if !invalid_scopes.is_empty() {
-        return Err(errors::bad_request(&format!(
-            r#"Client can't request scope(s) {:?}"#,
-            invalid_scopes
-        )));
-    }
-    if audience.is_empty() {
-        audience.push(client_id.to_owned());
-    }
 
-    Ok(audience)
+    Ok(vec![client_id.to_owned()])
 }
 
-pub async fn parse_auth_request<C: Interface<T = client::Client>>(
-    client_store: &C,
+/// Parse and validate an `/authorize` request. The client registry is
+/// retired: the only relying party is cim itself, resolved through the
+/// self provider row (name = [`SELF_PROVIDER_NAME`]) that the server
+/// registers at startup. `client_id` must name that row (by id or by
+/// name), and the redirect target must be same-origin with the OP
+/// issuer (or a localhost dev hatch).
+pub async fn parse_auth_request<
+    P: Interface<T = oidc_provider::OidcProvider, L = oidc_provider::ListParams>,
+>(
+    provider_store: &P,
     config: &AppConfig,
     req: &AuthRequest,
 ) -> Result<authrequest::AuthRequest> {
     let scopes: Vec<String> =
         req.scope.split_whitespace().map(|x| x.to_owned()).collect();
-    valid_scope(client_store, &req.client_id, &scopes).await?;
+    valid_scope(&req.client_id, &scopes).await?;
 
     let response_types: Vec<String> = req
         .response_type
@@ -427,13 +396,41 @@ pub async fn parse_auth_request<C: Interface<T = client::Client>>(
             "PKCE is required: provide code_challenge",
         ));
     }
-    let mut client = client::Client {
-        id: req.client_id.clone(),
-        ..Default::default()
-    };
-    client_store.get(&mut client).await?;
+
+    // The relying party must be cim's own self provider row. This is
+    // what makes `/authorize` a closed surface: with the client
+    // registry gone there is no other registered RP to authorise.
+    let mut providers = List::default();
+    provider_store
+        .list(
+            &oidc_provider::ListParams {
+                id: None,
+                name: Some(SELF_PROVIDER_NAME.to_string()),
+                pagination: Pagination {
+                    count_disable: true,
+                    limit: 1,
+                    ..Default::default()
+                },
+            },
+            &mut providers,
+        )
+        .await?;
+    let self_provider = providers
+        .data
+        .into_iter()
+        .next()
+        .ok_or_else(|| errors::forbidden("self provider not registered"))?;
+    if !req.client_id.eq(&self_provider.id)
+        && !req.client_id.eq(&self_provider.name)
+    {
+        return Err(errors::bad_request(
+            "unknown client_id: the self provider 'cim' is the only relying party",
+        ));
+    }
+
+    let issuer = format!("http://{}:{}", config.issuer, config.port);
     if !validate_redirect_uri(
-        &client,
+        &issuer,
         &req.redirect_uri,
         config.allow_localhost_redirect,
     ) {
@@ -441,7 +438,7 @@ pub async fn parse_auth_request<C: Interface<T = client::Client>>(
     }
 
     Ok(authrequest::AuthRequest {
-        client_id: req.client_id.clone(),
+        client_id: self_provider.id.clone(),
         response_types,
         scopes,
         redirect_uri: req.redirect_uri.clone(),
@@ -453,39 +450,32 @@ pub async fn parse_auth_request<C: Interface<T = client::Client>>(
     })
 }
 
+/// Registry-free redirect validation: accept a target that shares the
+/// OP issuer's origin (the console is served from the same host), or
+/// any `http://localhost*` target when the dev hatch is on.
 fn validate_redirect_uri(
-    client_value: &client::Client,
-    redirect_uri: &String,
+    issuer: &str,
+    redirect_uri: &str,
     allow_localhost_redirect: bool,
 ) -> bool {
-    for uri in client_value.redirect_uris.iter() {
-        if redirect_uri.eq(uri) {
-            return true;
-        }
-    }
-    // For clients with an owning account or any registered URI, the
-    // registered list is the single source of truth — refuse anything
-    // else. This closes the prior dev-mode localhost fallback that
-    // applied to every tenant's clients.
-    if !client_value.account_id.is_empty()
-        || !client_value.redirect_uris.is_empty()
-        || !allow_localhost_redirect
-    {
-        return false;
-    }
-    // Dev-mode escape hatch (off by default): allow http://localhost*
-    // only when the client has neither account_id nor registered URIs.
     let u = match redirect_uri.parse::<Uri>() {
         Ok(v) => v,
         Err(_) => return false,
     };
-    if Some("http") != u.scheme_str() {
-        return false;
-    }
-    if Some("localhost") == u.host() {
+    let origin = match (u.scheme_str(), u.authority()) {
+        (Some(scheme), Some(authority)) => {
+            format!("{scheme}://{}", authority.as_str())
+        }
+        _ => return false,
+    };
+    if origin.eq(issuer) {
         return true;
     }
-    false
+    // Dev-mode escape hatch (off by default): allow http://localhost*
+    // so local consoles can redirect to the dev origin.
+    allow_localhost_redirect
+        && Some("http") == u.scheme_str()
+        && Some("localhost") == u.host()
 }
 
 pub fn jwk_to_public(key: Box<jwk::Key>) -> Result<Box<jwk::Key>> {
@@ -506,49 +496,59 @@ mod tests {
     use super::*;
 
     use async_trait::async_trait;
-    use cim_storage::{client::Client, Interface, List};
+    use cim_storage::{oidc_provider::OidcProvider, Interface, List};
     use mockall::mock;
 
     mock! {
-        pub ClientStore {
-            fn get(&self, output: &mut Client) -> Result<()>;
+        pub ProviderStore {
+            fn list(&self, opts: &oidc_provider::ListParams, output: &mut List<OidcProvider>) -> Result<()>;
         }
     }
 
     #[async_trait]
-    impl Interface for MockClientStore {
-        type T = Client;
-        type L = ();
+    impl Interface for MockProviderStore {
+        type T = OidcProvider;
+        type L = oidc_provider::ListParams;
         async fn put(&self, _input: &Self::T) -> Result<()> {
             unimplemented!()
         }
         async fn delete(&self, _input: &Self::T) -> Result<()> {
             unimplemented!()
         }
-        async fn get(&self, output: &mut Self::T) -> Result<()> {
-            self.get(output)
+        async fn get(&self, _output: &mut Self::T) -> Result<()> {
+            unimplemented!()
         }
         async fn list(
             &self,
-            _opts: &Self::L,
-            _output: &mut List<Self::T>,
+            opts: &Self::L,
+            output: &mut List<Self::T>,
         ) -> Result<()> {
-            unimplemented!()
+            self.list(opts, output)
         }
+    }
+
+    fn provider_store() -> MockProviderStore {
+        let mut store = MockProviderStore::new();
+        store.expect_list().returning(|_, output| {
+            output.data.push(OidcProvider {
+                id: "1".to_owned(),
+                name: SELF_PROVIDER_NAME.to_owned(),
+                issuer: "http://0.0.0.0:30050".to_owned(),
+                ..Default::default()
+            });
+            Ok(())
+        });
+        store
     }
 
     #[tokio::test]
     async fn test_parse_auth_request() {
-        let mut client_store = MockClientStore::new();
-        client_store.expect_get().returning(|output| {
-            output.id = "client_id".to_owned();
-            Ok(())
-        });
+        let provider_store = provider_store();
 
         let mut config = AppConfig::test_default();
         config.allow_localhost_redirect = true;
         let req = AuthRequest {
-            client_id: "client_id".to_owned(),
+            client_id: "1".to_owned(),
             redirect_uri: "http://localhost:3000/callback".to_owned(),
             response_type: "code id_token token".to_owned(),
             scope: "openid".to_owned(),
@@ -558,7 +558,7 @@ mod tests {
             code_challenge_method: None,
             skip_approval: None,
         };
-        let auth_req = parse_auth_request(&client_store, &config, &req)
+        let auth_req = parse_auth_request(&provider_store, &config, &req)
             .await
             .unwrap();
         assert_eq!(auth_req.response_types, vec!["code", "id_token", "token"]);
@@ -568,19 +568,18 @@ mod tests {
         assert_eq!(auth_req.state, "state");
         assert_eq!(auth_req.code_challenge, "R");
         assert_eq!(auth_req.code_challenge_method, "S256");
+        // The relying party recorded on the request is the self
+        // provider id, not the caller-supplied label.
+        assert_eq!(auth_req.client_id, "1");
     }
 
     #[tokio::test]
     async fn parse_auth_request_rejects_plain_pkce() {
-        let mut client_store = MockClientStore::new();
-        client_store.expect_get().returning(|output| {
-            output.id = "client_id".to_owned();
-            Ok(())
-        });
+        let provider_store = provider_store();
         let config = AppConfig::test_default();
         let req = AuthRequest {
-            client_id: "client_id".to_owned(),
-            redirect_uri: "http://localhost:3000/callback".to_owned(),
+            client_id: "1".to_owned(),
+            redirect_uri: "http://0.0.0.0:30050/callback".to_owned(),
             response_type: "code".to_owned(),
             scope: "openid".to_owned(),
             nonce: "nonce".to_owned(),
@@ -589,9 +588,75 @@ mod tests {
             code_challenge_method: Some(CODE_CHALLENGE_METHOD_PLAIN.to_owned()),
             skip_approval: None,
         };
-        let err = parse_auth_request(&client_store, &config, &req)
+        let err = parse_auth_request(&provider_store, &config, &req)
             .await
             .expect_err("plain must be rejected when require_pkce=true");
         assert!(err.to_string().contains("PKCE plain"));
+    }
+
+    #[tokio::test]
+    async fn parse_auth_request_rejects_unknown_client_id() {
+        let provider_store = provider_store();
+        let config = AppConfig::test_default();
+        let req = AuthRequest {
+            client_id: "not-cim".to_owned(),
+            redirect_uri: "http://0.0.0.0:30050/callback".to_owned(),
+            response_type: "code".to_owned(),
+            scope: "openid".to_owned(),
+            nonce: "nonce".to_owned(),
+            state: "state".to_owned(),
+            code_challenge: "R".to_owned(),
+            code_challenge_method: None,
+            skip_approval: None,
+        };
+        let err = parse_auth_request(&provider_store, &config, &req)
+            .await
+            .expect_err("client_id must name the self provider");
+        assert!(err.to_string().contains("unknown client_id"));
+    }
+
+    #[tokio::test]
+    async fn parse_auth_request_rejects_cross_origin_redirect() {
+        let provider_store = provider_store();
+        let config = AppConfig::test_default(); // allow_localhost_redirect = false
+        let req = AuthRequest {
+            client_id: "1".to_owned(),
+            redirect_uri: "http://evil.example/callback".to_owned(),
+            response_type: "code".to_owned(),
+            scope: "openid".to_owned(),
+            nonce: "nonce".to_owned(),
+            state: "state".to_owned(),
+            code_challenge: "R".to_owned(),
+            code_challenge_method: None,
+            skip_approval: None,
+        };
+        let err = parse_auth_request(&provider_store, &config, &req)
+            .await
+            .expect_err("cross-origin redirects are not registered");
+        assert!(err.to_string().contains("Invalid redirect_uri"));
+    }
+
+    #[test]
+    fn valid_scope_requires_openid_and_rejects_unknown() {
+        let ok = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(valid_scope("cim", &["openid".to_owned()]))
+            .unwrap();
+        assert_eq!(ok, vec!["cim".to_owned()]);
+
+        let err = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(valid_scope("cim", &[]))
+            .unwrap_err();
+        assert!(err.to_string().contains("openid"));
+
+        let err = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(valid_scope(
+                "cim",
+                &["openid".to_owned(), "bogus".to_owned()],
+            ))
+            .unwrap_err();
+        assert!(err.to_string().contains("Unrecognized scope"));
     }
 }

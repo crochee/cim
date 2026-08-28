@@ -4,14 +4,21 @@ export interface ClientCredentials {
     client_id: string;
     client_secret: string;
 }
-export interface PasswordGrantInput extends ClientCredentials {
+export interface PasswordGrantInput {
     username: string;
     password: string;
     /** Space-separated; include `offline_access` to receive a refresh token. */
     scope?: string;
     nonce?: string;
 }
-export interface RefreshGrantInput extends ClientCredentials {
+export interface AuthorizationCodeGrantInput {
+    code: string;
+    /** Must match the redirect_uri used in the /authorize request. */
+    redirect_uri: string;
+    /** PKCE verifier stored at authorize time. */
+    code_verifier: string;
+}
+export interface RefreshGrantInput {
     refresh_token: string;
     scope?: string;
 }
@@ -23,12 +30,20 @@ export declare class TokenEndpoint {
     /**
      * Resource-owner password grant. The management console's primary login
      * path: pass `scope: 'openid profile email offline_access'` to get a
-     * rotating refresh token. Confidential-client only — both `client_id`
-     * and `client_secret` are required (RFC 6749 §4.3, OAuth 2.1 §4.3).
+     * rotating refresh token. The client registry is retired — the grant
+     * authenticates the user alone (RFC 6749 §4.3).
      */
     password(input: PasswordGrantInput): Promise<TokenResponse>;
     /** Refresh grant with rotation. Refresh failures end the session. */
     refresh(input: RefreshGrantInput): Promise<TokenResponse>;
+    /**
+     * Authorization-code grant (PKCE). The console's login path: the
+     * browser round-trips through the server's end-user page and lands
+     * back on the console callback with a code; exchange it here for the
+     * access/refresh pair. The client registry is retired, so no client
+     * credentials are sent — the code itself names the issuer.
+     */
+    authorizationCode(input: AuthorizationCodeGrantInput): Promise<TokenResponse>;
     /** Client-credentials grant: the OAuth client itself is the subject. */
     clientCredentials(client: ClientCredentials): Promise<TokenResponse>;
     /**

@@ -13,6 +13,7 @@ pub struct AuthRequest {
     pub redirect_uri: String,
     pub scope: String,
     #[validate(length(min = 1, max = 255))]
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub state: String,
     #[validate(length(min = 1, max = 255))]
     pub nonce: String,

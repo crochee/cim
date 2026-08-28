@@ -12,17 +12,17 @@ use std::collections::HashMap;
 use chrono::Utc;
 use jsonwebtoken as jwt;
 use serde::Deserialize;
+use sqlx::Row;
 use tokio::sync::RwLock;
-
-use cim_slo::{crypto::password, errors, next_id, Result};
-use cim_storage::{
-    oidc_provider, oidc_provider::OidcProvider, sts_session::StsSession,
-    Interface, List, Pagination,
-};
 
 use crate::{
     oidc::token::{tokenx::JwkKey, Claims, Restriction, Token},
     AppState,
+};
+use cim_slo::{crypto::password, errors, next_id, Result};
+use cim_storage::{
+    oidc_provider, oidc_provider::OidcProvider, sts_session::StsSession,
+    Interface, List, Pagination,
 };
 
 #[derive(Debug, Deserialize)]
@@ -212,8 +212,45 @@ pub async fn assume_role_with_oidc(
     let provider = providers
         .data
         .into_iter()
+        // The self 'cim' row represents cim's own OP — its tokens are
+        // issued by us and must never be accepted as federation
+        // assertions (it is also never bound to a role).
+        .filter(|p| p.name != crate::oidc::SELF_PROVIDER_NAME)
         .find(|p| p.issuer == issuer)
         .ok_or_else(|| errors::forbidden("untrusted identity provider"))?;
+
+    let role_id_row = sqlx::query(
+        r#"SELECT `role_id` FROM `role_assignment`
+            WHERE `principal_type` = 5 AND `principal_id` = ? AND `deleted` = 0
+            LIMIT 1"#,
+    )
+    .bind(&provider.id)
+    .fetch_optional(&app.pool)
+    .await
+    .map_err(errors::any)?;
+    let role_id = match role_id_row {
+        Some(v) => v.try_get::<u64, _>("role_id").map_err(errors::any)?,
+        None => return Err(errors::forbidden("oidc provider is unbound")),
+    };
+    let policy_rows = sqlx::query(
+        r#"SELECT p.`statement`
+             FROM `policy` p
+             INNER JOIN `role_policy_binding` rpb
+                 ON rpb.`policy_id` = p.id
+                AND rpb.`role_id` = ?
+                AND rpb.`deleted` = 0
+            WHERE p.`deleted` = 0"#,
+    )
+    .bind(role_id)
+    .fetch_all(&app.pool)
+    .await
+    .map_err(errors::any)?;
+    let mut statements: Vec<cim_pim::Statement> = Vec::new();
+    for row in policy_rows {
+        let stmt: sqlx::types::Json<Vec<cim_pim::Statement>> =
+            row.try_get("statement").map_err(errors::any)?;
+        statements.extend(stmt.0);
+    }
 
     let keys = provider_keys(&provider).await?;
     let claims = verify_assertion(
@@ -223,7 +260,8 @@ pub async fn assume_role_with_oidc(
         kid,
         &keys,
     )?;
-    // Trust policy: statements evaluated over the assertion claims.
+    // Statements evaluated over the assertion claims — same table as
+    // authz, same matcher; only the request context differs.
     let subject = claims
         .get("sub")
         .and_then(|v| v.as_str())
@@ -242,15 +280,15 @@ pub async fn assume_role_with_oidc(
         context,
     };
     app.matcher
-        .is_allow(&provider.trust_policy, &req)
+        .is_allow(&statements, &req)
         .map_err(|err| errors::forbidden(&err.to_string()))?;
-
-    issue_session(app, &provider, &subject, claims).await
+    issue_session(app, &provider, role_id.to_string(), &subject, claims).await
 }
 
 async fn issue_session(
     app: &AppState,
     provider: &OidcProvider,
+    role_id: String,
     subject: &str,
     claims: serde_json::Map<String, serde_json::Value>,
 ) -> Result<FederationCredentials> {
@@ -265,7 +303,7 @@ async fn issue_session(
             sub: session_subject.clone(),
             ..Default::default()
         },
-        roles: vec![provider.role_id.clone()],
+        roles: vec![role_id.clone()],
         act: Some(subject.to_owned()),
         restriction: Some(Restriction {
             accounts: provider
@@ -303,7 +341,7 @@ async fn issue_session(
             id: id.to_string(),
             account_id: provider.account_id.clone(),
             provider_id: Some(provider.id.clone()),
-            role_id: Some(provider.role_id.clone()),
+            role_id: Some(role_id),
             subject: session_subject,
             access_key_id: access_key_id.clone(),
             secret_hash,

@@ -104,8 +104,8 @@ utf8mb4 键宽 × 每个二级索引）双重否定；Percona 实测 char(36) �
 - `deleted_at` 保留为人类/审计元数据，**绝不参与唯一键**（NULL 陷阱）。
 - 独立 `idx_deleted`：绝大多数行 deleted=0，优化器会正确地弃用它走全表/覆盖扫描；
   其价值仅在稀有的 `deleted <> 0` 运维查询 —— 建议按 `information_schema.
-  INDEX_STATISTICS` 实测后裁剪；活行过滤一律折入复合索引（现有 `(parent_id,
-  deleted)` 即正确形状）。
+  INDEX_STATISTICS` 实测后裁剪；活行过滤一律折入复合索引（例如 `account` 的
+  `(name, deleted)` 即正确形状，`(parent_id, deleted)` 随层级模型退役）。
 - 若产品只需要「谁在何时删了什么」而不需要真恢复：硬删 + 已有 `audit_event`
   （或 MariaDB `WITH SYSTEM VERSIONING` 系统版本表）能去掉每条查询的
   `deleted = 0` 谓词并恢复 FK 语义 —— 值得作为后续演进项评估。

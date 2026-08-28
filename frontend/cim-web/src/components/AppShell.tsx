@@ -1,5 +1,6 @@
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
+import { redirectToLogin } from '../auth/oidc';
 import type { ReactNode } from 'react';
 
 interface NavEntry {
@@ -33,8 +34,8 @@ const SECTIONS: { title: string; entries: NavEntry[] }[] = [
     title: 'Security',
     entries: [
       { to: '/audit', label: 'Audit' },
-      { to: '/revocations', label: 'Revocations' },
       { to: '/federation', label: 'Federation' },
+      { to: '/sessions', label: 'Sessions' },
     ],
   },
 ];
@@ -46,17 +47,13 @@ const PAGE_TITLES: Record<string, string> = {
   groups: 'Groups',
   'service-accounts': 'Service Accounts',
   roles: 'Roles',
-  policies: 'Policies',
-  assignments: 'Assignments',
-  audit: 'Audit',
-  revocations: 'Revocations',
   federation: 'Federation',
+  sessions: 'Sessions',
 };
 
 export function AppShell() {
   const { state, logout } = useAuth();
   const location = useLocation();
-  const navigate = useNavigate();
 
   const segments = location.pathname.split('/').filter(Boolean);
   const section = segments[0] ?? 'overview';
@@ -103,7 +100,7 @@ export function AppShell() {
               className="cim-header__logout"
               onClick={async () => {
                 await logout();
-                navigate('/signin');
+                redirectToLogin();
               }}
               style={{
                 border: '1px solid var(--border-strong)',

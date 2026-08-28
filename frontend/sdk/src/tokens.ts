@@ -11,7 +11,7 @@ export interface ClientCredentials {
   client_secret: string;
 }
 
-export interface PasswordGrantInput extends ClientCredentials {
+export interface PasswordGrantInput {
   username: string;
   password: string;
   /** Space-separated; include `offline_access` to receive a refresh token. */
@@ -19,7 +19,15 @@ export interface PasswordGrantInput extends ClientCredentials {
   nonce?: string;
 }
 
-export interface RefreshGrantInput extends ClientCredentials {
+export interface AuthorizationCodeGrantInput {
+  code: string;
+  /** Must match the redirect_uri used in the /authorize request. */
+  redirect_uri: string;
+  /** PKCE verifier stored at authorize time. */
+  code_verifier: string;
+}
+
+export interface RefreshGrantInput {
   refresh_token: string;
   scope?: string;
 }
@@ -35,8 +43,8 @@ export class TokenEndpoint {
   /**
    * Resource-owner password grant. The management console's primary login
    * path: pass `scope: 'openid profile email offline_access'` to get a
-   * rotating refresh token. Confidential-client only — both `client_id`
-   * and `client_secret` are required (RFC 6749 §4.3, OAuth 2.1 §4.3).
+   * rotating refresh token. The client registry is retired — the grant
+   * authenticates the user alone (RFC 6749 §4.3).
    */
   password(input: PasswordGrantInput): Promise<TokenResponse> {
     return this.http.postForm<TokenResponse>('/token', {
@@ -45,8 +53,6 @@ export class TokenEndpoint {
       password: input.password,
       scope: input.scope ?? 'openid profile email offline_access',
       nonce: input.nonce ?? cryptoRandomUuid(),
-      client_id: input.client_id,
-      client_secret: input.client_secret,
     });
   }
 
@@ -56,8 +62,22 @@ export class TokenEndpoint {
       grant_type: 'refresh_token',
       refresh_token: input.refresh_token,
       ...(input.scope ? { scope: input.scope } : {}),
-      client_id: input.client_id,
-      client_secret: input.client_secret,
+    });
+  }
+
+  /**
+   * Authorization-code grant (PKCE). The console's login path: the
+   * browser round-trips through the server's end-user page and lands
+   * back on the console callback with a code; exchange it here for the
+   * access/refresh pair. The client registry is retired, so no client
+   * credentials are sent — the code itself names the issuer.
+   */
+  authorizationCode(input: AuthorizationCodeGrantInput): Promise<TokenResponse> {
+    return this.http.postForm<TokenResponse>('/token', {
+      grant_type: 'authorization_code',
+      code: input.code,
+      redirect_uri: input.redirect_uri,
+      code_verifier: input.code_verifier,
     });
   }
 

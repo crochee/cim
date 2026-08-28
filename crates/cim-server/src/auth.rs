@@ -5,12 +5,10 @@ use axum_extra::{
     headers::{authorization::Bearer, Authorization},
     TypedHeader,
 };
-use chrono::Utc;
 use http::{request::Parts, Method};
 
 use crate::error::AppError;
 use cim_slo::{errors, Result};
-use cim_storage::client::Client;
 use cim_storage::{user::User, Interface};
 
 use crate::{
@@ -97,22 +95,16 @@ where
             .verify(token.token())
             .await
             .map_err(|_| errors::unauthorized())?;
-        if app
-            .store
-            .revocation
-            .is_revoked(&claims.jti, Utc::now().timestamp())
-            .await?
-        {
-            return Err(errors::unauthorized().into());
-        }
 
         // Resolve the principal. Three mutually exclusive shapes:
         //
         //   - federated/STS (roles claim set): the token carries its
         //     own identity, account_id is empty (downstream PDPs scope
         //     via `restriction`);
-        //   - OAuth client (client_id claim): the client itself is
-        //     the subject, with its owner's account;
+        //   - service principal (client_id claim): the token was
+        //     minted by the client_credentials grant (or the internal
+        //     STS endpoint) for a service account — the subject is the
+        //     account id and its owner account comes from that row;
         //   - user / service-account: numeric ids are looked up as
         //     users first; missing rows fall back to the
         //     service-account store. Both internal service tokens and
@@ -123,13 +115,20 @@ where
         //     doesn't go unnoticed.
         let (subject, account_id, user) = if !claims.roles.is_empty() {
             (claims.claim.sub.clone(), String::new(), None)
-        } else if let Some(id) = &claims.client_id {
-            let mut client = Client {
-                id: id.clone(),
+        } else if claims.client_id.is_some() {
+            let mut sa = cim_storage::service_account::ServiceAccount {
+                id: claims.claim.sub.clone(),
                 ..Default::default()
             };
-            app.store.client.get(&mut client).await?;
-            (claims.claim.sub.clone(), client.account_id.clone(), None)
+            match app.store.service_account.get(&mut sa).await {
+                Ok(()) => {
+                    if sa.status == 0 {
+                        return Err(errors::unauthorized().into());
+                    }
+                    (sa.id.clone(), sa.account_id.clone(), None)
+                }
+                Err(_) => return Err(errors::unauthorized().into()),
+            }
         } else {
             let mut user = User {
                 id: claims.claim.sub.clone(),

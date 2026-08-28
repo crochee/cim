@@ -4,7 +4,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use chrono::DateTime;
@@ -46,14 +45,6 @@ impl Config {
             .unwrap_or_else(|| "http://localhost:30050".to_string())
     }
 
-    pub fn effective_client_id(&self) -> Option<String> {
-        env_override("CIM_CLIENT_ID").or_else(|| self.client_id.clone())
-    }
-
-    pub fn effective_client_secret(&self) -> Option<String> {
-        env_override("CIM_CLIENT_SECRET").or_else(|| self.client_secret.clone())
-    }
-
     pub fn to_session_state(&self) -> Option<SessionState> {
         self.session.as_ref().map(|stored| SessionState {
             access_token: stored.access_token.clone(),
@@ -63,10 +54,6 @@ impl Config {
             subject: stored.subject.clone(),
         })
     }
-}
-
-fn env_override(key: &str) -> Option<String> {
-    std::env::var(key).ok().filter(|value| !value.is_empty())
 }
 
 pub fn config_path() -> Result<PathBuf> {
@@ -114,11 +101,4 @@ fn restrict_permissions(path: &Path) -> Result<()> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
-}
-
-pub fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or(0)
 }

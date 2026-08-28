@@ -169,15 +169,14 @@ macro_rules! crud {
         };
     };
 }
-
 use cim_client::{
     AccountContent, AccountListParams, GroupContent, GroupListParams,
     GroupUserContent, GroupUserListParams, OidcProviderContent,
-    OidcProviderListParams, PolicyContent, PolicyListParams, PolicyRoleContent,
-    PolicyRoleListParams, RevocationContent, RevocationListParams,
+    OidcProviderListParams, PolicyContent, PolicyListParams,
     RoleAssignmentContent, RoleAssignmentListParams, RoleContent,
-    RoleListParams, ServiceAccountContent, ServiceAccountListParams,
-    UserContent, UserListParams,
+    RoleListParams, RolePolicyBindingContent, RolePolicyBindingListParams,
+    ServiceAccountContent, ServiceAccountListParams, UserContent,
+    UserListParams,
 };
 
 crud!(
@@ -186,12 +185,7 @@ crud!(
     accounts,
     AccountContent,
     AccountListParams,
-    &[
-        ("ID", "id"),
-        ("NAME", "name"),
-        ("PARENT", "parent_id"),
-        ("DESC", "desc")
-    ]
+    &[("ID", "id"), ("NAME", "name"), ("DESC", "desc")]
 );
 crud!(
     USERS,
@@ -257,12 +251,12 @@ crud!(
     ]
 );
 crud!(
-    POLICY_ROLES,
-    "policy_role",
-    policy_roles,
-    PolicyRoleContent,
-    PolicyRoleListParams,
-    &[("ID", "id"), ("POLICY", "policy_id"), ("ROLE", "role_id")]
+    ROLE_POLICY_BINDINGS,
+    "role_policy_binding",
+    role_policy_bindings,
+    RolePolicyBindingContent,
+    RolePolicyBindingListParams,
+    &[("ID", "id"), ("ROLE", "role_id"), ("POLICY", "policy_id")]
 );
 crud!(
     ROLE_ASSIGNMENTS,
@@ -275,18 +269,6 @@ crud!(
         ("ROLE", "role_id"),
         ("TYPE", "principal_type"),
         ("PRINCIPAL", "principal_id")
-    ]
-);
-crud!(
-    REVOCATIONS,
-    "revocation",
-    revocations,
-    RevocationContent,
-    RevocationListParams,
-    &[
-        ("ID", "id"),
-        ("TOKEN", "token_id"),
-        ("EXPIRATION", "expiration")
     ]
 );
 crud!(
@@ -312,9 +294,8 @@ pub fn spec_for(resource: &str) -> Option<&'static CrudSpec> {
         "service-accounts" => &SERVICE_ACCOUNTS,
         "roles" => &ROLES,
         "policies" => &POLICIES,
-        "policy-roles" => &POLICY_ROLES,
+        "role-policy-bindings" => &ROLE_POLICY_BINDINGS,
         "role-assignments" => &ROLE_ASSIGNMENTS,
-        "revocations" => &REVOCATIONS,
         "oidc-providers" => &OIDC_PROVIDERS,
         _ => return None,
     })

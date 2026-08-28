@@ -1,10 +1,12 @@
-import { Suspense, lazy } from 'react';
-import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { Suspense, lazy, useEffect } from 'react';
+import { Navigate, Route, Routes } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import { ToastProvider } from './components/Toast';
 import { AppShell } from './components/AppShell';
-import { LoginPage } from './pages/LoginPage';
+import { CallbackPage } from './pages/CallbackPage';
+import { redirectToLogin } from './auth/oidc';
+const SessionsPage = lazy(() => import('./pages/SessionsPage').then((m) => ({ default: m.SessionsPage })));
 
 const OverviewPage = lazy(() => import('./pages/OverviewPage').then((m) => ({ default: m.OverviewPage })));
 const AccountsPage = lazy(() => import('./pages/AccountsPage').then((m) => ({ default: m.AccountsPage })));
@@ -16,17 +18,7 @@ const ServiceAccountsPage = lazy(() =>
   import('./pages/ServiceAccountsPage').then((m) => ({ default: m.ServiceAccountsPage })),
 );
 const RolesPage = lazy(() => import('./pages/RolesPage').then((m) => ({ default: m.RolesPage })));
-const PoliciesPage = lazy(() => import('./pages/PoliciesPage').then((m) => ({ default: m.PoliciesPage })));
-const PolicyDetailPage = lazy(() =>
-  import('./pages/PoliciesPage').then((m) => ({ default: m.PolicyDetailPage })),
-);
-const AssignmentsPage = lazy(() =>
-  import('./pages/AssignmentsPage').then((m) => ({ default: m.AssignmentsPage })),
-);
 const AuditPage = lazy(() => import('./pages/SecurityPages').then((m) => ({ default: m.AuditPage })));
-const RevocationsPage = lazy(() =>
-  import('./pages/SecurityPages').then((m) => ({ default: m.RevocationsPage })),
-);
 const FederationPage = lazy(() =>
   import('./pages/SecurityPages').then((m) => ({ default: m.FederationPage })),
 );
@@ -47,11 +39,15 @@ function RouteFallback(): ReactNode {
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { state, ready } = useAuth();
-  const location = useLocation();
-  if (!ready) return <RouteFallback />;
-  if (state === undefined) {
-    return <Navigate to="/signin" replace state={{ from: location.pathname }} />;
-  }
+  // No login page lives in the console: an unauthenticated visit
+  // bounces to the server's /authorize → end-user login page
+  // (rendered from the oidc_provider table).
+  useEffect(() => {
+    if (ready && state === undefined) {
+      redirectToLogin();
+    }
+  }, [ready, state]);
+  if (!ready || state === undefined) return <RouteFallback />;
   return children;
 }
 
@@ -61,7 +57,7 @@ export default function App() {
       <ToastProvider>
         <Suspense fallback={<RouteFallback />}>
           <Routes>
-            <Route path="/signin" element={<LoginPage />} />
+            <Route path="/console/callback" element={<CallbackPage />} />
             <Route
               element={
                 <RequireAuth>
@@ -77,12 +73,9 @@ export default function App() {
               <Route path="/groups/:id" element={<GroupDetailPage />} />
               <Route path="/service-accounts" element={<ServiceAccountsPage />} />
               <Route path="/roles" element={<RolesPage />} />
-              <Route path="/policies" element={<PoliciesPage />} />
-              <Route path="/policies/:id" element={<PolicyDetailPage />} />
-              <Route path="/assignments" element={<AssignmentsPage />} />
               <Route path="/audit" element={<AuditPage />} />
-              <Route path="/revocations" element={<RevocationsPage />} />
               <Route path="/federation" element={<FederationPage />} />
+              <Route path="/sessions" element={<SessionsPage />} />
             </Route>
             <Route path="*" element={<Navigate to="/overview" replace />} />
           </Routes>

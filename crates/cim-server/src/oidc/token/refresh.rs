@@ -3,19 +3,13 @@ use serde::Deserialize;
 
 use cim_slo::{errors, Result};
 use cim_storage::{
-    client, offlinesession, refresh_token, revocation::RevocationStore, user,
-    Interface, List, WatchInterface,
+    offlinesession, refresh_token, user, Interface, List, WatchInterface,
 };
 
 use crate::oidc::{token, valid_scope};
 
 #[derive(Debug, Deserialize)]
 pub struct RefreshGrantOptions {
-    #[serde(default)]
-    pub client_id: Option<String>,
-    #[serde(default)]
-    pub client_secret: Option<String>,
-
     pub refresh_token: String,
     /// RFC 6749 §6: optional; absent means "keep the originally
     /// granted scopes".
@@ -23,27 +17,19 @@ pub struct RefreshGrantOptions {
     pub scope: Option<String>,
 }
 
-pub struct RefreshGrant<'a, S, R, T, O, U, V> {
-    pub client_store: &'a S,
+pub struct RefreshGrant<'a, R, T, O, U> {
     pub refresh_store: &'a R,
     pub token_creator: &'a T,
     pub offline_session_store: &'a O,
     pub user_store: &'a U,
-    /// Used to short-circuit the grant when an admin revokes the
-    /// refresh token's jti (== refresh_id). The bearer-auth path checks
-    /// this on every API call; the refresh grant previously skipped
-    /// the lookup, so a revoked session kept producing new access
-    /// tokens indefinitely.
-    pub revocation_store: &'a V,
     pub absolute_lifetime: Duration,
     pub valid_if_not_used_for: Duration,
     pub reuse_interval: Duration,
     pub rotate_refresh_tokens: bool,
 }
 
-impl<S, R, T, O, U, V> RefreshGrant<'_, S, R, T, O, U, V>
+impl<R, T, O, U> RefreshGrant<'_, R, T, O, U>
 where
-    S: Interface<T = client::Client>,
     R: Interface<T = refresh_token::RefreshToken>,
     T: token::Token,
     O: Interface<
@@ -51,7 +37,6 @@ where
         L = offlinesession::ListParams,
     >,
     U: WatchInterface<T = user::User> + Send + Sync + Clone + 'static,
-    V: RevocationStore + Send + Sync,
 {
     pub fn now(&self) -> DateTime<Utc> {
         Utc::now()
@@ -77,7 +62,6 @@ where
     }
     pub async fn grant(
         &self,
-        client_info: &client::Client,
         opts: &RefreshGrantOptions,
     ) -> Result<token::TokenResponse> {
         let mut claim_refresh_token: token::ClaimRefreshToken =
@@ -87,13 +71,14 @@ where
             ..Default::default()
         };
         self.refresh_store.get(&mut refresh_token).await?;
-        if !refresh_token.client_id.eq(&client_info.id) {
-            return Err(errors::bad_request(
-                "refresh token does not belong to this client",
-            ));
-        }
         if !refresh_token.token.eq(&claim_refresh_token.token) {
             return Err(errors::bad_request("invalid refresh token"));
+        }
+        // Revocation is a column now: a non-NULL `revoked_at` (RFC 7009
+        // /revoke or the session admin DELETE) kills the whole chain —
+        // no separate jti deny list to consult.
+        if refresh_token.revoked_at.is_some() {
+            return Err(errors::bad_request("refresh token has been revoked"));
         }
         if self.completely_expired(refresh_token.created_at.and_utc()) {
             return Err(errors::bad_request("refresh token expired"));
@@ -102,17 +87,6 @@ where
             return Err(errors::bad_request(
                 "refresh token expired because it was not used in time",
             ));
-        }
-        // Revocation kill-switch: when an admin revokes a session/jti,
-        // the refresh-token chain must die too. The refresh token's
-        // stable id (== refresh_id) is the lookup key — same identifier
-        // minted at issue time, no separate jti needed.
-        if self
-            .revocation_store
-            .is_revoked(&claim_refresh_token.refresh_id, self.now().timestamp())
-            .await?
-        {
-            return Err(errors::bad_request("refresh token has been revoked"));
         }
 
         let mut sessions = List::default();
@@ -157,8 +131,9 @@ where
             ));
         }
 
-        let audience =
-            valid_scope(self.client_store, &client_info.id, &scopes).await?;
+        // The relying-party label on the row is the audience; the
+        // refresh path validates scope names only (registry-free).
+        let audience = valid_scope(&refresh_token.client_id, &scopes).await?;
         let aud = match audience.len() {
             0 => "".to_string(),
             1 => audience[0].clone(),

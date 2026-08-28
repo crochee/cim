@@ -20,7 +20,6 @@ export function AccountsPage() {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
   const [desc, setDesc] = useState('');
-  const [parentId, setParentId] = useState('');
   const [withAdmin, setWithAdmin] = useState(false);
   const [adminDesc, setAdminDesc] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
@@ -36,7 +35,6 @@ export function AccountsPage() {
         client.accounts.create({
           name: name.trim(),
           desc: desc.trim() || name.trim(),
-          ...(parentId.trim() !== '' ? { parent_id: parentId.trim() } : {}),
           ...(withAdmin
             ? {
                 admin: {
@@ -51,7 +49,6 @@ export function AccountsPage() {
       setOpen(false);
       setName('');
       setDesc('');
-      setParentId('');
       setWithAdmin(false);
       setAdminDesc('');
       setAdminPassword('');
@@ -67,11 +64,10 @@ export function AccountsPage() {
     <>
     <ResourceList
       title="Accounts"
-      subtitle="Tenant containers — hierarchical, isolation boundary"
+      subtitle="Tenant containers — isolation boundary"
       columns={[
         { header: 'ID', cell: (row) => <span className="cim-table__id">{row.id}</span> },
         { header: 'Name', cell: (row) => row.name },
-        { header: 'Parent', cell: (row) => row.parent_id ?? <span className="cim-pill cim-pill--blue">root</span> },
         { header: 'Description', cell: (row) => <span className="cim-table__desc">{row.desc}</span> },
         { header: 'Created', cell: (row) => <span className="cim-table__time">{row.created_at}</span> },
       ]}
@@ -125,22 +121,14 @@ export function AccountsPage() {
             />
           </label>
           <label className="cim-form__label">
-            Parent account id
+            Description
             <input
-              value={parentId}
-              onChange={(event) => setParentId(event.target.value)}
-              placeholder="empty for a root account"
+              value={desc}
+              onChange={(event) => setDesc(event.target.value)}
+              placeholder="optional"
             />
           </label>
         </div>
-        <label className="cim-form__label">
-          Description
-          <input
-            value={desc}
-            onChange={(event) => setDesc(event.target.value)}
-            placeholder="optional"
-          />
-        </label>
         <label className="cim-form__label">
           <input
             type="checkbox"

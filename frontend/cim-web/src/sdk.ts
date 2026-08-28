@@ -6,9 +6,9 @@
  * 401 retry hook. Same-origin deployment (dev proxy or the server's
  * static mount) keeps CORS out of the picture entirely.
  *
- * OAuth client credentials are NOT persisted: every login asks for
- * them again so the user keeps possession of the secret at the cost of
- * re-typing the random string each session.
+ * Login is an OIDC authorization-code round-trip: the console holds no
+ * login form, it redirects to the server's end-user page and adopts
+ * the returned tokens via the /console/callback route (see auth/oidc).
  */
 import { CimClient, SessionManager, type SessionState } from '@cim/sdk';
 
@@ -33,15 +33,8 @@ const localStorageStore = {
   },
 };
 
-// Placeholder pair: the real credentials are typed at login and
-// applied via `session.setClientCredentials(...)` right before
-// `loginPassword`. The SDK's constructor requires the pair up front
-// (the server's grants are confidential-client-only), so the console
-// satisfies it with empty strings that no grant would ever accept.
 export const session = new SessionManager({
   baseUrl: '',
-  clientId: '',
-  clientSecret: '',
   store: localStorageStore,
 });
 

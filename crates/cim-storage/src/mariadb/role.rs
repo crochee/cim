@@ -58,14 +58,14 @@ impl Interface for RoleImpl {
             return Err(errors::forbidden(&"can't delete role, because it is attached to user".to_string()));
         };
         if sqlx::query(
-            r#"SELECT COUNT(*) as count FROM `policy_role` WHERE `role_id` = ? AND `deleted` = 0"#,
+            r#"SELECT COUNT(*) as count FROM `role_policy_binding` WHERE `role_id` = ? AND `deleted` = 0"#,
         )
         .bind(id)
         .fetch_one(&self.pool)
         .await
         .map_err(errors::any)?.try_get::<i64,_>("count").map_err(errors::any)?!=0{
             return Err(errors::forbidden(&"can't delete role, because a policy is attached to it".to_string()));
-        };
+        }
         sqlx::query(
             r#"UPDATE `role` SET `deleted` = `id`,`deleted_at`= now()
             WHERE id = ? AND `deleted` = 0;"#,

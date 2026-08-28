@@ -10,7 +10,7 @@
 //! use std::sync::Arc;
 //! use cim_client::{CimClient, SessionManager};
 //!
-//! let session = Arc::new(SessionManager::new("http://localhost:30050", "42", "console-secret")?);
+//! let session = Arc::new(SessionManager::new("http://localhost:30050")?);
 //! let client = CimClient::new("http://localhost:30050")?.with_session(session);
 //! client.session().unwrap().login_password("admin", "AdminPassword12345").await?;
 //!
@@ -31,9 +31,8 @@ pub use cim_slo::errors::Error;
 pub use cim_slo::Result;
 pub use client::CimClient;
 pub use resources::{
-    Accounts, AuditEvents, GroupUsers, Groups, OidcProviders, Policies,
-    PolicyRoles, Revocations, RoleAssignments, Roles, ServiceAccounts, Users,
+    Accounts, AuditEvents, GroupUsers, Groups, OidcProviders, Policies, Users,
 };
-pub use session::{ClientCredentials, SessionManager, SessionState};
+pub use session::{SessionManager, SessionState};
 pub use tokens::Tokens;
 pub use types::*;

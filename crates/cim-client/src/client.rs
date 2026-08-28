@@ -8,13 +8,9 @@ use serde_json::Value;
 
 use crate::resources::{
     Accounts, AuditEvents, GroupUsers, Groups, OidcProviders, Policies,
-    PolicyRoles, Revocations, RoleAssignments, Roles, ServiceAccounts, Users,
+    RoleAssignments, RolePolicyBindings, Roles, ServiceAccounts, Users,
 };
-use crate::session::SessionManager;
-use crate::tokens::Tokens;
-use crate::types::AuthzCheck;
-use crate::{Error, Result};
-
+use crate::{AuthzCheck, Error, Result, SessionManager, Tokens};
 /// One cim server, one optional session, typed access to every resource.
 ///
 /// ```no_run
@@ -22,7 +18,7 @@ use crate::{Error, Result};
 /// use std::sync::Arc;
 /// use cim_client::{CimClient, SessionManager};
 ///
-/// let session = Arc::new(SessionManager::new("http://localhost:30050", "42", "console-secret")?);
+/// let session = Arc::new(SessionManager::new("http://localhost:30050")?);
 /// let client = CimClient::new("http://localhost:30050")?.with_session(session);
 /// client.session().unwrap().login_password("admin", "pw").await?;
 /// let users = client.users().list(Default::default()).await?;
@@ -93,20 +89,15 @@ impl CimClient {
         Policies::new(self)
     }
 
-    pub fn policy_roles(&self) -> PolicyRoles<'_> {
-        PolicyRoles::new(self)
+    pub fn role_policy_bindings(&self) -> RolePolicyBindings<'_> {
+        RolePolicyBindings::new(self)
     }
-
     pub fn role_assignments(&self) -> RoleAssignments<'_> {
         RoleAssignments::new(self)
     }
 
     pub fn audit_events(&self) -> AuditEvents<'_> {
         AuditEvents::new(self)
-    }
-
-    pub fn revocations(&self) -> Revocations<'_> {
-        Revocations::new(self)
     }
 
     pub fn oidc_providers(&self) -> OidcProviders<'_> {

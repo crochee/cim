@@ -1,7 +1,7 @@
 import { Http } from './http.js';
 import { TokenEndpoint, UserInfoEndpoint } from './tokens.js';
 import type { SessionManager } from './session.js';
-import { AccountsResource, AuditEventsResource, GroupUsersResource, GroupsResource, OidcProvidersResource, PoliciesResource, PolicyRolesResource, RevocationsResource, RoleAssignmentsResource, RolesResource, ServiceAccountsResource, UsersResource } from './resources.js';
+import { AccountsResource, AuditEventsResource, GroupUsersResource, GroupsResource, OidcProvidersResource, PoliciesResource, RefreshTokensResource, RoleAssignmentsResource, RolePolicyBindingsResource, RolesResource, ServiceAccountsResource, StsSessionsResource, UsersResource } from './resources.js';
 import type { AuthzCheck } from './types.js';
 export interface CimClientOptions {
     /** Server origin, e.g. `http://localhost:30050`. */
@@ -33,10 +33,11 @@ export declare class CimClient {
     readonly serviceAccounts: ServiceAccountsResource;
     readonly roles: RolesResource;
     readonly policies: PoliciesResource;
-    readonly policyRoles: PolicyRolesResource;
+    readonly rolePolicyBindings: RolePolicyBindingsResource;
     readonly roleAssignments: RoleAssignmentsResource;
     readonly auditEvents: AuditEventsResource;
-    readonly revocations: RevocationsResource;
+    readonly refreshTokens: RefreshTokensResource;
+    readonly stsSessions: StsSessionsResource;
     readonly oidcProviders: OidcProvidersResource;
     constructor(options: CimClientOptions);
     /**

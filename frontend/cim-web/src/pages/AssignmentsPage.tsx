@@ -7,9 +7,9 @@ import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toast';
 import { SearchBox } from '../components/SearchBox';
 import { dangerButton, primaryButton, secondaryButton } from '../components/buttons';
-import type { PolicyRole, PrincipalType, RoleAssignment } from '@cim/sdk';
+import type { PrincipalType, RoleAssignment, RolePolicyBinding } from '@cim/sdk';
 
-const PRINCIPAL_TYPES: PrincipalType[] = ['User', 'Group', 'ServiceAccount'];
+const PRINCIPAL_TYPES: PrincipalType[] = ['User', 'Group', 'ServiceAccount', 'OidcProvider'];
 
 export function AssignmentsPage() {
   const [tab, setTab] = useState<'roles' | 'policies'>('roles');
@@ -212,9 +212,9 @@ function RoleAssignments() {
 }
 
 function PolicyBindings() {
-  const list = useResourceList<PolicyRole>(
-    () => client.policyRoles.list({ limit: 500 }),
-    'policy-roles',
+  const list = useResourceList<RolePolicyBinding>(
+    () => client.rolePolicyBindings.list({ limit: 500 }),
+    'role-policy-bindings',
     (row, query) => row.policy_id.includes(query) || row.role_id.includes(query),
   );
   const toast = useToast();
@@ -229,7 +229,8 @@ function PolicyBindings() {
     setBusy(true);
     setError(undefined);
     try {
-      const created = await withAuth(() => client.policyRoles.attach(policyId, roleId));
+      const created = await withAuth(() =>
+        client.rolePolicyBindings.bind(roleId, policyId));
       toast.push('success', `Binding ${created.id} created.`);
       setOpen(false);
       setPolicyId('');
@@ -241,7 +242,6 @@ function PolicyBindings() {
       setBusy(false);
     }
   };
-
   return (
     <>
     <ResourceList
@@ -260,7 +260,7 @@ function PolicyBindings() {
                   onClick={async () => {
                     if (!window.confirm(`Detach binding ${row.id}?`)) return;
                     try {
-                      await withAuth(() => client.policyRoles.remove(row.id));
+                      await withAuth(() => client.rolePolicyBindings.remove(row.id));
                       toast.push('success', 'Binding removed.');
                       list.refresh();
                     } catch (cause) {

@@ -27,13 +27,6 @@ pub struct SessionState {
     pub subject: Option<String>,
 }
 
-/// Client credentials for the token endpoint (`client_secret_post`).
-#[derive(Clone, Debug)]
-pub struct ClientCredentials {
-    pub client_id: String,
-    pub client_secret: String,
-}
-
 /// Owns the access/refresh token pair for one principal.
 ///
 /// - [`SessionManager::access_token`] returns a non-expired token,
@@ -42,36 +35,26 @@ pub struct ClientCredentials {
 ///   the client's 401 retry (server-side revocation of a still-valid
 ///   token must be recoverable).
 /// - Concurrent refreshes share one in-flight guard.
+///
+/// The OAuth client registry is retired: human grants authenticate
+/// with the user's own username/password (password grant) or refresh
+/// token possession, so the manager needs no client credentials.
 #[derive(Debug)]
 pub struct SessionManager {
     http: reqwest::Client,
     base: reqwest::Url,
-    credentials: ClientCredentials,
     state: RwLock<Option<SessionState>>,
     refresh_gate: Mutex<()>,
 }
 
 impl SessionManager {
-    /// Build a session manager for the server at `base_url`. Client
-    /// credentials are mandatory: every token-endpoint grant in cim is
-    /// confidential-client-only (RFC 6749 §4.3, OAuth 2.1 §4.3), and
-    /// refresh tokens are bound to the issuing client — without the
-    /// pair neither login nor refresh can succeed.
-    pub fn new(
-        base_url: &str,
-        client_id: &str,
-        client_secret: &str,
-    ) -> Result<Self> {
+    /// Build a session manager for the server at `base_url`.
+    pub fn new(base_url: &str) -> Result<Self> {
         let base = reqwest::Url::parse(base_url.trim_end_matches('/'))
             .map_err(|_| Error::invalid_base(base_url.to_string()))?;
-        let credentials = ClientCredentials {
-            client_id: client_id.to_string(),
-            client_secret: client_secret.to_string(),
-        };
         Ok(Self {
             http: reqwest::Client::new(),
             base,
-            credentials,
             state: RwLock::new(None),
             refresh_gate: Mutex::new(()),
         })
@@ -90,8 +73,8 @@ impl SessionManager {
         self.state.read().await.clone()
     }
 
-    /// End the session locally (the refresh token is not revoked
-    /// server-side; use `POST /apis/v1/revocations` to kill tokens).
+    /// End the session locally (revoke the refresh token server-side
+    /// via `DELETE /apis/v1/sessions/{id}` if desired).
     pub async fn logout(&self) {
         {
             let mut current = self.state.write().await;
@@ -106,15 +89,13 @@ impl SessionManager {
         password: &str,
     ) -> Result<SessionState> {
         let nonce = uuid::Uuid::new_v4().to_string();
-        let mut form = vec![
+        let form = vec![
             ("grant_type", "password"),
             ("username", username),
             ("password", password),
             ("scope", "openid profile email offline_access"),
             ("nonce", nonce.as_str()),
         ];
-        form.push(("client_id", self.credentials.client_id.as_str()));
-        form.push(("client_secret", self.credentials.client_secret.as_str()));
         let response = self.token_request(&form).await?;
         self.adopt(response, Some(username)).await
     }
@@ -183,12 +164,10 @@ impl SessionManager {
             .refresh_token
             .clone()
             .ok_or_else(Error::no_refresh_token)?;
-        let mut form = vec![
+        let form = vec![
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token.as_str()),
         ];
-        form.push(("client_id", self.credentials.client_id.as_str()));
-        form.push(("client_secret", self.credentials.client_secret.as_str()));
         let response = self.token_request(&form).await?;
         let subject = current.subject.clone();
         self.adopt(response, subject.as_deref()).await

@@ -85,7 +85,6 @@ export interface Statement {
 }
 export interface Account {
     id: string;
-    parent_id: string | null;
     name: string;
     desc: string;
     created_at: string;
@@ -94,7 +93,6 @@ export interface Account {
 export interface AccountContent {
     name: string;
     desc: string;
-    parent_id?: string;
     /** Provision the account's first admin (user + Admin group + AccountAdmin role). */
     admin?: AccountAdmin;
 }
@@ -104,7 +102,6 @@ export interface AccountAdmin extends ClaimOpts {
 }
 export interface AccountListParams extends Pagination {
     id?: string;
-    parent_id?: string;
     name?: string;
 }
 export interface User extends ClaimOpts {
@@ -229,23 +226,26 @@ export interface PolicyListParams extends Pagination {
     user_id?: string;
     role_id?: string;
 }
-export interface PolicyRole {
+export interface RolePolicyBinding {
     id: string;
-    policy_id: string;
+    account_id: string;
     role_id: string;
+    policy_id: string;
+    condition?: string;
     created_at: string;
     updated_at: string;
 }
-export interface PolicyRoleContent {
-    policy_id: string;
+export interface RolePolicyBindingContent {
     role_id: string;
+    policy_id: string;
+    condition?: string;
 }
-export interface PolicyRoleListParams extends Pagination {
+export interface RolePolicyBindingListParams extends Pagination {
     id?: string;
     policy_id?: string;
     role_id?: string;
 }
-export type PrincipalType = 'User' | 'Group' | 'ServiceAccount';
+export type PrincipalType = 'User' | 'Group' | 'ServiceAccount' | 'OidcProvider';
 export interface RoleAssignment {
     id: string;
     role_id: string;
@@ -282,26 +282,6 @@ export interface AuditListParams extends Pagination {
     category?: string;
     subject?: string;
 }
-export interface Revocation {
-    id: string;
-    /** Token `jti`. */
-    token_id: string;
-    /** Unix seconds. */
-    expiration: number;
-    desc?: string;
-    created_at: string;
-    updated_at: string;
-}
-export interface RevocationContent {
-    token_id: string;
-    /** Unix seconds; <= now makes the server default to now + 86400 on create. */
-    expiration: number;
-    desc?: string;
-}
-export interface RevocationListParams extends Pagination {
-    id?: string;
-    token_id?: string;
-}
 export interface OidcProvider {
     id: string;
     account_id: string | null;
@@ -309,8 +289,8 @@ export interface OidcProvider {
     issuer: string;
     jwks_uri: string | null;
     audience: string | null;
-    trust_policy: Statement[];
-    role_id: string;
+    /** Extra attributes (JSON); the self 'cim' row carries the discovery document. */
+    attrs?: unknown;
     created_at: string;
     updated_at: string;
 }
@@ -320,13 +300,56 @@ export interface OidcProviderContent {
     /** Empty string = discover from the issuer. */
     jwks_uri?: string;
     audience?: string;
-    trust_policy: Statement[];
+    /** Statements persisted as a regular `policy` row, bound to the
+     * same role as the provider through the polymorphic
+     * `role_assignment` table. */
+    statement: Statement[];
     role_id: string;
     account_id?: string;
 }
 export interface OidcProviderListParams extends Pagination {
     id?: string;
     name?: string;
+}
+/** A live refresh-token session (human login). */
+export interface RefreshTokenSession {
+    id: string;
+    /** OIDC subject of the bound user. */
+    sub: string;
+    client_id: string;
+    /** Granted scope set. */
+    scopes: string[];
+    /** Optional display fields from the linked user. */
+    preferred_username?: string | null;
+    last_used_at: string;
+    created_at: string;
+    /** Set when the session was revoked; NULL while alive. */
+    revoked_at?: string | null;
+}
+export interface RefreshTokenListParams extends Pagination {
+    id?: string;
+    user_id?: string;
+    client_id?: string;
+}
+/** Federation STS session (temporary AK/SK + session token). */
+export interface StsSession {
+    id: string;
+    account_id: string | null;
+    provider_id: string | null;
+    role_id: string | null;
+    /** External subject (sub claim). */
+    subject: string;
+    /** Temporary AccessKeyId — the secret hash never leaves the server. */
+    access_key_id: string;
+    /** Unix seconds. */
+    expiry: number;
+    created_at: string;
+    updated_at: string;
+}
+export interface StsSessionListParams extends Pagination {
+    id?: string;
+    access_key_id?: string;
+    account_id?: string;
 }
 /** POST /token response. */
 export interface TokenResponse {

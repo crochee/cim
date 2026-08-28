@@ -22,8 +22,9 @@ cim::admin::bootstrap() {
     need jq
     mkdir -p "${LOG_DIR}"
 
-    # 无账号时 POST /apis/v1/users 即平台引导, 响应含 {id, client_id, client_secret};
+    # 无账号时 POST /apis/v1/users 即平台引导, 响应含 {id};
     # 已初始化时返回无 `id` 的错误, 我们走幂等路径: 重复调不会重复创建。
+    # (OAuth client registry 已退役: 控制台/CLI 用 用户id+密码 登录。)
     local resp admin_id
     resp=$(curl -s -X POST "http://127.0.0.1:${SERVER_PORT}/apis/v1/users" \
         -H 'Content-Type: application/json' \
@@ -31,15 +32,10 @@ cim::admin::bootstrap() {
     admin_id=$(printf '%s' "${resp}" | jq -r '.id // empty' 2>/dev/null || true)
 
     if [[ -n ${admin_id} ]]; then
-        local client_id client_secret
-        client_id=$(printf '%s' "${resp}" | jq -r '.client_id // empty')
-        client_secret=$(printf '%s' "${resp}" | jq -r '.client_secret // empty')
         cat >"${LOG_DIR}/k8s-admin.txt" <<EOF
 cim 初始管理员凭据 (控制台登录用, kind:${CLUSTER_NAME})
   账号 (user id):      ${admin_id}
   密码:                ${ADMIN_PASSWORD}
-  OAuth client id:     ${client_id}
-  OAuth client secret: ${client_secret}
 EOF
         cat <<EOF
 ── 初始管理员 ──

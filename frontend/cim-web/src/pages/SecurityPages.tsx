@@ -7,7 +7,7 @@ import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toast';
 import { SearchBox } from '../components/SearchBox';
 import { dangerButton, primaryButton, secondaryButton } from '../components/buttons';
-import type { AuditEvent, OidcProvider, Revocation } from '@cim/sdk';
+import type { AuditEvent, OidcProvider, Statement } from '@cim/sdk';
 
 export function AuditPage() {
   const [category, setCategory] = useState('');
@@ -83,139 +83,6 @@ export function AuditPage() {
   );
 }
 
-export function RevocationsPage() {
-  const list = useResourceList<Revocation>(
-    () => client.revocations.list({ limit: 200 }),
-    'revocations',
-    (row, query) => row.token_id.includes(query),
-  );
-  const toast = useToast();
-  const [open, setOpen] = useState(false);
-  const [tokenId, setTokenId] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | undefined>(undefined);
-
-  const submit = async (event: FormEvent): Promise<void> => {
-    event.preventDefault();
-    setBusy(true);
-    setError(undefined);
-    try {
-      // expiration <= now makes the server default to now + 24h.
-      const created = await withAuth(() =>
-        client.revocations.create({ token_id: tokenId.trim(), expiration: 0 }),
-      );
-      toast.push('success', `Token ${created.id.slice(0, 12)}… revoked for 24h.`);
-      setOpen(false);
-      setTokenId('');
-      list.refresh();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <>
-    <ResourceList
-      title="Revocations"
-      subtitle="Token kill switch — add a jti to invalidate it everywhere"
-      columns={[
-        { header: 'ID', cell: (row) => <span className="cim-table__id">{row.id}</span> },
-        { header: 'Token (jti)', cell: (row) => <span className="cim-table__id">{row.token_id}</span> },
-        {
-          header: 'Expires',
-          cell: (row) => (
-            <span className="cim-table__time">
-              {new Date(row.expiration * 1000).toISOString().replace('T', ' ').slice(0, 19)}
-            </span>
-          ),
-        },
-        { header: 'Note', cell: (row) => row.desc ?? '—' },
-        {
-          header: '',
-          cell: (row) => (
-            <div className="cim-table__actions">
-              <button
-                type="button"
-                style={dangerButton}
-                onClick={async () => {
-                  if (!window.confirm(`Remove revocation ${row.id}? The token becomes valid again (if unexpired).`)) return;
-                  try {
-                    await withAuth(() => client.revocations.remove(row.id));
-                    toast.push('success', 'Revocation removed.');
-                    list.refresh();
-                  } catch (cause) {
-                    toast.push('error', cause instanceof Error ? cause.message : String(cause));
-                  }
-                }}
-              >
-                Delete
-              </button>
-            </div>
-          ),
-        },
-      ]}
-      rows={list.rows}
-      rowId={(row) => row.id}
-      loading={list.loading}
-      error={list.error}
-      filtering={list.query.trim().length > 0}
-      toolbar={
-        <>
-          <SearchBox label="Revocations" value={list.query} onChange={list.setQuery} />
-          <button type="button" style={primaryButton} onClick={() => setOpen(true)}>
-            + Revoke token
-          </button>
-        </>
-      }
-      emptyTitle="No revocations"
-      emptyDescription="Revoke a compromised token by its jti claim."
-      onRetry={list.refresh}
-    />
-
-    <Modal
-      open={open}
-      onClose={() => setOpen(false)}
-      title="Revoke token"
-      footer={
-        <>
-          <button type="button" style={secondaryButton} onClick={() => setOpen(false)}>
-            Cancel
-          </button>
-          <button
-            type="submit"
-            form="revoke-token"
-            style={primaryButton}
-            disabled={busy || tokenId.trim().length === 0}
-          >
-            {busy ? 'Revoking…' : 'Revoke'}
-          </button>
-        </>
-      }
-    >
-      <form id="revoke-token" className="cim-form" onSubmit={submit}>
-        <label className="cim-form__label">
-          Token id (jti)
-          <input
-            value={tokenId}
-            onChange={(event) => setTokenId(event.target.value)}
-            placeholder="the jti claim of the token"
-            required
-          />
-          <span className="cim-form__hint">Default duration: 24 hours.</span>
-        </label>
-        {error !== undefined && (
-          <p className="cim-form__error" role="alert">
-            {error}
-          </p>
-        )}
-      </form>
-    </Modal>
-    </>
-  );
-}
-
 export function FederationPage() {
   const list = useResourceList<OidcProvider>(
     () => client.oidcProviders.list({ limit: 200 }),
@@ -228,7 +95,7 @@ export function FederationPage() {
     name: '',
     issuer: '',
     roleId: '',
-    trustPolicy: '[{"effect":"Allow","subjects":["<.+>"],"actions":["federate"],"resources":["<.+>"]}]',
+    statement: '[{"effect":"Allow","subjects":["<.+>"],"actions":["federate"],"resources":["<.+>"]}]',
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -243,12 +110,12 @@ export function FederationPage() {
           name: form.name.trim(),
           issuer: form.issuer.trim(),
           role_id: form.roleId.trim(),
-          trust_policy: JSON.parse(form.trustPolicy) as OidcProvider['trust_policy'],
+          statement: JSON.parse(form.statement) as Statement[],
         }),
       );
       toast.push('success', `Provider ${created.id} created.`);
       setOpen(false);
-      setForm({ name: '', issuer: '', roleId: '', trustPolicy: '[{"effect":"Allow","subjects":["<.+>"],"actions":["federate"],"resources":["<.+>"]}]' });
+      setForm({ name: '', issuer: '', roleId: '', statement: '[{"effect":"Allow","subjects":["<.+>"],"actions":["federate"],"resources":["<.+>"]}]' });
       list.refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -261,13 +128,10 @@ export function FederationPage() {
     <>
     <ResourceList
       title="Federation"
-      subtitle="External OIDC providers trusted for jwt-bearer exchange"
       columns={[
         { header: 'ID', cell: (row) => <span className="cim-table__id">{row.id}</span> },
         { header: 'Name', cell: (row) => row.name },
         { header: 'Issuer', cell: (row) => <span className="cim-table__desc">{row.issuer}</span> },
-        { header: 'Role', cell: (row) => <span className="cim-table__id">{row.role_id}</span> },
-        { header: 'Rules', cell: (row) => row.trust_policy.length },
         {
           header: '',
           cell: (row) => (
@@ -359,14 +223,14 @@ export function FederationPage() {
           />
         </label>
         <label className="cim-form__label">
-          Trust policy (JSON)
+          Policy (JSON)
           <textarea
-            value={form.trustPolicy}
-            onChange={(event) => setForm({ ...form, trustPolicy: event.target.value })}
+            value={form.statement}
+            onChange={(event) => setForm({ ...form, statement: event.target.value })}
             rows={6}
           />
           <span className="cim-form__hint">
-            Statements evaluated over the assertion claims; issuer match selects the provider.
+            Statements evaluated over the assertion claims; persisted as a regular policy row bound to the mapped role.
           </span>
         </label>
         {error !== undefined && (

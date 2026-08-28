@@ -36,13 +36,6 @@ export interface SessionOptions {
   baseUrl: string;
   /** Injectable fetch (tests, proxies). */
   fetch?: typeof fetch;
-  /**
-   * OAuth client credentials identifying the console/CLI/etc. itself.
-   * Both halves are required — the server's password / refresh grants
-   * are confidential-client-only.
-   */
-  clientId: string;
-  clientSecret: string;
   store?: SessionStore;
   /** Refresh this many ms before actual expiry. Default 30s. */
   refreshMarginMs?: number;
@@ -51,16 +44,15 @@ export interface SessionOptions {
 }
 
 /**
- * Owns the access/refresh token pair for one principal. Caller-supplied
- * client credentials identify the SDK host to cim; rotate them via
- * [`setClientCredentials`] on rotation events.
+ * Owns the access/refresh token pair for one principal. The OAuth
+ * client registry is retired: the password grant authenticates the
+ * user alone, so the manager carries no client credentials.
  */
 export class SessionManager {
   private readonly http: Http;
   private readonly store: SessionStore;
   private readonly refreshMarginMs: number;
   private readonly onStateChange: ((state: SessionState | undefined) => void) | undefined;
-  private clientCredentials: { client_id: string; client_secret: string };
   private state: SessionState | undefined;
   private refreshing: Promise<SessionState> | undefined;
 
@@ -72,19 +64,6 @@ export class SessionManager {
     this.store = options.store ?? new MemorySessionStore();
     this.refreshMarginMs = options.refreshMarginMs ?? 30_000;
     this.onStateChange = options.onStateChange;
-    this.clientCredentials = {
-      client_id: options.clientId,
-      client_secret: options.clientSecret,
-    };
-  }
-
-  /**
-   * Update the OAuth client credentials used by login/refresh grants.
-   * The console calls this right before `loginPassword` so a freshly
-   * typed pair is used even when the session was constructed earlier.
-   */
-  setClientCredentials(clientId: string, clientSecret: string): void {
-    this.clientCredentials = { client_id: clientId, client_secret: clientSecret };
   }
 
   /** Restore a persisted session. Call once before first use. */
@@ -134,8 +113,6 @@ export class SessionManager {
       password,
       scope: 'openid profile email offline_access',
       nonce: randomUuid(),
-      client_id: this.clientCredentials.client_id,
-      client_secret: this.clientCredentials.client_secret,
     };
     const response = await this.http.postForm<TokenResponse>('/token', form);
     return this.adopt(response, username);
@@ -165,8 +142,6 @@ export class SessionManager {
     const form: Record<string, string> = {
       grant_type: 'refresh_token',
       refresh_token: refreshToken,
-      client_id: this.clientCredentials.client_id,
-      client_secret: this.clientCredentials.client_secret,
     };
     // A 400 "refresh token has already been used" (rotation reuse window)
     // or 401 both mean the session is dead — propagate so callers logout.

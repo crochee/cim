@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use sqlx::{types::Json, MySqlPool, Row};
+use sqlx::{mysql::MySqlRow, types::Json, MySqlPool, Row};
 
 use cim_slo::{errors, Result};
 
@@ -13,6 +13,62 @@ pub struct AuthRequestImpl {
 impl AuthRequestImpl {
     pub fn new(pool: MySqlPool) -> Self {
         Self { pool }
+    }
+
+    /// Load the pending authorization request by its OAuth `state`
+    /// value. The row `id` is a server-side UUID, so the end-user
+    /// login flow keys its lookup on the state the client supplied.
+    #[tracing::instrument]
+    pub async fn get_by_state(&self, state: &str) -> Result<AuthRequest> {
+        let row = sqlx::query(
+            r#"SELECT `id`,`client_id`,`response_types`,`scopes`,`redirect_uri`,`code_challenge`,`code_challenge_method`,
+            `nonce`,`state`,`claim`,`expiry`,
+            `created_at`,`updated_at`
+            FROM `auth_request`
+            WHERE `state` = ? LIMIT 1;"#,
+        )
+        .bind(state)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(errors::any)?;
+        match row {
+            Some(row) => Self::decode_row(row),
+            None => Err(errors::not_found("no rows")),
+        }
+    }
+
+    fn decode_row(row: MySqlRow) -> Result<AuthRequest> {
+        Ok(AuthRequest {
+            id: row.try_get("id").map_err(errors::any)?,
+            client_id: row
+                .try_get::<u64, _>("client_id")
+                .map_err(errors::any)?
+                .to_string(),
+            response_types: row
+                .try_get::<Json<Vec<String>>, _>("response_types")
+                .map_err(errors::any)?
+                .0,
+            scopes: row
+                .try_get::<Json<Vec<String>>, _>("scopes")
+                .map_err(errors::any)?
+                .0,
+            redirect_uri: row.try_get("redirect_uri").map_err(errors::any)?,
+            code_challenge: row
+                .try_get("code_challenge")
+                .map_err(errors::any)?,
+            code_challenge_method: row
+                .try_get("code_challenge_method")
+                .map_err(errors::any)?,
+            nonce: row.try_get("nonce").map_err(errors::any)?,
+            state: row.try_get("state").map_err(errors::any)?,
+            claim: row
+                .try_get::<Json<Claim>, _>("claim")
+                .map_err(errors::any)?
+                .0,
+            expiry: row.try_get("expiry").map_err(errors::any)?,
+            created_at: row.try_get("created_at").map_err(errors::any)?,
+            updated_at: row.try_get("updated_at").map_err(errors::any)?,
+        })
     }
 }
 
@@ -80,34 +136,7 @@ impl Interface for AuthRequestImpl {
             Err(err) => Err(errors::any(err)),
         }?;
 
-        output.id = row.try_get("id").map_err(errors::any)?;
-        output.client_id = row
-            .try_get::<u64, _>("client_id")
-            .map_err(errors::any)?
-            .to_string();
-        output.response_types = row
-            .try_get::<Json<Vec<String>>, _>("response_types")
-            .map_err(errors::any)?
-            .0;
-        output.scopes = row
-            .try_get::<Json<Vec<String>>, _>("scopes")
-            .map_err(errors::any)?
-            .0;
-        output.redirect_uri =
-            row.try_get("redirect_uri").map_err(errors::any)?;
-        output.code_challenge =
-            row.try_get("code_challenge").map_err(errors::any)?;
-        output.code_challenge_method =
-            row.try_get("code_challenge_method").map_err(errors::any)?;
-        output.nonce = row.try_get("nonce").map_err(errors::any)?;
-        output.state = row.try_get("state").map_err(errors::any)?;
-        output.claim = row
-            .try_get::<Json<Claim>, _>("claim")
-            .map_err(errors::any)?
-            .0;
-        output.expiry = row.try_get("expiry").map_err(errors::any)?;
-        output.created_at = row.try_get("created_at").map_err(errors::any)?;
-        output.updated_at = row.try_get("updated_at").map_err(errors::any)?;
+        *output = Self::decode_row(row)?;
         Ok(())
     }
     async fn list(
