@@ -77,28 +77,13 @@ export function OverviewPage() {
     <div>
       <PageHeader title="Overview" subtitle="Platform at a glance" />
       {error !== undefined && <div className="cim-error">{error}</div>}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 'var(--spacing-md)' }}>
+      <div className="cim-stat-grid">
         {COUNTERS.map((counter) => (
-          <Link
-            key={counter.key}
-            to={counter.to}
-            style={{
-              display: 'block',
-              background: 'var(--bg-secondary)',
-              border: '1px solid var(--border-subtle)',
-              borderRadius: 'var(--radius-lg)',
-              boxShadow: 'var(--shadow-sm)',
-              padding: 'var(--spacing-md) var(--spacing-lg)',
-              color: 'inherit',
-              textDecoration: 'none',
-            }}
-          >
-            <div style={{ fontSize: 'var(--fs-2xl, 28px)', fontWeight: 600 }}>
+          <Link key={counter.key} to={counter.to} className="cim-stat-card">
+            <div className="cim-stat-card__value">
               {loaded ? counters[counter.key] : '…'}
             </div>
-            <div style={{ color: 'var(--text-secondary)', fontSize: 'var(--fs-sm)' }}>
-              {counter.label}
-            </div>
+            <div className="cim-stat-card__label">{counter.label}</div>
           </Link>
         ))}
       </div>

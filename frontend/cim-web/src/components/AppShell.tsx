@@ -47,6 +47,9 @@ const PAGE_TITLES: Record<string, string> = {
   groups: 'Groups',
   'service-accounts': 'Service Accounts',
   roles: 'Roles',
+  policies: 'Policies',
+  assignments: 'Assignments',
+  audit: 'Audit',
   federation: 'Federation',
   sessions: 'Sessions',
 };
@@ -61,6 +64,9 @@ export function AppShell() {
 
   return (
     <div className="cim-app">
+      <a className="cim-skip-link" href="#cim-main">
+        Skip to content
+      </a>
       <aside className="cim-sidebar">
         <div className="cim-sidebar__brand">
           <span className="cim-sidebar__brand-name">cim</span>
@@ -94,7 +100,9 @@ export function AppShell() {
             {detailId !== undefined && <span className="cim-header__crumb-id">{detailId}</span>}
           </nav>
           <div className="cim-header__user">
-            <span>{state?.subject ?? '—'}</span>
+            <span className={/^\d+$/.test(state?.subject ?? '') ? 'cim-header__user-id' : undefined}>
+              {state?.subject ?? '—'}
+            </span>
             <button
               type="button"
               className="cim-header__logout"
@@ -102,22 +110,12 @@ export function AppShell() {
                 await logout();
                 redirectToLogin();
               }}
-              style={{
-                border: '1px solid var(--border-strong)',
-                background: 'var(--bg-secondary)',
-                color: 'var(--text-secondary)',
-                borderRadius: 'var(--radius-md)',
-                padding: '4px 12px',
-                font: 'inherit',
-                fontSize: 'var(--fs-sm)',
-                cursor: 'pointer',
-              }}
             >
               Sign out
             </button>
           </div>
         </header>
-        <main className="cim-content">
+        <main id="cim-main" className="cim-content" tabIndex={-1}>
           <Outlet />
         </main>
       </div>

@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import { ToastProvider } from './components/Toast';
 import { AppShell } from './components/AppShell';
+import { AuthSplash } from './components/AuthSplash';
 import { CallbackPage } from './pages/CallbackPage';
 import { redirectToLogin } from './auth/oidc';
 const SessionsPage = lazy(() => import('./pages/SessionsPage').then((m) => ({ default: m.SessionsPage })));
@@ -47,7 +48,12 @@ function RequireAuth({ children }: { children: ReactNode }) {
       redirectToLogin();
     }
   }, [ready, state]);
-  if (!ready || state === undefined) return <RouteFallback />;
+  if (!ready) {
+    return <AuthSplash message="Restoring your session…" />;
+  }
+  if (state === undefined) {
+    return <AuthSplash message="Redirecting to sign-in…" />;
+  }
   return children;
 }
 

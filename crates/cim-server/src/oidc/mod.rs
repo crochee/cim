@@ -39,12 +39,15 @@ pub const SELF_PROVIDER_NAME: &str = "cim";
 const CODE_CHALLENGE_METHOD_PLAIN: &str = "plain";
 const CODE_CHALLENGE_METHOD_S256: &str = "S256";
 
-const SCOPE_OFFLINE_ACCESS: &str = "offline_access"; // Request a refresh token.
-const SCOPE_OPENID: &str = "openid";
-const SCOPE_GROUPS: &str = "groups";
-const SCOPE_EMAIL: &str = "email";
-const SCOPE_PROFILE: &str = "profile";
-const SCOPE_FEDERATED_ID: &str = "federated:id";
+/// Recognised OIDC scopes (`valid_scope` gate). Shared with the
+/// end-user login page so consent wording and validation can never
+/// drift apart.
+pub(crate) const SCOPE_OFFLINE_ACCESS: &str = "offline_access";
+pub(crate) const SCOPE_OPENID: &str = "openid";
+pub(crate) const SCOPE_GROUPS: &str = "groups";
+pub(crate) const SCOPE_EMAIL: &str = "email";
+pub(crate) const SCOPE_PROFILE: &str = "profile";
+pub(crate) const SCOPE_FEDERATED_ID: &str = "federated:id";
 
 const RESPONSE_TYPE_CODE: &str = "code"; // "Regular" flow
 const RESPONSE_TYPE_TOKEN: &str = "token"; // Implicit flow for frontend apps.

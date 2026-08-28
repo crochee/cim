@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { redirectToLogin } from '../auth/oidc';
+import { AuthSplash } from '../components/AuthSplash';
 
 /**
  * OIDC authorization-code callback: the OP redirects here after the
@@ -39,15 +40,5 @@ export function CallbackPage() {
     };
   }, [completeLogin, navigate]);
 
-  return (
-    <div className="cim-table-wrap">
-      {[0, 1, 2].map((index) => (
-        <div key={index} className="cim-skeleton-row">
-          <div className="cim-skeleton-bar" style={{ width: '120px' }} />
-          <div className="cim-skeleton-bar" style={{ flex: 1 }} />
-          <div className="cim-skeleton-bar" style={{ width: '90px' }} />
-        </div>
-      ))}
-    </div>
-  );
+  return <AuthSplash message="Completing sign-in…" />;
 }

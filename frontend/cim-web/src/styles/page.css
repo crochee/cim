@@ -130,6 +130,54 @@
   color: var(--text-secondary);
 }
 
+.cim-header__user-id {
+  font-family: var(--font-mono);
+}
+
+.cim-header__logout {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  border-radius: var(--radius-md);
+  padding: 4px 12px;
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.cim-header__logout:hover {
+  border-color: var(--accent-red);
+  color: var(--accent-red);
+}
+
+.cim-header__logout:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+/* Keyboard users land in the app shell after the login round-trip;
+   the skip link is the first focusable element. */
+.cim-skip-link {
+  position: absolute;
+  left: var(--spacing-md);
+  top: var(--spacing-sm);
+  z-index: 20;
+  padding: 6px 12px;
+  background: var(--accent-primary);
+  color: var(--text-inverse);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-sm);
+  text-decoration: none;
+  transform: translateY(-200%);
+  transition: transform 120ms ease;
+}
+
+.cim-skip-link:focus-visible {
+  transform: translateY(0);
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
 .cim-content {
   flex: 1;
   overflow-y: auto;
@@ -173,6 +221,22 @@
 
 .cim-toolbar__search {
   flex: 0 1 280px;
+}
+
+.cim-toolbar__search input {
+  font: inherit;
+  padding: 7px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  width: 100%;
+}
+
+.cim-toolbar__search input:focus {
+  border-color: var(--accent-primary);
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
 }
 
 /* ---- Data table ---- */
@@ -334,6 +398,57 @@ table.cim-table {
   }
 }
 
+/* ---- Auth transition splash ---- */
+
+.cim-auth-splash {
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--spacing-lg);
+}
+
+.cim-auth-splash__card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--spacing-md);
+  width: 320px;
+  max-width: 100%;
+  padding: var(--spacing-xl) var(--spacing-lg);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+}
+
+.cim-auth-splash__spinner {
+  width: 20px;
+  height: 20px;
+  border: 2px solid rgba(37, 99, 235, 0.25);
+  border-top-color: var(--accent-primary);
+  border-radius: 50%;
+  animation: cim-spin 0.6s linear infinite;
+}
+
+.cim-auth-splash__message {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cim-auth-splash__spinner {
+    animation: none;
+  }
+}
+
+@keyframes cim-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .cim-skeleton-row {
   display: flex;
   gap: var(--spacing-md);
@@ -360,6 +475,56 @@ table.cim-table {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: var(--spacing-md);
+}
+
+/* ---- Overview stat cards ---- */
+
+.cim-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--spacing-md);
+}
+
+.cim-stat-card {
+  display: block;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  padding: var(--spacing-md) var(--spacing-lg);
+  color: inherit;
+  text-decoration: none;
+}
+
+.cim-stat-card:hover {
+  border-color: rgba(37, 99, 235, 0.35);
+}
+
+.cim-stat-card:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.cim-stat-card__value {
+  font-size: var(--fs-2xl, 28px);
+  font-weight: var(--fw-semibold);
+}
+
+.cim-stat-card__label {
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+}
+
+@media (max-width: 900px) {
+  .cim-stat-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .cim-stat-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .cim-form__label {

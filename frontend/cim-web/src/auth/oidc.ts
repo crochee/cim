@@ -130,7 +130,10 @@ export function subjectFromIdToken(idToken: string | undefined): string | undefi
   try {
     const padded = payload.replace(/-/g, '+').replace(/_/g, '/');
     const json = JSON.parse(atob(padded + '='.repeat((4 - (padded.length % 4)) % 4)));
-    return json.preferred_username ?? json.sub ?? undefined;
+    // The OP mints the full profile claim set; prefer the human
+    // labels before falling back to the numeric subject id.
+    const label = json.preferred_username ?? json.name ?? json.email;
+    return typeof label === 'string' && label.length > 0 ? label : (json.sub ?? undefined);
   } catch {
     return undefined;
   }
