@@ -126,40 +126,39 @@ cargo clippy --all-targets --all-features --tests --all
 
 下列配置已统一在仓库根目录文件中，是所有 crate 必须遵守的基线；agent 修改前应阅读相关文件而非各自复制：
 
-- [rust-toolchain.toml](file:///home/crochee/workspace/synthia/rust-toolchain.toml) — 固定使用 `stable` 通道；`cargo +nightly fmt --all` 是格式化的特例（rustfmt 配置要求 nightly），其余命令一律使用 stable。
-- [rustfmt.toml](file:///home/crochee/workspace/synthia/rustfmt.toml) — edition `2024`、`max_width = 80`、`imports_granularity = "Crate"`、`group_imports = "StdExternalCrate"`、`use_small_heuristics = "Default"` 等。
-- [clippy.toml](file:///home/crochee/workspace/synthia/clippy.toml) — `cognitive-complexity-threshold = 20`、`warn-on-all-wildcard-imports = true`；在测试代码中允许 `expect` / `unwrap` / `dbg`；禁用 `map_or/map_or_else/for_each/try_for_each` 及 `std::mem::forget` / `std::ptr::read_unaligned`。
-- [Cargo.toml](file:///home/crochee/workspace/synthia/Cargo.toml) — workspace `resolver = "2"`、`edition = "2024"`、`rust-version = "1.95"`；release profile 已固定 `opt-level = 3` / `lto = "thin"` / `codegen-units = 1` / `strip = "symbols"`，**不得随意调整**。
-- [deny.toml](file:///home/crochee/workspace/synthia/deny.toml) — `cargo-deny` 的许可证 / advisory / ban 审计入口（占位配置）；新增依赖须保证通过该审计。
+- [rust-toolchain](rust-toolchain) — 固定使用 `stable` 通道；`cargo +nightly fmt --all` 是格式化的特例（rustfmt 在 nightly 下运行），其余命令一律使用 stable。
+- [rustfmt.toml](rustfmt.toml) — `max_width = 80`（本仓最小化配置，其他 rustfmt 默认值由 nightly 提供）。
+- [clippy.toml](clippy.toml) — `cognitive-complexity-threshold = 20`、`warn-on-all-wildcard-imports = true`；测试代码允许 `expect` / `unwrap` / `dbg`；禁用 `Option::map_or` / `map_or_else` / `Result::map_or` / `map_or_else` / `Iterator::for_each` / `try_for_each`；doc comment 白名单见 `doc-valid-idents`。
+- [Cargo.toml](Cargo.toml) — workspace `resolver = "2"`、`edition = "2021"`；release profile 已固定 `codegen-units = 16` / `lto = "fat"` / `debug = false` / `incremental = false` / `strip = "symbols"`，**不得随意调整**。根 `Cargo.toml` 未声明 `rust-version`；本仓 MSRV 由 rustc 工具链实际版本决定（rust-toolchain = stable）。
+- workspace clippy lint (`[workspace.lints.clippy]`)：`dbg_macro` / `todo` / `clone_on_ref_ptr` / `future_not_send` 全 deny；`[profile.bench]` 同时 deny `unreachable_pub` / `missing_debug_implementations` / `missing_copy_implementations`。
 
 ## 3.9 圈复杂度与代码异味
 
-- 函数 / 方法的认知复杂度阈值遵循 [clippy.toml](file:///home/crochee/workspace/synthia/clippy.toml) 的 `cognitive-complexity-threshold = 20`；超出时优先拆分而非放宽阈值。
+- 函数 / 方法的认知复杂度阈值遵循 [clippy.toml](clippy.toml) 的 `cognitive-complexity-threshold = 20`；超出时优先拆分而非放宽阈值。
 - 禁止使用通配符导入（`use foo::*;`），由 `warn-on-all-wildcard-imports = true` 强制。
 - 优先使用 `for` 循环处理副作用场景，而非 `for_each` / `try_for_each`。
 - 优先 `map(..).unwrap_or(..)` / `map(..).unwrap_or_else(..)`，而非 `map_or` / `map_or_else`。
-- 禁止 `std::mem::forget`（内存泄漏风险）与 `std::ptr::read_unaligned`（unsafe 指针操作）。
-- 编写 doc comment 时遵守 `doc-valid-idents` 白名单（如 `MiB`、`IPv4`、`OAuth`、`PostgreSQL` 等），避免触发 `clippy::doc_markdown` 警告。
+- 编写 doc comment 时遵守 [clippy.toml](clippy.toml) 的 `doc-valid-idents` 白名单（如 `MiB`、`IPv4`、`OAuth`、`PostgreSQL` 等），避免触发 `clippy::doc_markdown` 警告。
 
 ## 3.10 依赖与 MSRV
 
 - 所有依赖（直接 + 传递）一律使用 `major.minor` 格式，详见 `3.2`。
-- 引入新依赖时优先复用 [Cargo.toml](file:///home/crochee/workspace/synthia/Cargo.toml) 中 `[workspace.dependencies]` 已声明的依赖；crate 内通过 `dep = { workspace = true }` 引用，禁止各自写版本号。
-- 必须满足 workspace 声明的 MSRV `rust-version = "1.95"`；引入依赖前确认其 MSRV 不高于本项目。
-- 新增依赖应同步检查 `cargo deny`（[deny.toml](file:///home/crochee/workspace/synthia/deny.toml)）许可证、advisory 与重复项是否通过。
+- 引入新依赖时优先复用 [Cargo.toml](Cargo.toml) 中 `[workspace.dependencies]` 已声明的依赖；crate 内通过 `dep = { workspace = true }` 引用，禁止各自写版本号。
+- 引入新依赖前确认其 MSRV 不高于本仓 rustc 工具链实际版本（rust-toolchain = stable）。
 
 ## 3.11 自动化入口（Makefile）
 
-优先通过仓库根目录的 [Makefile](file:///home/crochee/workspace/synthia/Makefile) 触发质量门禁，避免在脚本里拼装裸命令：
+优先通过仓库根目录的 [Makefile](Makefile) 触发质量门禁，避免在脚本里拼装裸命令：
 
-| 目标               | 作用                                                                  |
-| ---------------- | ------------------------------------------------------------------- |
-| `make fmt-rust`  | 格式化 Rust 代码（`cargo +nightly fmt --all`）                             |
-| `make lint-rust` | Clippy（`--all-targets --all-features --tests --all -- -D warnings`） |
-| `make test-unit` | 运行单元测试（`cargo test --workspace --lib`，CI 友好）                        |
-| `make test-wire` | 契约回归测试（`cargo test -p synthia-core --features http,axum`）           |
+| 目标 | 作用 |
+| --- | --- |
+| `make fmt` | 格式化 Rust 代码（`cargo +nightly fmt --all`） |
+| `make clippy` | Clippy（`--all-targets --all-features --tests --all -- -D warnings`） |
+| `make test` | 按模块运行单元测试（`cim-storage` → `cim-slo` → `cim-server` → `cim-client`） |
+| `make web-test` | TypeScript SDK 测试（vitest） |
+| `make check` | `cargo check --all` |
 
-任何对 `clippy.toml` / `rustfmt.toml` / `deny.toml` / `Cargo.toml` 的修改必须在同一变更中更新本文件对应引用，避免规则与配置漂移。
+修改 `clippy.toml` / `rustfmt.toml` / `Cargo.toml` 后同步更新本节；本仓未引入 `deny.toml`，新依赖默认走 `cargo check` / `clippy` 验证。
 
 ***
 

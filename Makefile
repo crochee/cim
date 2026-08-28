@@ -316,6 +316,7 @@ k8s-admin: ## 仅引导平台初始管理员 (scripts/cim-admin.sh)
 k8s-down: ## 删除本地 kind 集群 (registry 保留)
 	./scripts/k8s-deploy.sh down
 FORMATTING_BEGIN_BLUE = \033[36m
+FORMATTING_BEGIN_YELLOW = \033[33m
 FORMATTING_END = \033[0m
 
 .PHONY: help

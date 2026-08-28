@@ -32,10 +32,9 @@ export default defineConfig({
     },
   },
   build: {
-    // The server serves this bundle from <repo>/dist (its static mount
-    // when run from the workspace root; this file lives two levels
-    // below the repo root inside frontend/cim-web).
-    outDir: '../../dist',
+    // The console builds to its own dist (cim-web/dist); package it
+    // via `make web-image` (Dockerfile.web) for nginx hosting.
+    outDir: 'dist',
     emptyOutDir: true,
     rollupOptions: {
       output: {

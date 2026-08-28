@@ -1,15 +1,19 @@
 # cim frontend workspace
 
-This directory holds **all frontend projects** (npm workspaces, one
+This directory holds the cim frontend projects (npm workspaces, one
 place, unified management):
 
-| Member          | Package    | Purpose                                     |
-|-----------------|------------|---------------------------------------------|
-| `sdk/`          | `@cim/sdk` | TypeScript client SDK (fetch, zero deps)    |
-| `cim-web/`      | `cim-web`  | Management console (Vite + React 19 + TS)   |
+| Member          | Package       | Purpose                                     |
+|-----------------|---------------|---------------------------------------------|
+| `sdk/`          | `@cim/sdk`    | TypeScript client SDK (fetch, zero deps)    |
+| `cim-web/`      | `cim-web`     | cim 管理控制台                              |
 
 Adding a future frontend project = add a directory here and register it
 in `workspaces` below — nothing at the repo root changes.
+
+> **门户 (`cim-portal`) 已迁至独立仓库 `~/workspace/web/`**: 产品注册 +
+> dashboard + iframe 切换。接入新产品 = 在新仓库的 `src/products/`
+> 放一个 ts 文件, 构建其独立镜像 (`make image`)。详见该仓库 README。
 
 ## Consuming `@cim/sdk` as a library
 `cim-web` is the **reference sample** for SDK consumption. It treats
@@ -71,11 +75,10 @@ becomes a plain version range — consumer code does not change.
 |-----------------------------|---------------------------------------------------|
 | `npm install`               | Install all workspace members                     |
 | `npm test`                  | `@cim/sdk` unit tests (vitest)                    |
-| `npm run build`             | Build SDK, then type-check + build the console    |
+| `npm run build`             | Build SDK, then type-check + build the console (→ `cim-web/dist/`) |
 | `npm run dev`               | Console dev server :3000, proxies `/apis`, `/token`, `/authz`, `/userinfo` to `CIM_BACKEND_PORT` (default :30050) |
 | `npm run typecheck`         | `tsc --noEmit` in every member                   |
 
-The console build emits to the **repo-root** `dist/`
-(`cim-web/vite.config.ts` → `outDir: '../../dist'`); `cim-server`
-serves it as the SPA. `make web-install` / `web-build` / `web-test` /
-`web-dev` wrap all of the above from the repo root.
+The console build emits to `cim-web/dist/`; `make web-build` /
+`web-image` package it for nginx hosting. `make web-install` /
+`web-test` / `web-dev` wrap the relevant targets from the repo root.
