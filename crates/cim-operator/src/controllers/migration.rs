@@ -274,6 +274,31 @@ impl MigrationController {
                         last_error: None,
                         rollback_attempts: prev.rollback_attempts,
                     })
+                } else if crate::controllers::delete_drifted_job(
+                    &job_api, &job_name, &job, &ops_image,
+                )
+                .await
+                .context("migrate Job drift delete failed")?
+                {
+                    // The Job was rendered for a previous
+                    // `spec.server.tag`; Job templates are immutable,
+                    // so it is re-rendered with the current image on
+                    // the next pass. Image drift is infrastructure,
+                    // not a schema failure — it consumes no attempt.
+                    info!(
+                        job = %job_name,
+                        ns,
+                        "deleted image-drifted migration Job for re-render"
+                    );
+                    Ok(MigrationOutcome::in_flight(
+                    cm_version,
+                    "MigrationJobDrifted",
+                    format!(
+                        "migrate Job {job_name} re-rendered (server tag changed)"
+                    ),
+                    None,
+                    prev.rollback_attempts,
+                ))
                 } else if job_failed(&job) {
                     self.handle_failure(
                         owner,

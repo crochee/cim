@@ -584,9 +584,16 @@ mod tests {
             "20260824000001"
         );
         let data = cm.data.as_ref().unwrap();
+        // The embedded set is generated from
+        // crates/cim-storage/migrations (currently the squashed
+        // init pair); every embedded file must land in the
+        // ConfigMap the migrate Job mounts.
+        for (name, _) in crate::migrations::MIGRATION_FILES {
+            assert!(data.contains_key(*name), "missing {name}");
+        }
         assert!(data.contains_key("20240108014631_init.up.sql"));
-        // Embedded set carries the full canonical migration files.
-        assert!(data.len() >= 5, "data keys = {}", data.len());
+        assert!(data.contains_key("20240108014631_init.down.sql"));
+        assert_eq!(data.len(), crate::migrations::MIGRATION_FILES.len());
     }
 
     #[test]

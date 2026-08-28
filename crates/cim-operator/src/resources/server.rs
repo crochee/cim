@@ -370,13 +370,16 @@ pub fn image_tag(image: &str, tag: Option<&str>) -> String {
 fn render_env_from(
     sources: &[EnvFromSource],
 ) -> Vec<k8s_openapi::api::core::v1::EnvFromSource> {
+    // Keys pass through verbatim: an `envFrom` source exists to inject
+    // standard-named env vars (e.g. ALLOW_LOCALHOST_REDIRECT). A prefix
+    // would be concatenated into every key by the kubelet and break
+    // that contract.
     sources
         .iter()
         .map(|s| {
-            let prefix = format!("cim-{}", s.kind.to_lowercase());
             if s.kind.eq_ignore_ascii_case("configmap") {
                 k8s_openapi::api::core::v1::EnvFromSource {
-                    prefix: Some(prefix),
+                    prefix: None,
                     config_map_ref: Some(
                         k8s_openapi::api::core::v1::ConfigMapEnvSource {
                             name: s.name.clone(),
@@ -388,7 +391,7 @@ fn render_env_from(
                 }
             } else {
                 k8s_openapi::api::core::v1::EnvFromSource {
-                    prefix: Some(prefix),
+                    prefix: None,
                     secret_ref: Some(
                         k8s_openapi::api::core::v1::SecretEnvSource {
                             name: s.name.clone(),

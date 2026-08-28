@@ -29,6 +29,12 @@ spec:
   server:
     image: cim-server
     tag: "0.1.0"
+    # 本地 kind/port-forward 部署: 控制台经 http://localhost:30002 访问,
+    # 其 OIDC redirect_uri 是 localhost origin, 与 issuer 不同源 —
+    # ALLOW_LOCALHOST_REDIRECT 放行 localhost 回调 (见 ConfigMap cim-server-flags)。
+    envFrom:
+      - kind: configMap
+        name: cim-server-flags
     replicas: 1
     corsOrigin: "http://localhost:30002"
     issuer: "cim.example.com"
@@ -40,11 +46,10 @@ spec:
         cpu: "2"
         memory: "1Gi"
     pdbMinAvailable: 1
-    podManagementPolicy: OrderedReady
   web:
     enabled: true
     image: cim-web
-    tag: "0.1.0"
+    tag: "0.1.1"
     replicas: 1
     ingress:
       enabled: false

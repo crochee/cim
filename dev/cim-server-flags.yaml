@@ -1,0 +1,12 @@
+# cim-server 的本地部署开关 (dev/04-cim-cr.yaml spec.server.envFrom 引用)。
+# kind/port-forward 部署里控制台从 http://localhost:30002 发起 OIDC 登录,
+# redirect_uri 是 localhost origin, 与 issuer (cim.example.com:30050) 不同源;
+# ALLOW_LOCALHOST_REDIRECT=true 放行 http://localhost* 回调 (server config.rs
+# 的 dev hatch, 默认 false)。生产域名部署不需要此 ConfigMap。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cim-server-flags
+  namespace: cim-system
+data:
+  ALLOW_LOCALHOST_REDIRECT: "true"

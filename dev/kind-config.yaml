@@ -21,19 +21,14 @@ containerdConfigPatches:
 
       [plugins."io.containerd.grpc.v1.cri".registry.mirrors]
         [plugins."io.containerd.grpc.v1.cri".registry.mirrors."docker.io"]
-          endpoint = [
-            "https://docker.m.daocloud.io",
-            "https://docker.mirrors.ustc.edu.cn"
-          ]
+          endpoint = ["https://docker.m.daocloud.io"]
         [plugins."io.containerd.grpc.v1.cri".registry.mirrors."registry.k8s.io"]
           endpoint = [
-            "https://k8s.mirrors.ustc.edu.cn",
             "https://registry.aliyuncs.com/google_containers",
             "https://k8s.gcr.io"
           ]
         [plugins."io.containerd.grpc.v1.cri".registry.mirrors."gcr.io"]
           endpoint = [
-            "https://gcr.mirrors.ustc.edu.cn",
             "https://registry.aliyuncs.com/google_containers",
             "https://gcr.io"
           ]

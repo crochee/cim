@@ -67,13 +67,14 @@ impl Controller {
         .await
         .context("ServiceAccount apply failed")?;
 
+        let desired_ops_image = ops_image(&server.image, server.tag.as_deref());
         let cronjob = kr_res::desired_cronjob(
             cr_name,
             ns,
             operator_namespace,
             spec,
             db,
-            &ops_image(&server.image, server.tag.as_deref()),
+            &desired_ops_image,
             owner,
         );
         let cj_api: Api<CronJob> = Api::namespaced(self.client.clone(), ns);
@@ -91,13 +92,14 @@ impl Controller {
         // one-shot Job carries the same `job-name=<cronjob>` label,
         // so `observe_history` picks it up and reports its outcome.
         if db_ready && !self.rotation_job_succeeded(cr_name, ns) {
-            self.retry_failed_initial_job(cr_name, ns).await?;
+            self.retry_stale_initial_job(cr_name, ns, &desired_ops_image)
+                .await?;
             let initial_job = kr_res::desired_initial_job(
                 cr_name,
                 ns,
                 operator_namespace,
                 db,
-                &ops_image(&server.image, server.tag.as_deref()),
+                &desired_ops_image,
                 owner,
             );
             let job_api: Api<Job> = Api::namespaced(self.client.clone(), ns);
@@ -123,25 +125,49 @@ impl Controller {
             .job_newest_with_label(ns, &selector)
             .is_some_and(|job| job_succeeded(&job))
     }
-    /// Delete a failed bootstrap rotation Job so the next reconcile
-    /// pass re-renders it (the Job name is stable; `apply` on an
-    /// existing failed Job is a no-op).
-    async fn retry_failed_initial_job(
+    /// Delete a bootstrap rotation Job that can never converge on
+    /// its own: one that already failed, or one whose pod template
+    /// still carries a previous `spec.server.tag` (Job templates
+    /// are immutable, so the apply above would be rejected
+    /// forever). A succeeded Job is the bootstrap-done marker and
+    /// is never touched.
+    async fn retry_stale_initial_job(
         &self,
         cr_name: &str,
         ns: &str,
+        desired_image: &str,
     ) -> Result<()> {
         let name = kr_res::initial_job_name(cr_name);
         let api: Api<Job> = Api::namespaced(self.client.clone(), ns);
-        let failed = api
+        let Some(job) = api
             .get_opt(&name)
             .await
             .context("key rotation initial Job get failed")?
-            .is_some_and(|job| job_failed(&job));
-        if failed {
+        else {
+            return Ok(());
+        };
+        if job_succeeded(&job) {
+            return Ok(());
+        }
+        if job_failed(&job) {
             api.delete(&name, &kube::api::DeleteParams::default())
                 .await
                 .context("key rotation initial Job delete failed")?;
+            return Ok(());
+        }
+        if crate::controllers::delete_drifted_job(
+            &api,
+            &name,
+            &job,
+            desired_image,
+        )
+        .await?
+        {
+            info!(
+                job = %name,
+                ns,
+                "deleted image-drifted key rotation initial Job for re-render"
+            );
         }
         Ok(())
     }

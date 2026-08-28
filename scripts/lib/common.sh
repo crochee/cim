@@ -53,8 +53,15 @@ need() { command -v "$1" >/dev/null 2>&1 || die "缺少依赖: $1 (请先安装)
 
 # 后台 port-forward svc/$1 到 127.0.0.1:$2 (远端 $3), 等端口可连;
 # pid 记入 PF_PIDS, 由调用方在 EXIT 时统一回收。
+# 本地端口已被其他进程占用时直接报错 (例如 dev stack 的 server 占着 30050,
+# kubectl port-forward 会 bind 失败, 而 /dev/tcp 探针会误连到占用者, 造成
+# 冒烟打到错误实例), 提示用 SERVER_PORT / WEB_PORT 换端口。
 pf_start() {
     local svc=$1 local_port=$2 remote_port=$3
+    if ss -tln | awk '{print $4}' | grep -qE "[:.]${local_port}\$"; then
+        die "本地端口 ${local_port} 已被占用 (可能是 dev stack 或其他进程); " \
+            "请用 SERVER_PORT / WEB_PORT 换成空闲端口后重试"
+    fi
     kubectl -n "${NS}" port-forward "svc/${svc}" "${local_port}:${remote_port}" \
         >/dev/null 2>&1 &
     PF_PIDS+=("$!")
