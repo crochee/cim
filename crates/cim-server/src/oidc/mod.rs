@@ -9,19 +9,15 @@
 //! refresh_token / key / offline_session) is grouped at the bottom of
 //! the init schema — see the migration comments.
 
-pub mod auth;
 pub mod end_user;
-pub mod key;
 pub mod provider;
-pub mod revoke;
 pub mod token;
 
 use axum::extract::Request;
 use chrono::Utc;
 use http::Uri;
-use jsonwebkey as jwk;
 
-use auth::AuthRequest;
+use crate::oidc::provider::authorize::{AuthRequest, AuthRequestState};
 use cim_slo::{errors, next_id, Result};
 use cim_storage::{
     authcode, authrequest, offlinesession, oidc_provider, user, Interface,
@@ -75,7 +71,7 @@ pub async fn auth_page_callback<
     user_store: &U,
     auth_code_store: &A,
     offline_session_store: &O,
-    auth_request_state: &auth::AuthRequestState,
+    auth_request_state: &AuthRequestState,
     app: &AppState,
     req: Request,
 ) -> Result<String> {
@@ -468,19 +464,6 @@ fn validate_redirect_uri(
     allow_localhost_redirect
         && Some("http") == u.scheme_str()
         && Some("localhost") == u.host()
-}
-
-pub fn jwk_to_public(key: Box<jwk::Key>) -> Result<Box<jwk::Key>> {
-    if !key.is_private() {
-        return Ok(key);
-    }
-    if matches!(*key, jwk::Key::Symmetric { .. }) {
-        return Err(errors::bad_request("not supported symmetric key"));
-    }
-    match key.to_public() {
-        Some(cow) => Ok(Box::new(cow.into_owned())),
-        None => Err(errors::bad_request("unsupported key type")),
-    }
 }
 
 #[cfg(test)]

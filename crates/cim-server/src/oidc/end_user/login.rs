@@ -1,70 +1,25 @@
-use std::collections::HashMap;
-
 use askama::Template;
-use axum::{
-    extract::{Query, Request},
-    response::Redirect,
-    routing::get,
-    Json, Router,
-};
+use axum::{routing::get, Router};
 use http::Uri;
 
 use crate::error::Result;
-use crate::template::HtmlTemplate;
-use cim_slo::errors;
-
-use crate::{
-    oidc::{
-        auth, auth_page_callback, get_auth_request, oidc_provider, SCOPE_EMAIL,
-        SCOPE_FEDERATED_ID, SCOPE_GROUPS, SCOPE_OFFLINE_ACCESS, SCOPE_OPENID,
-        SCOPE_PROFILE, SELF_PROVIDER_NAME,
-    },
-    valid::Valid,
-    AppState,
+use crate::oidc::end_user::ProviderRow;
+use crate::oidc::provider::authorize::AuthRequestState;
+use crate::oidc::{
+    get_auth_request, oidc_provider, SCOPE_EMAIL, SCOPE_FEDERATED_ID,
+    SCOPE_GROUPS, SCOPE_OFFLINE_ACCESS, SCOPE_OPENID, SCOPE_PROFILE,
+    SELF_PROVIDER_NAME,
 };
+use crate::template::HtmlTemplate;
+use crate::valid::Valid;
+use crate::AppState;
+use cim_slo::errors;
 use cim_storage::Interface;
 
-pub fn new_router(state: AppState) -> Router {
+pub fn router(state: AppState) -> Router {
     Router::new()
-        .route("/callback", get(callback_handle))
-        // cim impl callback
         .route("/login", get(password_login_html))
-        // example redirect_uri api
-        .route("/redirect", get(redirect_callback))
         .with_state(state)
-}
-
-async fn redirect_callback(
-    Query(hm): Query<HashMap<String, String>>,
-) -> Json<HashMap<String, String>> {
-    Json(hm)
-}
-
-async fn callback_handle(
-    app: AppState,
-    Valid(state): Valid<auth::AuthRequestState>,
-    req: Request,
-) -> Result<Redirect> {
-    let redirect_uri = auth_page_callback(
-        &app.store.auth_request,
-        &app.store.user,
-        &app.store.auth_code,
-        &app.store.offline_session,
-        &state,
-        &app,
-        req,
-    )
-    .await?;
-    Ok(Redirect::to(&redirect_uri))
-}
-
-/// One identity provider row as rendered on the end-user login page.
-/// The page is driven entirely by this database data — no client
-/// credentials are ever collected from the user.
-#[derive(Debug, Clone)]
-pub struct ProviderRow {
-    pub name: String,
-    pub issuer: String,
 }
 
 /// One consent line on the login page: the raw scope string plus
@@ -177,7 +132,7 @@ fn validate_same_origin_path(callback: &str) -> Result<()> {
 
 async fn password_login_html(
     app: AppState,
-    Valid(state): Valid<auth::AuthRequestState>,
+    Valid(state): Valid<AuthRequestState>,
 ) -> Result<HtmlTemplate<Password>> {
     let auth_req =
         get_auth_request(&app.store.auth_request, &state.state).await?;
@@ -211,6 +166,8 @@ async fn password_login_html(
 
 #[cfg(test)]
 mod tests {
+    use askama::Template as _;
+
     use super::*;
 
     fn provider(name: &str, issuer: &str) -> ProviderRow {

@@ -226,7 +226,7 @@ mod tests {
 
     use super::*;
 
-    use crate::oidc::jwk_to_public;
+    use crate::services::key::jwk_to_public;
     use cim_storage::{
         key::{Keys, VerificationKey},
         Claim, List,

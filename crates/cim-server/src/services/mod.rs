@@ -6,3 +6,4 @@ pub mod authorization;
 pub mod bootstrap;
 pub mod federation;
 pub mod identity;
+pub mod key;

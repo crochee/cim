@@ -19,7 +19,7 @@ use crate::error::Result;
 use crate::oidc::token::ClaimRefreshToken;
 use crate::AppState;
 
-pub fn new_router(state: AppState) -> Router {
+pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/revoke", post(revoke))
         .with_state(state)

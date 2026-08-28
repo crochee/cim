@@ -30,7 +30,7 @@ server {
     # 控制台 RequireAuth 再跳回 /authorize, 形成无限跳转循环。
     # SPA 自身路由 (如 /console/callback) 不匹配此正则, 仍走 SPA 回退;
     # /livez 与 /readyz 由 cim-server 直返 (k8s probe 用), 同时供 web 容器自身探针使用
-    location ~ ^/(apis|token|authz|userinfo|livez|readyz|authorize|login|callback|redirect|revoke|jwks|\.well-known)(/|$) {
+    location ~ ^/(apis|token|authz|userinfo|livez|readyz|authorize|login|callback|revoke|jwks|\.well-known)(/|$) {
         proxy_pass ${CIM_API_UPSTREAM};
         proxy_http_version 1.1;
         proxy_set_header Host $host;

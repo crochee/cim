@@ -74,7 +74,6 @@ impl AppRouter {
         let api = Router::new()
             .merge(oidc::provider::new_router(state.clone()))
             .merge(oidc::end_user::new_router(state.clone()))
-            .merge(oidc::revoke::new_router(state.clone()))
             .merge(authz::check::new_router(state.clone()))
             // internal STS endpoint (service-to-service)
             .merge(sts::internal::new_router(state.clone()))
@@ -208,7 +207,6 @@ impl AppRouter {
                     | "/readyz"
                     | "/login"
                     | "/callback"
-                    | "/redirect"
             )
         {
             return AppError::from(errors::not_found(&format!(

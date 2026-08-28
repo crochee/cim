@@ -1,177 +1,20 @@
-use axum::{
-    extract::RawForm,
-    routing::{get, post},
-    Json, Router,
+use axum::{extract::RawForm, routing::post, Json, Router};
+use axum_extra::headers::{
+    authorization::{Authorization, Basic},
+    HeaderMapExt,
 };
-use axum_extra::{
-    headers::{
-        authorization::{Basic, Bearer},
-        Authorization, HeaderMapExt,
-    },
-    TypedHeader,
-};
-use chrono::Utc;
-use http::{header, HeaderMap, StatusCode};
-use serde::Serialize;
+use http::{header, HeaderMap};
 
 use crate::error::Result;
+use crate::oidc::token;
+use crate::AppState;
 use cim_slo::errors;
-use cim_storage::{service_account::ServiceAccount, Interface, List};
+use cim_storage::{service_account::ServiceAccount, Interface};
 
-use crate::{
-    oidc::{
-        auth::{auth, AuthRequest},
-        key, parse_auth_request,
-        token::{self, Claims, Token},
-    },
-    valid::Valid,
-    AppConfig, AppState,
-};
-
-pub fn new_router(state: AppState) -> Router {
+pub fn router(state: AppState) -> Router {
     Router::new()
-        // op common api
-        .route("/.well-known/openid-configuration", get(discovery_handler))
-        .route("/jwks", get(jwk_handler))
-        // auth api
-        .route("/authorize", get(auth_handler))
         .route("/token", post(token_handler))
-        .route("/userinfo", get(userinfo))
         .with_state(state)
-}
-
-#[derive(Debug, Serialize)]
-pub struct OpenIDConfiguration {
-    pub issuer: String,
-    pub authorization_endpoint: String,
-    pub token_endpoint: String,
-    pub userinfo_endpoint: String,
-    pub jwks_uri: String,
-    pub revocation_endpoint: String,
-    pub id_token_signing_alg_values_supported: Vec<String>,
-    pub grant_types_supported: Vec<String>,
-    pub subject_types_supported: Vec<String>,
-    pub response_types_supported: Vec<String>,
-    pub scopes_supported: Vec<String>,
-    pub token_endpoint_auth_methods_supported: Vec<String>,
-    pub code_challenge_methods_supported: Vec<String>,
-    pub claims_supported: Vec<String>,
-}
-
-/// Single source of truth for the OP discovery document. The
-/// self-registered `oidc_provider` row (name = 'cim') stores exactly
-/// this value in its `attrs` column, so the well-known endpoint and
-/// the provider record can never drift.
-pub fn openid_configuration(config: &AppConfig) -> OpenIDConfiguration {
-    let issuer = format!("http://{}:{}", config.issuer, config.port);
-    OpenIDConfiguration {
-        issuer: issuer.to_string(),
-        authorization_endpoint: format!("{issuer}/authorize"),
-        token_endpoint: format!("{issuer}/token"),
-        jwks_uri: format!("{issuer}/jwks"),
-        userinfo_endpoint: format!("{issuer}/userinfo"),
-        revocation_endpoint: format!("{issuer}/revoke"),
-        id_token_signing_alg_values_supported: vec!["RS256".to_string()],
-        grant_types_supported: vec![
-            "authorization_code".to_string(),
-            "refresh_token".to_string(),
-            "password".to_string(),
-            "client_credentials".to_string(),
-            "urn:ietf:params:oauth:grant-type:token-exchange".to_string(),
-        ],
-        subject_types_supported: vec!["public".to_string()],
-        response_types_supported: vec!["code".to_string()],
-        scopes_supported: vec![
-            "openid".to_string(),
-            "profile".to_string(),
-            "email".to_string(),
-        ],
-        token_endpoint_auth_methods_supported: vec![
-            "client_secret_post".to_string(),
-            "client_secret_basic".to_string(),
-            "none".to_string(),
-        ],
-        code_challenge_methods_supported: vec![
-            "plain".to_string(),
-            "S256".to_string(),
-        ],
-        claims_supported: vec![
-            "aud".to_string(),
-            "email".to_string(),
-            "email_verified".to_string(),
-            "exp".to_string(),
-            "iat".to_string(),
-            "iss".to_string(),
-            "name".to_string(),
-            "picture".to_string(),
-            "sub".to_string(),
-            "locale".to_string(),
-            "at_hash".to_string(),
-            "preferred_username".to_string(),
-            "jti".to_string(),
-            "client_id".to_string(),
-            "act".to_string(),
-        ],
-    }
-}
-
-async fn discovery_handler(app: AppState) -> Json<OpenIDConfiguration> {
-    Json(openid_configuration(&app.config))
-}
-
-async fn jwk_handler(
-    app: AppState,
-) -> Result<(http::HeaderMap, Json<key::JsonWebKeySet>)> {
-    let mut list = List::default();
-    app.store.key.list(&(), &mut list).await?;
-
-    let mut jwks = key::JsonWebKeySet {
-        keys: Vec::with_capacity(list.total as usize * 2 + 1),
-    };
-    let mut max_age = 120;
-    for keys in list.data {
-        for vk in keys.verification_keys {
-            jwks.keys.push(vk.public_key.clone());
-        }
-        let age = keys.next_rotation - Utc::now().timestamp();
-        if age > max_age {
-            max_age = age
-        }
-    }
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CACHE_CONTROL,
-        format!("max-age={}, must-revalidate", max_age)
-            .parse()
-            .map_err(errors::any)?,
-    );
-    Ok((headers, Json(jwks)))
-}
-
-async fn auth_handler(
-    app: AppState,
-    Valid(mut auth_request): Valid<AuthRequest>,
-) -> Result<(StatusCode, HeaderMap)> {
-    // Validate the request against the self provider row (the only
-    // relying party) and the redirect policy, then persist it: the
-    // end-user login page loads it back by `state`. The row `id` is a
-    // server-side UUID — the client-supplied `state` is only a lookup
-    // key, never our primary key (states can exceed CHAR(36)).
-    let mut pending = parse_auth_request(
-        &app.store.oidc_provider,
-        &app.config,
-        &auth_request,
-    )
-    .await?;
-    pending.id = uuid::Uuid::new_v4().to_string();
-    pending.expiry = Utc::now().timestamp() + app.config.auth_code_ttl;
-    app.store.auth_request.put(&pending).await?;
-
-    let login_uri = auth(&mut auth_request)?;
-    // redirect to EU login uri
-    let mut headers = HeaderMap::new();
-    headers.insert(header::LOCATION, login_uri.parse().map_err(errors::any)?);
-    Ok((StatusCode::FOUND, headers))
 }
 
 #[derive(serde::Deserialize)]
@@ -359,14 +202,4 @@ async fn token_handler(
     headers.insert(header::PRAGMA, "no-cache".parse().unwrap());
     let body = serde_json::to_value(toekn_result).map_err(errors::any)?;
     Ok((headers, Json(body)))
-}
-
-async fn userinfo(
-    app: AppState,
-    TypedHeader(info): TypedHeader<Authorization<Bearer>>,
-) -> Result<Json<Claims>> {
-    let claims = app.access_token.verify(info.token()).await?;
-    // No jti deny list: access tokens are short-lived and die at their
-    // own expiry; session revocation is a refresh-token property.
-    Ok(Json(claims))
 }
