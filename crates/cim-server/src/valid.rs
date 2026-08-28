@@ -25,18 +25,19 @@ use std::{
     ops::Deref,
 };
 
+use crate::error::AppError;
+use crate::AppState;
 use axum::{
     extract::{
-        ConnectInfo, FromRequest, FromRequestParts, Path, Query, Request,
+        ConnectInfo, FromRef, FromRequest, FromRequestParts, Path, Query,
+        Request,
     },
     Form, Json,
 };
+use cim_slo::errors;
 use http::{header, request::Parts};
 use serde::{de::DeserializeOwned, Deserialize};
 use validator::Validate;
-
-use crate::error::AppError;
-use cim_slo::errors;
 
 /// Validated query-parameter extractor. Rejects malformed query
 /// strings through [`AppError`] (code `1010006`) and runs
@@ -186,23 +187,19 @@ where
         parts: &mut Parts,
         _state: &S,
     ) -> Result<Self, Self::Rejection> {
-        let host = if let Some(referer) = parts.headers.get(header::REFERER) {
-            referer.to_str().unwrap().to_string()
+        // Derive the host from headers the ROUTER controls. Referer
+        // is fully client-chosen and used to lead here — feeding it
+        // into the reserved `host` policy context let any caller
+        // satisfy host-based ABAC conditions by header injection.
+        let host = if let Some(host) = parts.headers.get(header::HOST) {
+            host.to_str().unwrap_or_default().to_string()
         } else {
-            let protocol = if let Some(protocol) =
-                parts.headers.get("X-Forwarded-Proto")
-            {
-                protocol.to_str().unwrap()
-            } else {
-                "http"
-            };
-            let host = if let Some(host) = parts.headers.get("X-Forwarded-Host")
-            {
-                host.to_str().unwrap()
-            } else {
-                parts.headers.get(header::HOST).unwrap().to_str().unwrap()
-            };
-            format!("{protocol}://{host}")
+            parts
+                .headers
+                .get("X-Forwarded-Host")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_string()
         };
         Ok(Self { host })
     }
@@ -215,20 +212,28 @@ pub struct ClientIp {
 impl<S> FromRequestParts<S> for ClientIp
 where
     S: Send + Sync,
+    AppState: FromRef<S>,
 {
     type Rejection = AppError;
     async fn from_request_parts(
         parts: &mut Parts,
         state: &S,
     ) -> Result<Self, Self::Rejection> {
-        let ip = if let Some(real_ip) = parts.headers.get("X-Real-IP") {
-            let ip = real_ip.to_str().unwrap_or_default();
-            match ip.find(',') {
-                Some(idx) => &ip[..idx],
-                None => ip,
-            }
-            .parse()
-            .ok()
+        // X-Real-IP is client-controlled; it may only feed the
+        // reserved `client_ip` policy context when the deployment
+        // sits behind a trusted proxy that overwrites it
+        // (TRUST_PROXY=1). Otherwise the socket peer is the only
+        // trustworthy source.
+        let app = AppState::from_ref(state);
+        let ip = if app.config.trust_proxy {
+            parts.headers.get("X-Real-IP").and_then(|real_ip| {
+                let value = real_ip.to_str().unwrap_or_default();
+                let first = match value.find(',') {
+                    Some(idx) => &value[..idx],
+                    None => value,
+                };
+                first.parse().ok()
+            })
         } else {
             None
         };

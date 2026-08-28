@@ -104,6 +104,15 @@ pub struct AppConfig {
     #[arg(default_value_t = true)]
     #[serde(default = "default_true")]
     pub require_aud: bool,
+    /// Trust client-supplied proxy headers (X-Real-IP,
+    /// X-Forwarded-Host) for the authorization context. Default
+    /// false: those headers are client-controlled and must not feed
+    /// ABAC conditions (client_ip / host) unless a known proxy sits
+    /// in front and overwrites them.
+    #[clap(long, env)]
+    #[arg(default_value_t = false)]
+    #[serde(default)]
+    pub trust_proxy: bool,
     /// Runtime directory for `.sql` migration files. Required when
     /// `run_migrations = true`; ignored otherwise. Fed by the
     /// `CIM_MIGRATIONS_DIR` env var / `--migrations-dir` CLI flag.
@@ -188,6 +197,7 @@ impl AppConfig {
             require_pkce: true,
             allow_localhost_redirect: false,
             require_aud: true,
+            trust_proxy: false,
             migrations_dir: None,
         }
     }

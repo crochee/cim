@@ -82,31 +82,55 @@ impl Interface for ServiceAccountImpl {
             .id
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
-        if sqlx::query(
-            r#"SELECT COUNT(*) as count FROM `role_assignment` WHERE `principal_type` = 3 AND `principal_id` = ? AND `deleted` = 0"#,
-        )
-        .bind(id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(errors::any)?
-        .try_get::<i64, _>("count")
-        .map_err(errors::any)?
-            != 0
-        {
-            return Err(errors::forbidden(
-                &"can't delete service account, because it is used by role assignment"
-                    .to_string(),
-            ));
-        };
-        sqlx::query(
-            r#"UPDATE `service_account` SET `deleted` = `id`,`deleted_at`= now()
-            WHERE id = ? AND `deleted` = 0;"#,
+        // 单一 SQL 执行：NOT EXISTS 守卫把「预查 COUNT + UPDATE」合并为
+        // 一条 UPDATE，服务账户仍被角色分配引用时整条语句不命中任何行。
+        let result = sqlx::query(
+            r#"UPDATE `service_account` s
+            SET s.`deleted` = s.`id`, s.`deleted_at` = now()
+            WHERE s.`id` = ? AND s.`deleted` = 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM `role_assignment` ra
+                  WHERE ra.`principal_type` = 3 AND ra.`principal_id` = s.`id`
+                    AND ra.`deleted` = 0
+              );"#,
         )
         .bind(id)
         .execute(&self.pool)
         .await
         .map_err(errors::any)?;
 
+        if result.rows_affected() != 0 {
+            return Ok(());
+        }
+
+        // UPDATE 未命中：服务账户已不存在/已删除（幂等成功），或仍被引用。
+        // 仅在失败路径上做一次诊断查询，还原原有错误信息。
+        let row = sqlx::query(
+            r#"SELECT
+                EXISTS(SELECT 1 FROM `service_account` WHERE `id` = ? AND `deleted` = 0) AS alive,
+                EXISTS(
+                    SELECT 1 FROM `role_assignment`
+                    WHERE `principal_type` = 3 AND `principal_id` = ? AND `deleted` = 0
+                ) AS in_use;"#,
+        )
+        .bind(id)
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(errors::any)?;
+
+        let alive: bool = row.try_get("alive").map_err(errors::any)?;
+        let in_use: bool = row.try_get("in_use").map_err(errors::any)?;
+
+        if !alive {
+            return Ok(());
+        }
+        if in_use {
+            return Err(errors::forbidden(
+                &"can't delete service account, because it is used by role assignment"
+                    .to_string(),
+            ));
+        }
         Ok(())
     }
 

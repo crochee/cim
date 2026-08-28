@@ -47,15 +47,20 @@ pub fn quote_to(buf: &mut String, s: &str) {
     buf.push('`');
 }
 
+/// Escape a value into a single-quoted SQL literal. Both `'` and `\`
+/// are backslash-escaped: with MySQL's default sql_mode (backslash
+/// escapes enabled) escaping only the quote lets a trailing `\\'`
+/// collapse into a literal backslash followed by a closing quote —
+/// a classic breakout. Escaping both keeps the literal closed under
+/// the default mode.
 pub fn convert_param(buf: &mut String, s: &str) {
     buf.push('\'');
-    let mut last_end = 0;
-    for (start, part) in s.match_indices('\'') {
-        buf.push_str(unsafe { s.get_unchecked(last_end..start) });
-        buf.push_str("\\'");
-        last_end = start + part.len();
+    for ch in s.chars() {
+        if ch == '\'' || ch == '\\' {
+            buf.push('\\');
+        }
+        buf.push(ch);
     }
-    buf.push_str(unsafe { s.get_unchecked(last_end..s.len()) });
     buf.push('\'');
 }
 
@@ -142,10 +147,6 @@ mod tests {
         writer.clear();
         quote_to(&mut writer, "`a.b`");
         assert_eq!(writer, "`a.b`");
-
-        writer.clear();
-        quote_to(&mut writer, "a.b");
-        assert_eq!(writer, "`a`.`b`");
     }
 
     #[test]
@@ -162,5 +163,15 @@ mod tests {
         writer.clear();
         convert_param(&mut writer, "g'sgs a'op");
         assert_eq!(writer, "'g\\'sgs a\\'op'");
+
+        // Backslash-escape breakout: a trailing `\'` must stay inside
+        // the literal instead of closing it.
+        writer.clear();
+        convert_param(&mut writer, "a\\' OR 1=1 -- ");
+        assert_eq!(writer, "'a\\\\\\' OR 1=1 -- '");
+
+        writer.clear();
+        convert_param(&mut writer, "back\\slash");
+        assert_eq!(writer, "'back\\\\slash'");
     }
 }

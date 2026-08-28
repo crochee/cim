@@ -34,8 +34,7 @@ const SECTIONS: { title: string; entries: NavEntry[] }[] = [
     title: 'Security',
     entries: [
       { to: '/audit', label: 'Audit' },
-      { to: '/federation', label: 'Federation' },
-      { to: '/sessions', label: 'Sessions' },
+      { to: '/providers', label: 'Providers' },
     ],
   },
 ];
@@ -50,7 +49,7 @@ const PAGE_TITLES: Record<string, string> = {
   policies: 'Policies',
   assignments: 'Assignments',
   audit: 'Audit',
-  federation: 'Federation',
+  providers: 'Providers',
   sessions: 'Sessions',
 };
 

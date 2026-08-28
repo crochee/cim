@@ -72,14 +72,19 @@ impl<M: Matcher> Pim<M> {
     }
 }
 
+/// Fail-closed: a condition on a context key that is ABSENT from the
+/// request makes the statement not match. Treating missing attributes
+/// as satisfied would let callers shape requests (omit keys) to skip
+/// conditions — the opposite of what a condition is for.
 fn evaluate_conditions(statement: &Statement, input: &Request) -> Result<bool> {
     if let Some(conditions) = &statement.conditions {
         for (key, value) in conditions {
-            if let Some(env) = input.context.get(key) {
-                let condition = value.into()?;
-                if !condition.evaluate(env.clone(), input) {
-                    return Ok(false);
-                }
+            let Some(env) = input.context.get(key) else {
+                return Ok(false);
+            };
+            let condition = value.into()?;
+            if !condition.evaluate(env.clone(), input) {
+                return Ok(false);
             }
         }
     }

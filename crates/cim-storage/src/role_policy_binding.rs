@@ -50,6 +50,10 @@ pub struct ListParams {
     pub role_id: Option<String>,
     #[validate(length(min = 1))]
     pub policy_id: Option<String>,
+    /// Server-side tenant scoping (the column exists for exactly
+    /// this). Set by the API layer, not callers.
+    #[validate(length(min = 1))]
+    pub account_id: Option<String>,
     #[serde(flatten)]
     #[validate(nested)]
     pub pagination: Pagination,

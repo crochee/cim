@@ -17,8 +17,6 @@ pub struct ExchangeGrantOpts {
     pub subject_token_type: Option<String>,
     #[serde(default)]
     pub requested_token_type: Option<String>,
-    #[serde(default)]
-    pub audience: Option<String>,
     /// Space- or comma-separated account ids to restrict the new token
     /// to (subtrees).
     #[serde(default)]
@@ -88,7 +86,7 @@ where
         // fresh JWT with a new `jti` without actually narrowing
         // anything. Restricted tokens are the only kind worth
         // exchanging; the new token inherits `accounts`/`permissions`
-        // from the parent when the caller doesn't override.
+        // from the parent, and may only narrow them.
         if parent.restriction.is_none() {
             return Err(errors::forbidden(
                 "token exchange requires the subject token to carry \
@@ -118,13 +116,20 @@ where
                 ));
             }
         }
+        let parent_permissions = parent
+            .restriction
+            .as_ref()
+            .map(|r| r.permissions.clone())
+            .unwrap_or_default();
         let mut permissions = split_list(&opts.permission, &[' ']);
         if permissions.is_empty() {
-            permissions = parent
-                .restriction
-                .as_ref()
-                .map(|r| r.permissions.clone())
-                .unwrap_or_default();
+            permissions = parent_permissions;
+        } else if permissions.iter().any(|p| !parent_permissions.contains(p)) {
+            // Exchange only ever narrows: every requested permission
+            // must already be granted to the subject token.
+            return Err(errors::forbidden(
+                "token exchange may only narrow permissions",
+            ));
         }
 
         let restriction = (!accounts.is_empty() || !permissions.is_empty())
@@ -143,7 +148,6 @@ where
         let mut claims = token::Claims {
             act: Some(parent.claim.sub.clone()),
             client_id: parent.client_id.clone(),
-            aud: opts.audience.clone().unwrap_or(parent.aud.clone()),
             restriction,
             // fresh identity for the new token: revoking the child must
             // never revoke the subject token

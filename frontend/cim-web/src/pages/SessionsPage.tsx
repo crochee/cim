@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { client } from '../sdk';
 import { withAuth } from '../auth/AuthContext';
 import { useResourceList } from '../hooks/useResourceList';
@@ -144,13 +145,23 @@ function StsSessions() {
   return (
     <ResourceList
       title="STS sessions"
-      subtitle="Federation-issued temporary AK/SK credentials (AssumeRoleWithOIDC)"
+      subtitle="Provider-issued temporary AK/SK credentials (AssumeRoleWithOIDC)"
       columns={[
         { header: 'ID', cell: (row) => <span className="cim-table__id">{row.id}</span> },
         { header: 'Access key', cell: (row) => <span className="cim-table__id">{row.access_key_id}</span> },
         { header: 'Subject', cell: (row) => row.subject },
         { header: 'Provider', cell: (row) => <span className="cim-table__id">{row.provider_id ?? '—'}</span> },
-        { header: 'Role', cell: (row) => <span className="cim-table__id">{row.role_id ?? '—'}</span> },
+        {
+          header: 'Role',
+          cell: (row) =>
+            row.role_id !== undefined ? (
+              <Link to={`/roles/${row.role_id}`} className="cim-table__id cim-table__id-link">
+                {row.role_id}
+              </Link>
+            ) : (
+              '—'
+            ),
+        },
         {
           header: 'Expires',
           cell: (row) =>

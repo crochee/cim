@@ -36,7 +36,23 @@ async fn create_account(
     // tenants.
     let target = cim_slo::next_id().map_err(errors::any)?.to_string();
     info.is_allow(&app, account_context(&target)).await?;
-    let created = services::identity::create_account(app, input).await?;
+    let auto_admin = input.admin.is_none();
+    let created =
+        services::identity::create_account(app.clone(), input).await?;
+    crate::services::audit::record(
+        &app,
+        "admin",
+        "account.create",
+        &info.subject,
+        None,
+        Some(&created.id),
+        Some(serde_json::json!({
+            "account_id": created.id,
+            "admin_id": created.admin_id,
+            "auto_provisioned_admin": auto_admin,
+        })),
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -122,6 +138,19 @@ async fn delete_account(
     app.store.account.get(&mut result).await?;
     info.is_allow(&app, account_context(&result.id)).await?;
     app.store.account.delete(&result).await?;
+    crate::services::audit::record(
+        &app,
+        "admin",
+        "account.delete",
+        &info.subject,
+        None,
+        Some(&result.id),
+        Some(serde_json::json!({
+            "account_id": result.id,
+            "name": result.name,
+        })),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -137,10 +166,28 @@ async fn put_account(
     };
     app.store.account.get(&mut result).await?;
     info.is_allow(&app, account_context(&result.id)).await?;
-    result.name = content.name;
-    result.desc = content.desc;
+    let previous_name =
+        std::mem::replace(&mut result.name, content.name.clone());
+    let previous_desc =
+        std::mem::replace(&mut result.desc, content.desc.clone());
     // Accounts are flat (no parent tree): PUT only ever mutates
     // name/desc, so there is no structural move to guard.
     app.store.account.put(&result).await?;
+    crate::services::audit::record(
+        &app,
+        "admin",
+        "account.update",
+        &info.subject,
+        None,
+        Some(&result.id),
+        Some(serde_json::json!({
+            "account_id": result.id,
+            "previous_name": previous_name,
+            "new_name": result.name,
+            "previous_desc": previous_desc,
+            "new_desc": result.desc,
+        })),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }

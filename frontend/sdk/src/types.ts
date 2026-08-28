@@ -78,6 +78,8 @@ export interface Created {
   client_secret?: string;
   /** Accounts created with an embedded admin only. */
   admin_id?: string;
+  /** Bootstrap admin password, shown exactly once. Surface it to the caller. */
+  admin_password?: string;
 }
 
 /** Policy statement — "RBAC as the skeleton, ABAC as the soul". */
@@ -140,6 +142,11 @@ export interface UserContent extends ClaimOpts {
   desc: string;
   /** `^[a-zA-Z][a-zA-Z0-9_#@$]{14,254}$`. */
   password: string;
+  /**
+   * Required (and verified) by the server only when the caller edits
+   * their own user; send it whenever the operator supplies one.
+   */
+  current_password?: string;
   attrs?: Record<string, unknown>;
 }
 
@@ -172,6 +179,8 @@ export interface GroupUser {
   id: string;
   group_id: string;
   user_id: string;
+  /** Owning account (denormalised from `group`). */
+  account_id: string;
   created_at: string;
   updated_at: string;
 }
@@ -291,17 +300,18 @@ export interface RolePolicyBindingListParams extends Pagination {
 }
 
 export type PrincipalType = 'User' | 'Group' | 'ServiceAccount' | 'OidcProvider';
+
 export interface RoleAssignment {
   id: string;
+  /** Owning account (denormalised from `role`). */
+  account_id: string;
   role_id: string;
   principal_type: PrincipalType;
   principal_id: string;
-  /** ANDed into each statement's condition evaluation. */
   condition?: Record<string, unknown>;
   created_at: string;
   updated_at: string;
 }
-
 export interface RoleAssignmentContent {
   role_id: string;
   principal_type?: PrincipalType;

@@ -25,6 +25,12 @@
 --     the refresh token itself (`revoked_at`), not a jti deny list:
 --     access tokens die at their own short expiry.
 --
+-- The two follow-up migrations that previously tightened the schema
+-- (role_assignment.account_id NOT NULL, group_user.account_id +
+-- idx_account_deleted) are folded directly into the tables below:
+-- `role_assignment.account_id` and `group_user.account_id` are
+-- authoritative and NOT NULL from creation.
+--
 -- All ids are snowflake-keyed `BIGINT UNSIGNED` to match the Rust
 -- decoders. Soft-delete uses a non-zero `deleted` flag; `idx_deleted`
 -- indexes every table for the same reason.
@@ -99,16 +105,20 @@ CREATE TABLE `group` (
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = 'group info';
 
 -- 4. User <-> Group pivot ---------------------------------------------
+--   `account_id` is denormalised from `group` and authoritative: it is
+--   set on write and indexed for tenant-scoped lists.
 CREATE TABLE `group_user` (
     `id` BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'group_user id',
     `group_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'group id',
     `user_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'user id',
+    `account_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'owning account (authoritative — derived from group on write)',
     `deleted` BIGINT(20) UNSIGNED NOT NULL DEFAULT '0' COMMENT 'soft delete flag',
     `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT 'create time',
     `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT 'update time',
     `deleted_at` DATETIME(3) NULL DEFAULT NULL COMMENT 'delete time',
     PRIMARY KEY (`id`),
     UNIQUE `idx_group_id_user_id_deleted` (`group_id`, `user_id`, `deleted`) USING BTREE,
+    INDEX `idx_account_deleted` (`account_id`, `deleted`) USING BTREE,
     INDEX `idx_deleted` (`deleted`) USING BTREE
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = 'group_user info';
 
@@ -171,12 +181,14 @@ CREATE TABLE `policy` (
 --   SERVICE_ACCOUNT / OIDC_PROVIDER (1/2/3/5). `principal_id` is a
 --   VARCHAR string id (snowflake decimal or uuid v4) so the same table
 --   can carry principals of every type without nullable FK columns.
---   The role <-> policy edge lives on its own dedicated
---   `role_policy_binding` table; the PDP still unions every policy
---   row attached to a role into the role's effective statement set.
+--   `account_id` is authoritative (derived from the role on write) and
+--   keys every tenant-scoped read. The role <-> policy edge lives on its
+--   own dedicated `role_policy_binding` table; the PDP still unions
+--   every policy row attached to a role into the role's effective
+--   statement set.
 CREATE TABLE `role_assignment` (
     `id` BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'assignment id',
-    `account_id` BIGINT(20) UNSIGNED NULL DEFAULT NULL COMMENT 'owning account (denormalised; the storage model does not set it)',
+    `account_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'owning account (authoritative — derived from role on write)',
     `role_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'role id',
     `principal_type` TINYINT(4) UNSIGNED NOT NULL COMMENT '1 user 2 group 3 service_account 5 oidc_provider',
     `principal_id` VARCHAR(64) NOT NULL COMMENT 'user / group / sa / oidc provider id',

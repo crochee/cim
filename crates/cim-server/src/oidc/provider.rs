@@ -4,7 +4,10 @@ use axum::{
     Json, Router,
 };
 use axum_extra::{
-    headers::{authorization::Bearer, Authorization},
+    headers::{
+        authorization::{Basic, Bearer},
+        Authorization, HeaderMapExt,
+    },
     TypedHeader,
 };
 use chrono::Utc;
@@ -13,7 +16,7 @@ use serde::Serialize;
 
 use crate::error::Result;
 use cim_slo::errors;
-use cim_storage::{Interface, List};
+use cim_storage::{service_account::ServiceAccount, Interface, List};
 
 use crate::{
     oidc::{
@@ -77,11 +80,7 @@ pub fn openid_configuration(config: &AppConfig) -> OpenIDConfiguration {
             "urn:ietf:params:oauth:grant-type:token-exchange".to_string(),
         ],
         subject_types_supported: vec!["public".to_string()],
-        response_types_supported: vec![
-            "code".to_string(),
-            "token".to_string(),
-            "id_token".to_string(),
-        ],
+        response_types_supported: vec!["code".to_string()],
         scopes_supported: vec![
             "openid".to_string(),
             "profile".to_string(),
@@ -272,7 +271,42 @@ async fn token_handler(
                 token_creator: &app.access_token,
                 service_account_store: &app.store.service_account,
             };
-            cg.grant(&headers, &opts).await?
+            let result = cg.grant(&headers, &opts).await;
+            // Audit subject: the presented client id (form field, or
+            // the Basic header). The service-account row is re-read
+            // for account correlation when the id resolves.
+            let client_id = opts.client_id.clone().or_else(|| {
+                headers
+                    .typed_get::<Authorization<Basic>>()
+                    .map(|ab| ab.username().to_string())
+            });
+            let account_id = if let Some(id) = client_id.as_ref() {
+                let mut account = ServiceAccount {
+                    id: id.clone(),
+                    ..Default::default()
+                };
+                app.store
+                    .service_account
+                    .get(&mut account)
+                    .await
+                    .ok()
+                    .map(|_| account.account_id)
+                    .filter(|v| !v.is_empty())
+            } else {
+                None
+            };
+            // Best-effort: audit::record never fails the caller.
+            crate::services::audit::record(
+                &app,
+                "token",
+                "client_credentials",
+                client_id.as_deref().unwrap_or("unknown"),
+                None,
+                account_id.as_deref(),
+                Some(serde_json::json!({ "ok": result.is_ok() })),
+            )
+            .await;
+            result?
         }
         token::GRANT_TYPE_TOKEN_EXCHANGE => {
             let opts: token::exchange::ExchangeGrantOpts =

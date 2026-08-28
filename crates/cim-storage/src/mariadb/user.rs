@@ -87,33 +87,68 @@ impl Interface for UserImpl {
             .id
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
-        if sqlx::query(
-            r#"SELECT COUNT(*) as count FROM `group_user` WHERE `user_id` = ? AND `deleted` = 0"#,
-        )
-        .bind(id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(errors::any)?.try_get::<i64,_>("count").map_err(errors::any)?!=0{
-            return Err(errors::forbidden(&"can't delete user, because it is attached to group".to_string()));
-        };
-        if sqlx::query(
-            r#"SELECT COUNT(*) as count FROM `role_assignment` WHERE `principal_type` = 1 AND `principal_id` = ? AND `deleted` = 0"#,
-        )
-        .bind(id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(errors::any)?.try_get::<i64,_>("count").map_err(errors::any)?!=0{
-            return Err(errors::forbidden(&"can't delete user, because it has a role assignment".to_string()));
-        };
-        sqlx::query(
-            r#"UPDATE `user` SET `deleted` = `id`,`deleted_at`= now()
-            WHERE id = ? AND `deleted` = 0;"#,
+        // 单一 SQL 执行：NOT EXISTS 守卫把「两次预查 COUNT + UPDATE」
+        // 合并为一条 UPDATE，存在引用时整条语句不命中任何行。
+        let result = sqlx::query(
+            r#"UPDATE `user` u
+            SET u.`deleted` = u.`id`, u.`deleted_at` = now()
+            WHERE u.`id` = ? AND u.`deleted` = 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM `group_user` gu
+                  WHERE gu.`user_id` = u.`id` AND gu.`deleted` = 0
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM `role_assignment` ra
+                  WHERE ra.`principal_type` = 1 AND ra.`principal_id` = u.`id`
+                    AND ra.`deleted` = 0
+              );"#,
         )
         .bind(id)
         .execute(&self.pool)
         .await
         .map_err(errors::any)?;
 
+        if result.rows_affected() != 0 {
+            return Ok(());
+        }
+
+        // UPDATE 未命中：用户已不存在/已删除（幂等成功），或守卫拦截。
+        // 仅在失败路径上做一次诊断查询，还原原有错误信息。
+        let row = sqlx::query(
+            r#"SELECT
+                EXISTS(SELECT 1 FROM `user` WHERE `id` = ? AND `deleted` = 0) AS alive,
+                EXISTS(SELECT 1 FROM `group_user` WHERE `user_id` = ? AND `deleted` = 0) AS in_group,
+                EXISTS(
+                    SELECT 1 FROM `role_assignment`
+                    WHERE `principal_type` = 1 AND `principal_id` = ? AND `deleted` = 0
+                ) AS has_role;"#,
+        )
+        .bind(id)
+        .bind(id)
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(errors::any)?;
+
+        let alive: bool = row.try_get("alive").map_err(errors::any)?;
+        let in_group: bool = row.try_get("in_group").map_err(errors::any)?;
+        let has_role: bool = row.try_get("has_role").map_err(errors::any)?;
+
+        if !alive {
+            return Ok(());
+        }
+        if in_group {
+            return Err(errors::forbidden(
+                &"can't delete user, because it is attached to group"
+                    .to_string(),
+            ));
+        }
+        if has_role {
+            return Err(errors::forbidden(
+                &"can't delete user, because it has a role assignment"
+                    .to_string(),
+            ));
+        }
         Ok(())
     }
     #[tracing::instrument]

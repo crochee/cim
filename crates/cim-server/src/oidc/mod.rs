@@ -28,7 +28,7 @@ use cim_storage::{
     List, Pagination, WatchInterface,
 };
 
-use crate::AppConfig;
+use crate::{AppConfig, AppState};
 
 /// Name of the self-registered `oidc_provider` row that represents cim
 /// acting as its own OIDC provider (see
@@ -50,34 +50,33 @@ pub(crate) const SCOPE_PROFILE: &str = "profile";
 pub(crate) const SCOPE_FEDERATED_ID: &str = "federated:id";
 
 const RESPONSE_TYPE_CODE: &str = "code"; // "Regular" flow
-const RESPONSE_TYPE_TOKEN: &str = "token"; // Implicit flow for frontend apps.
-const RESPONSE_TYPE_IDTOKEN: &str = "id_token"; // ID Token in url fragment
+                                         // Implicit and hybrid response types are rejected at parse time
+                                         // (CIM-011): tokens only leave the OP via the code exchange.
+const RESPONSE_TYPE_TOKEN: &str = "token";
+const RESPONSE_TYPE_IDTOKEN: &str = "id_token";
 
-// Dependency-injection orchestration over six independent stores; a
-// bundling struct would need the same six generic parameters.
+// Dependency-injection orchestration over independent stores; a
+// bundling struct would need the same generic parameters.
 pub async fn get_auth_request(
     auth_request_store: &cim_storage::AuthRequestImpl,
     state: &str,
 ) -> Result<authrequest::AuthRequest> {
     auth_request_store.get_by_state(state).await
 }
-#[allow(clippy::too_many_arguments)]
 pub async fn auth_page_callback<
     A: Interface<T = authcode::AuthCode>,
     O: Interface<
         T = offlinesession::OfflineSession,
         L = offlinesession::ListParams,
     >,
-    T: token::Token,
     U: WatchInterface<T = user::User> + Send + Sync + Clone + 'static,
 >(
     auth_request_store: &cim_storage::AuthRequestImpl,
     user_store: &U,
     auth_code_store: &A,
     offline_session_store: &O,
-    token_creater: &T,
     auth_request_state: &auth::AuthRequestState,
-    config: &AppConfig,
+    app: &AppState,
     req: Request,
 ) -> Result<String> {
     let mut auth_req = auth_request_store
@@ -87,8 +86,38 @@ pub async fn auth_page_callback<
     // Password grant: Basic auth header carries user/password. Look up
     // the user, verify argon2 PHC against the supplied password, and
     // hand the resulting identity (Claim) to the same downstream path
-    // the multi-connector dispatcher used to drive.
-    let identity = password::authenticate(user_store.clone(), req).await?;
+    // the multi-connector dispatcher used to drive. The attempted
+    // login name is captured first — the grant consumes the request —
+    // so the audit trail can carry it.
+    let attempted = password::attempted_username(&req);
+    let identity = match password::authenticate(user_store.clone(), req).await {
+        Ok(identity) => identity,
+        Err(err) => {
+            // Best-effort: audit::record never fails the caller.
+            crate::services::audit::record(
+                app,
+                "authn",
+                "browser.login",
+                attempted.as_deref().unwrap_or_default(),
+                None,
+                None,
+                Some(serde_json::json!({ "ok": false })),
+            )
+            .await;
+            return Err(err);
+        }
+    };
+    // Best-effort: audit::record never fails the caller.
+    crate::services::audit::record(
+        app,
+        "authn",
+        "browser.login",
+        attempted.as_deref().unwrap_or_default(),
+        None,
+        Some(&identity.account_id),
+        Some(serde_json::json!({ "ok": true })),
+    )
+    .await;
 
     auth_req.claim = identity.claim.clone();
 
@@ -119,25 +148,45 @@ pub async fn auth_page_callback<
                 .await?;
         }
     }
-    send_code(
-        auth_request_store,
-        token_creater,
-        auth_code_store,
-        config,
-        &auth_req,
-    )
-    .await
+    send_code(auth_request_store, auth_code_store, &app.config, &auth_req).await
 }
 
 pub mod password {
+    use std::sync::LazyLock;
+
     use axum::extract::Request;
     use axum_extra::headers::authorization::{Basic, Credentials};
-    use cim_slo::{crypto::password::verify, errors, Result};
+    use cim_slo::crypto::password::{encrypt, verify};
+    use cim_slo::{errors, Result};
     use cim_storage::{user::User, Claim, WatchInterface};
     use http::header;
 
     pub struct Identity {
         pub claim: Claim,
+        /// Account of the authenticated principal, for audit records.
+        pub account_id: String,
+    }
+
+    /// Timing equaliser for the unknown-username path (CIM-006): burn
+    /// the same argon2 cost a real credential check would, so
+    /// response latency cannot distinguish "no such user" from
+    /// "wrong password". The dummy envelope is built once with the
+    /// same helper the storage layer uses for real passwords; the
+    /// verify result is discarded.
+    pub(crate) fn dummy_verify(password: &str) {
+        const DUMMY_PASSWORD: &str = "cim-dummy-password";
+        const DUMMY_SECRET: &str = "cim-dummy-secret";
+        static DUMMY_ENVELOPE: LazyLock<String> = LazyLock::new(|| {
+            encrypt(DUMMY_PASSWORD, DUMMY_SECRET).unwrap_or_default()
+        });
+        let _ = verify(DUMMY_ENVELOPE.as_str(), password, DUMMY_SECRET);
+    }
+
+    /// Best-effort login name carried by a request, for audit trails.
+    pub(crate) fn attempted_username(req: &Request) -> Option<String> {
+        let hv = req.headers().get(header::AUTHORIZATION)?;
+        let info = Basic::decode(hv)?;
+        Some(info.username().to_string())
     }
 
     pub async fn authenticate<U>(
@@ -157,33 +206,44 @@ pub mod password {
             id: info.username().to_string(),
             ..Default::default()
         };
-        user_store.get(&mut user).await?;
+        // Anti-enumeration (CIM-006): unknown user, disabled user and
+        // bad password are indistinguishable on the wire — one
+        // status, one message — and every failure path pays the same
+        // argon2 cost as a real verify.
+        if user_store.get(&mut user).await.is_err() {
+            dummy_verify(info.password());
+            return Err(errors::unauthorized());
+        }
         if user.status == 0 {
-            return Err(errors::forbidden("user is disabled"));
+            dummy_verify(info.password());
+            return Err(errors::unauthorized());
         }
         if !verify(
             &user.password.unwrap_or_default(),
             info.password(),
             &user.secret.unwrap_or_default(),
         )? {
-            return Err(errors::not_found("user"));
+            return Err(errors::unauthorized());
         };
         Ok(Identity {
             claim: Claim {
-                sub: user.id,
+                sub: user.id.clone(),
                 opts: user.claim,
             },
+            account_id: user.account_id,
         })
     }
 }
 
+/// Authorization-code response: mint a single-use code bound to the
+/// pending request and redirect with `code` + `state`. Implicit and
+/// hybrid flows were removed (CIM-011) — `parse_auth_request`
+/// rejects their response types up front, so no token is minted here.
 pub async fn send_code<
     S: Interface<T = authrequest::AuthRequest>,
-    T: token::Token,
     C: Interface<T = authcode::AuthCode>,
 >(
     auth_request_store: &S,
-    token_creater: &T,
     authcode_store: &C,
     config: &AppConfig,
     auth_request: &authrequest::AuthRequest,
@@ -195,92 +255,28 @@ pub async fn send_code<
     let u = auth_request.redirect_uri.parse::<Uri>().map_err(|err| {
         errors::bad_request(format!("Invalid redirect_uri. {}", err).as_str())
     })?;
-    let mut implicit_or_hybrid = false;
-    let mut id_token = String::new();
-    let mut id_token_expiry = 0;
-    let mut code = None;
-    let mut access_token = String::new();
-    for response_type in &auth_request.response_types {
-        match response_type.as_str() {
-            RESPONSE_TYPE_CODE => {
-                let auth_code = authcode::AuthCode {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    client_id: auth_request.client_id.clone(),
-                    scopes: auth_request.scopes.clone(),
-                    nonce: auth_request.nonce.clone(),
-                    redirect_uri: auth_request.redirect_uri.clone(),
-                    code_challenge: auth_request.code_challenge.clone(),
-                    code_challenge_method: auth_request
-                        .code_challenge_method
-                        .clone(),
-                    claim: auth_request.claim.clone(),
-                    // OAuth 2.1 §4.1.2 / IAM baseline: auth codes expire
-                    // in minutes. `config.auth_code_ttl` defaults to
-                    // 300s (was hard-coded to 30 min).
-                    expiry: Utc::now().timestamp() + config.auth_code_ttl,
-                    ..Default::default()
-                };
-                code = Some(auth_code.id.clone());
-                authcode_store.put(&auth_code).await?;
-            }
-            RESPONSE_TYPE_IDTOKEN => {
-                implicit_or_hybrid = true;
-                // TODO:claims and token opts fill
-                let mut claims = token::Claims {
-                    claim: auth_request.claim.clone(),
-                    nonce: auth_request.nonce.clone(),
-                    aud: auth_request.client_id.clone(),
-                    ..Default::default()
-                };
-
-                let (access_token_val, _) =
-                    token_creater.token(&claims).await?;
-                claims.access_token = Some(access_token_val.clone());
-                access_token = access_token_val;
-
-                let (id_token_val, id_token_expiry_val) =
-                    token_creater.token(&claims).await?;
-                id_token = id_token_val;
-                id_token_expiry = id_token_expiry_val;
-            }
-            RESPONSE_TYPE_TOKEN => {
-                implicit_or_hybrid = true;
-            }
-            _ => {}
-        }
-    }
-    let mut query = String::new();
-    if implicit_or_hybrid {
-        query.push_str("access_token=");
-        query.push_str(&access_token);
-        query.push_str("&token_type=bearer&state=");
-        query.push_str(&auth_request.state);
-        if !id_token.is_empty() {
-            query.push_str("&id_token=");
-            query.push_str(&id_token);
-            if code.is_none() {
-                query.push_str("&expires_in=");
-                let expires_in = id_token_expiry - Utc::now().timestamp();
-                query.push_str(&expires_in.to_string());
-            }
-        }
-        if let Some(id) = code {
-            query.push_str("&code=");
-            query.push_str(&id);
-        }
-    } else if let Some(id) = code {
-        query.push_str("code=");
-        query.push_str(&id);
-        query.push_str("&state=");
-        query.push_str(&auth_request.state);
-    }
+    let auth_code = authcode::AuthCode {
+        id: uuid::Uuid::new_v4().to_string(),
+        client_id: auth_request.client_id.clone(),
+        scopes: auth_request.scopes.clone(),
+        nonce: auth_request.nonce.clone(),
+        redirect_uri: auth_request.redirect_uri.clone(),
+        code_challenge: auth_request.code_challenge.clone(),
+        code_challenge_method: auth_request.code_challenge_method.clone(),
+        claim: auth_request.claim.clone(),
+        // OAuth 2.1 §4.1.2 / IAM baseline: auth codes expire
+        // in minutes. `config.auth_code_ttl` defaults to
+        // 300s (was hard-coded to 30 min).
+        expiry: Utc::now().timestamp() + config.auth_code_ttl,
+        ..Default::default()
+    };
+    authcode_store.put(&auth_code).await?;
     let mut ru = auth_request.redirect_uri.clone();
-    if u.query().is_some() {
-        ru.push('&');
-    } else {
-        ru.push('?');
-    }
-    ru.push_str(query.as_str());
+    ru.push(if u.query().is_some() { '&' } else { '?' });
+    ru.push_str("code=");
+    ru.push_str(&auth_code.id);
+    ru.push_str("&state=");
+    ru.push_str(&auth_request.state);
     Ok(ru)
 }
 
@@ -344,30 +340,23 @@ pub async fn parse_auth_request<
         return Err(errors::bad_request("no response_type provided"));
     }
 
-    let mut has_code = false;
-    let mut has_id_token = false;
-    let mut has_token = false;
     for response_type in &response_types {
         match response_type.as_str() {
-            RESPONSE_TYPE_CODE => has_code = true,
-            RESPONSE_TYPE_TOKEN => has_token = true,
-            RESPONSE_TYPE_IDTOKEN => has_id_token = true,
+            RESPONSE_TYPE_CODE => {}
+            RESPONSE_TYPE_TOKEN | RESPONSE_TYPE_IDTOKEN => {
+                // CIM-011: implicit and hybrid flows are gone.
+                // Tokens only leave the OP through the code +
+                // token-endpoint exchange.
+                return Err(errors::bad_request(
+                    "implicit and hybrid flows are not supported; use code",
+                ));
+            }
             _ => {
                 return Err(errors::bad_request(&format!(
                     r#"Invalid response_type value {response_type}"#
                 )));
             }
         }
-    }
-    if !has_code && !has_id_token && has_token {
-        return Err(errors::bad_request(
-            r#"response_type 'token' must be provided with ["code", "id_token"]."#,
-        ));
-    }
-    if !has_code && req.nonce.is_empty() {
-        return Err(errors::bad_request(
-            r#"response_type 'token' requires a nonce."#,
-        ));
     }
 
     // PKCE: S256-only by default (OAuth 2.1 §4.1.1, OIDC draft). When
@@ -553,7 +542,7 @@ mod tests {
         let req = AuthRequest {
             client_id: "1".to_owned(),
             redirect_uri: "http://localhost:3000/callback".to_owned(),
-            response_type: "code id_token token".to_owned(),
+            response_type: "code".to_owned(),
             scope: "openid".to_owned(),
             nonce: "nonce".to_owned(),
             state: "state".to_owned(),
@@ -564,7 +553,7 @@ mod tests {
         let auth_req = parse_auth_request(&provider_store, &config, &req)
             .await
             .unwrap();
-        assert_eq!(auth_req.response_types, vec!["code", "id_token", "token"]);
+        assert_eq!(auth_req.response_types, vec!["code"]);
         assert_eq!(auth_req.scopes, vec!["openid"]);
         assert_eq!(auth_req.redirect_uri, "http://localhost:3000/callback");
         assert_eq!(auth_req.nonce, "nonce");
@@ -595,6 +584,33 @@ mod tests {
             .await
             .expect_err("plain must be rejected when require_pkce=true");
         assert!(err.to_string().contains("PKCE plain"));
+    }
+
+    #[tokio::test]
+    async fn parse_auth_request_rejects_implicit_and_hybrid() {
+        let provider_store = provider_store();
+        let config = AppConfig::test_default();
+        for response_type in ["token", "id_token", "code token"] {
+            let req = AuthRequest {
+                client_id: "1".to_owned(),
+                redirect_uri: "http://0.0.0.0:30050/callback".to_owned(),
+                response_type: response_type.to_owned(),
+                scope: "openid".to_owned(),
+                nonce: "nonce".to_owned(),
+                state: "state".to_owned(),
+                code_challenge: "R".to_owned(),
+                code_challenge_method: None,
+                skip_approval: None,
+            };
+            let err = parse_auth_request(&provider_store, &config, &req)
+                .await
+                .expect_err("implicit/hybrid must be rejected");
+            assert!(
+                err.to_string()
+                    .contains("implicit and hybrid flows are not supported"),
+                "{response_type} rejected with: {err}"
+            );
+        }
     }
 
     #[tokio::test]

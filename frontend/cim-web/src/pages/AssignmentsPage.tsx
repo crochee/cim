@@ -1,5 +1,8 @@
+import type { JSX } from 'react';
 import { useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { client } from '../sdk';
+
 import { withAuth } from '../auth/AuthContext';
 import { useResourceList } from '../hooks/useResourceList';
 import { ResourceList } from '../components/ResourceList';
@@ -11,6 +14,31 @@ import type { PrincipalType, RoleAssignment, RolePolicyBinding } from '@cim/sdk'
 
 const PRINCIPAL_TYPES: PrincipalType[] = ['User', 'Group', 'ServiceAccount', 'OidcProvider'];
 
+/**
+ * Map a principal type onto its scope:
+ *  - OidcProvider ↦ global (federated IdPs bind globally)
+ *  - User / Group / ServiceAccount ↦ per-account (their account_id comes from the principal)
+ */
+function scopeForPrincipal(type: PrincipalType): 'global' | 'account' {
+  return type === 'OidcProvider' ? 'global' : 'account';
+}
+
+function PrincipalTypePill({ type }: { type: PrincipalType }): JSX.Element {
+  return (
+    <span className={`cim-pill cim-pill--${scopeForPrincipal(type) === 'global' ? 'yellow' : 'blue'}`}>
+      {type}
+    </span>
+  );
+}
+
+function ScopePill({ scope }: { scope: 'global' | 'account' }): JSX.Element {
+  return scope === 'global' ? (
+    <span className="cim-pill cim-pill--yellow">global</span>
+  ) : (
+    <span className="cim-pill cim-pill--gray">account</span>
+  );
+}
+
 export function AssignmentsPage() {
   const [tab, setTab] = useState<'roles' | 'policies'>('roles');
 
@@ -20,7 +48,7 @@ export function AssignmentsPage() {
         <div>
           <h1 className="cim-page__title">Assignments</h1>
           <p className="cim-page__subtitle">
-            Who gets which role, and which policy backs each role
+            Who gets which role, and which policy backs each role — global federation vs. own-account principals
           </p>
         </div>
       </div>
@@ -66,7 +94,9 @@ function RoleAssignments() {
     () => client.roleAssignments.list({ limit: 500 }),
     'role-assignments',
     (row, query) =>
-      row.role_id.includes(query) || row.principal_id.includes(query) || row.principal_type.toLowerCase().includes(query),
+      row.role_id.includes(query) ||
+      row.principal_id.includes(query) ||
+      row.principal_type.toLowerCase().includes(query),
   );
   const toast = useToast();
   const [open, setOpen] = useState(false);
@@ -101,10 +131,22 @@ function RoleAssignments() {
     <>
     <ResourceList
         title=""
+        subtitle="Role → principal; OidcProvider bindings are global, User/Group/ServiceAccount are account-scoped."
         columns={[
           { header: 'ID', cell: (row) => <span className="cim-table__id">{row.id}</span> },
-          { header: 'Role', cell: (row) => <span className="cim-table__id">{row.role_id}</span> },
-          { header: 'Principal type', cell: (row) => <span className="cim-pill cim-pill--blue">{row.principal_type}</span> },
+          { header: 'Scope', cell: (row) => <ScopePill scope={scopeForPrincipal(row.principal_type)} /> },
+          {
+            header: 'Role',
+            cell: (row) => (
+              <Link to={`/roles/${row.role_id}`} className="cim-table__id cim-table__id-link">
+                {row.role_id}
+              </Link>
+            ),
+          },
+          {
+            header: 'Principal type',
+            cell: (row) => <PrincipalTypePill type={row.principal_type} />,
+          },
           { header: 'Principal', cell: (row) => <span className="cim-table__id">{row.principal_id}</span> },
           {
             header: '',
@@ -144,7 +186,7 @@ function RoleAssignments() {
           </>
         }
         emptyTitle="No role assignments"
-        emptyDescription="Assign roles to users, groups or service accounts."
+        emptyDescription="Assign roles to users, groups, service accounts or OIDC providers."
         onRetry={list.refresh}
       />
 
@@ -186,7 +228,7 @@ function RoleAssignments() {
               >
                 {PRINCIPAL_TYPES.map((type) => (
                   <option key={type} value={type}>
-                    {type}
+                    {type} ({scopeForPrincipal(type)})
                   </option>
                 ))}
               </select>
@@ -215,7 +257,10 @@ function PolicyBindings() {
   const list = useResourceList<RolePolicyBinding>(
     () => client.rolePolicyBindings.list({ limit: 500 }),
     'role-policy-bindings',
-    (row, query) => row.policy_id.includes(query) || row.role_id.includes(query),
+    (row, query) =>
+      row.policy_id.includes(query) ||
+      row.role_id.includes(query) ||
+      row.account_id.includes(query),
   );
   const toast = useToast();
   const [open, setOpen] = useState(false);
@@ -229,8 +274,7 @@ function PolicyBindings() {
     setBusy(true);
     setError(undefined);
     try {
-      const created = await withAuth(() =>
-        client.rolePolicyBindings.bind(roleId, policyId));
+      const created = await withAuth(() => client.rolePolicyBindings.bind(roleId, policyId));
       toast.push('success', `Binding ${created.id} created.`);
       setOpen(false);
       setPolicyId('');
@@ -246,10 +290,38 @@ function PolicyBindings() {
     <>
     <ResourceList
         title=""
+        subtitle="Role ↔ policy; the binding's account_id is where it lives."
         columns={[
           { header: 'ID', cell: (row) => <span className="cim-table__id">{row.id}</span> },
-          { header: 'Policy', cell: (row) => <span className="cim-table__id">{row.policy_id}</span> },
-          { header: 'Role', cell: (row) => <span className="cim-table__id">{row.role_id}</span> },
+          {
+            header: 'Account (scope)',
+            cell: (row) => <span className="cim-table__id">{row.account_id}</span>,
+          },
+          {
+            header: 'Role',
+            cell: (row) => (
+              <Link to={`/roles/${row.role_id}`} className="cim-table__id cim-table__id-link">
+                {row.role_id}
+              </Link>
+            ),
+          },
+          {
+            header: 'Policy',
+            cell: (row) => (
+              <Link to={`/policies/${row.policy_id}`} className="cim-table__id cim-table__id-link">
+                {row.policy_id}
+              </Link>
+            ),
+          },
+          {
+            header: 'Condition',
+            cell: (row) =>
+              row.condition === undefined ? (
+                <span className="cim-table__time">—</span>
+              ) : (
+                <span className="cim-table__desc">{JSON.stringify(row.condition)}</span>
+              ),
+          },
           {
             header: '',
             cell: (row) => (

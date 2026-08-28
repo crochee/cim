@@ -78,30 +78,68 @@ impl Interface for AccountImpl {
             .id
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
-        if sqlx::query(
-            r#"SELECT COUNT(*) as count FROM `user` WHERE `account_id` = ? AND `deleted` = 0"#,
-        )
-        .bind(id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(errors::any)?
-        .try_get::<i64, _>("count")
-        .map_err(errors::any)?
-            != 0
-        {
-            return Err(errors::forbidden(
-                &"can't delete account, because it is used by user".to_string(),
-            ));
-        };
-        sqlx::query(
-            r#"UPDATE `account` SET `deleted` = `id`,`deleted_at`= now()
-            WHERE id = ? AND `deleted` = 0;"#,
+        // 单一 SQL 执行：NOT EXISTS 守卫把「6 次预查 COUNT + UPDATE」
+        // 合并为一条 UPDATE。任一 account 域内资源仍存活时整条语句
+        // 不命中任何行，避免软删容器后孤儿数据（无 DB 级级联）。
+        let result = sqlx::query(
+            r#"UPDATE `account` a
+            SET a.`deleted` = a.`id`, a.`deleted_at` = now()
+            WHERE a.`id` = ? AND a.`deleted` = 0
+              AND NOT EXISTS (SELECT 1 FROM `user` WHERE `account_id` = a.`id` AND `deleted` = 0)
+              AND NOT EXISTS (SELECT 1 FROM `group` WHERE `account_id` = a.`id` AND `deleted` = 0)
+              AND NOT EXISTS (SELECT 1 FROM `role` WHERE `account_id` = a.`id` AND `deleted` = 0)
+              AND NOT EXISTS (SELECT 1 FROM `policy` WHERE `account_id` = a.`id` AND `deleted` = 0)
+              AND NOT EXISTS (SELECT 1 FROM `service_account` WHERE `account_id` = a.`id` AND `deleted` = 0)
+              AND NOT EXISTS (SELECT 1 FROM `role_policy_binding` WHERE `account_id` = a.`id` AND `deleted` = 0);"#,
         )
         .bind(id)
         .execute(&self.pool)
         .await
         .map_err(errors::any)?;
 
+        if result.rows_affected() != 0 {
+            return Ok(());
+        }
+
+        // UPDATE 未命中：账户已不存在/已删除（幂等成功），或守卫拦截。
+        // 仅在失败路径上做一次诊断查询，定位第一个仍有存量数据的表，
+        // 还原原有错误信息。
+        let row = sqlx::query(
+            r#"SELECT
+                EXISTS(SELECT 1 FROM `account` WHERE `id` = ? AND `deleted` = 0) AS alive,
+                CASE
+                    WHEN EXISTS(SELECT 1 FROM `user` WHERE `account_id` = ? AND `deleted` = 0) THEN 'user'
+                    WHEN EXISTS(SELECT 1 FROM `group` WHERE `account_id` = ? AND `deleted` = 0) THEN 'group'
+                    WHEN EXISTS(SELECT 1 FROM `role` WHERE `account_id` = ? AND `deleted` = 0) THEN 'role'
+                    WHEN EXISTS(SELECT 1 FROM `policy` WHERE `account_id` = ? AND `deleted` = 0) THEN 'policy'
+                    WHEN EXISTS(SELECT 1 FROM `service_account` WHERE `account_id` = ? AND `deleted` = 0) THEN 'service_account'
+                    WHEN EXISTS(SELECT 1 FROM `role_policy_binding` WHERE `account_id` = ? AND `deleted` = 0) THEN 'role_policy_binding'
+                    ELSE NULL
+                END AS blocker;"#,
+        )
+        .bind(id)
+        .bind(id)
+        .bind(id)
+        .bind(id)
+        .bind(id)
+        .bind(id)
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(errors::any)?;
+
+        let alive: bool = row.try_get("alive").map_err(errors::any)?;
+        let blocker: Option<String> =
+            row.try_get("blocker").map_err(errors::any)?;
+
+        if !alive {
+            return Ok(());
+        }
+        if let Some(label) = blocker {
+            return Err(errors::forbidden(&format!(
+                "can't delete account, because it still contains {label} rows"
+            )));
+        }
         Ok(())
     }
 

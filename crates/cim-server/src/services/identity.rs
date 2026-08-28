@@ -194,11 +194,12 @@ pub async fn create_account(
     // Same-id admin user — every account gets an admin user whether
     // the caller provided one or not.
     let user_id = account_id;
-    let (admin_desc, admin_password) = match input.admin {
-        Some(admin) => (admin.desc, admin.password),
+    let (admin_desc, admin_password, admin_claim) = match input.admin {
+        Some(admin) => (admin.desc, admin.password, admin.claim),
         None => (
             "tenant admin".to_owned(),
             input.admin_password.unwrap_or_else(gen_password),
+            cim_storage::ClaimOpts::default(),
         ),
     };
     app.store
@@ -207,7 +208,7 @@ pub async fn create_account(
             id: user_id.to_string(),
             account_id: account_id.to_string(),
             desc: admin_desc,
-            claim: cim_storage::ClaimOpts::default(),
+            claim: admin_claim,
             secret: None,
             password: Some(admin_password.clone()),
             status: 1,

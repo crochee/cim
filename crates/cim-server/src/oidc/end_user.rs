@@ -50,9 +50,8 @@ async fn callback_handle(
         &app.store.user,
         &app.store.auth_code,
         &app.store.offline_session,
-        &app.access_token,
         &state,
-        &app.config,
+        &app,
         req,
     )
     .await?;
@@ -155,6 +154,27 @@ async fn self_provider(providers: &[ProviderRow]) -> Result<ProviderRow> {
         .ok_or_else(|| errors::forbidden("self provider not registered").into())
 }
 
+/// The login form posts the user's credentials to `callback`, so it
+/// must stay a same-origin relative path: an absolute or
+/// protocol-relative URL would exfiltrate them to a third party.
+fn validate_same_origin_path(callback: &str) -> Result<()> {
+    let absolute = callback
+        .parse::<Uri>()
+        .map(|u| u.scheme().is_some() || u.authority().is_some())
+        .unwrap_or(false);
+    if callback.trim().is_empty()
+        || !callback.starts_with('/')
+        || callback.starts_with("//")
+        || absolute
+    {
+        return Err(errors::bad_request(
+            "callback must be a same-origin relative path",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 async fn password_login_html(
     app: AppState,
     Valid(state): Valid<auth::AuthRequestState>,
@@ -165,6 +185,7 @@ async fn password_login_html(
     let provider = self_provider(&providers).await?;
 
     let mut u = state.callback.unwrap_or("/callback".to_string());
+    validate_same_origin_path(&u)?;
     let url = u.parse::<Uri>().map_err(|err| errors::bad_request(&err))?;
     if url.query().is_none() {
         u.push('?');
@@ -220,6 +241,25 @@ mod tests {
         let row = ScopeRow::new("audience:server:client_id:gone");
         assert_eq!(row.name, "audience:server:client_id:gone");
         assert!(row.description.is_empty());
+    }
+
+    #[test]
+    fn callback_must_be_a_same_origin_relative_path() {
+        assert!(validate_same_origin_path("/callback").is_ok());
+        assert!(validate_same_origin_path("/cb?from=console").is_ok());
+        for rejected in [
+            "",
+            "   ",
+            "callback",
+            "//evil.example/exfil",
+            "https://evil.example/exfil",
+            "http://127.0.0.1:3000/callback",
+        ] {
+            assert!(
+                validate_same_origin_path(rejected).is_err(),
+                "{rejected:?} must be rejected"
+            );
+        }
     }
 
     #[test]

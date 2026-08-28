@@ -41,33 +41,28 @@ impl Interface for RolePolicyBindingImpl {
             .policy_id
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
-        // Resolve account_id from the role so list queries can stay
-        // tenant-scoped without joining `role`. The role is the source
-        // of truth for tenant ownership.
-        let account_id: u64 = sqlx::query(
-            r#"SELECT `account_id` FROM `role` WHERE `id` = ? AND `deleted` = 0"#,
-        )
-        .bind(role_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(errors::any)?
-        .ok_or_else(|| errors::not_found("role not found"))?
-        .try_get("account_id")
-        .map_err(errors::any)?;
-        sqlx::query(
+        // 单一 SQL 执行：account_id 由 `role` 权威派生（list 查询无需
+        // join `role` 即可租户隔离），不再单独预查。SELECT 未命中任何
+        // 行时 REPLACE 不影响任何行，据此还原 "role not found"。
+        let result = sqlx::query(
             r#"REPLACE INTO `role_policy_binding`
                 (`id`,`account_id`,`role_id`,`policy_id`,`condition`)
-                VALUES(?,?,?,?,?);"#,
+                SELECT ?, r.`account_id`, ?, ?, ?
+                FROM `role` r
+                WHERE r.`id` = ? AND r.`deleted` = 0;"#,
         )
         .bind(id)
-        .bind(account_id)
         .bind(role_id)
         .bind(policy_id)
         .bind(input.condition.as_ref().map(|v| v.get()))
+        .bind(role_id)
         .execute(&self.pool)
         .await
         .map_err(errors::any)?;
 
+        if result.rows_affected() == 0 {
+            return Err(errors::not_found("role not found"));
+        }
         Ok(())
     }
 

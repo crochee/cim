@@ -63,6 +63,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(async () => {
+    try {
+      await session.revoke();
+    } catch {
+      // Revocation is best-effort; logout must never fail.
+    }
     await session.logout();
     setState(undefined);
   }, []);

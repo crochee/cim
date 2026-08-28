@@ -53,6 +53,13 @@ export declare class SessionManager {
     loginPassword(username: string, password: string): Promise<SessionState>;
     /** Adopt any externally obtained TokenResponse (exchange, federation…). */
     adopt(response: TokenResponse, subject?: string): Promise<SessionState>;
+    /**
+     * Best-effort RFC 7009 revocation: POST the refresh token to /revoke
+     * so the session dies server-side too (not just locally — otherwise it
+     * stays valid up to its 7d expiry). All errors are swallowed, then the
+     * local state is cleared exactly as `logout` does.
+     */
+    revoke(): Promise<void>;
     logout(): Promise<void>;
     private doRefresh;
 }

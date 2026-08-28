@@ -112,6 +112,8 @@ impl Interface for AuthCodeImpl {
         _opts: &Self::L,
         _output: &mut List<Self::T>,
     ) -> Result<()> {
-        todo!()
+        // Authorization codes are single-use, short-lived secrets —
+        // enumerating them must never be possible.
+        Err(errors::forbidden("auth codes cannot be listed"))
     }
 }

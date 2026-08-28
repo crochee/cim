@@ -198,5 +198,19 @@ fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
         crate::convert::convert_param(wheres, v);
     }
 
+    // Tenant scoping: events recorded for this account only.
+    if let Some(v) = &opts.account_id {
+        if !wheres.is_empty() {
+            wheres.push_str(" AND ");
+        }
+        wheres.push_str(
+            format!(
+                r#"`account_id` = {}"#,
+                v.parse::<u64>().map_err(|err| errors::bad_request(&err))?
+            )
+            .as_str(),
+        );
+    }
+
     Ok(())
 }

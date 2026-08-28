@@ -43,6 +43,10 @@ pub struct Content {
     pub claim: ClaimOpts,
     #[validate(custom(function = "check_password"))]
     pub password: String,
+    /// Proof of the CURRENT password, required only when the caller
+    /// edits their own user (self-service credential change).
+    #[serde(default)]
+    pub current_password: Option<String>,
     /// Subject attributes for ABAC, e.g. `{"department":"研发部"}`.
     #[serde(default)]
     pub attrs: Option<Box<serde_json::value::RawValue>>,

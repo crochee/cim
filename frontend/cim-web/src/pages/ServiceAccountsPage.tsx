@@ -1,5 +1,7 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Link, useParams } from 'react-router-dom';
 import { client } from '../sdk';
+
 import { withAuth } from '../auth/AuthContext';
 import { useResourceList } from '../hooks/useResourceList';
 import { ResourceList } from '../components/ResourceList';
@@ -106,8 +108,15 @@ export function ServiceAccountsPage() {
       title="Service Accounts"
       subtitle="Machine identities — secrets rotate via update, shown once"
       columns={[
-        { header: 'ID', cell: (row) => <span className="cim-table__id">{row.id}</span> },
-        { header: 'Name', cell: (row) => row.name },
+        {
+          header: 'ID',
+          cell: (row) => (
+            <Link to={`/service-accounts/${row.id}`} className="cim-table__id cim-table__id-link">
+              {row.id}
+            </Link>
+          ),
+        },
+        { header: 'Name', cell: (row) => <span className="cim-table__name">{row.name}</span> },
         { header: 'Description', cell: (row) => <span className="cim-table__desc">{row.desc}</span> },
         { header: 'Credential', cell: (row) => <span className="cim-pill cim-pill--gray">v{row.credential_version}</span> },
         { header: 'Status', cell: (row) => <StatusPill enabled={row.status === 1} /> },
@@ -243,5 +252,170 @@ export function ServiceAccountsPage() {
       />
     )}
     </>
+  );
+}
+
+export function ServiceAccountDetailPage() {
+  const { id = '' } = useParams();
+  const toast = useToast();
+  const [account, setAccount] = useState<ServiceAccount | undefined>(undefined);
+  const [name, setName] = useState('');
+  const [desc, setDesc] = useState('');
+  const [enabled, setEnabled] = useState(true);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [issued, setIssued] = useState<{ id: string; secret: string } | undefined>(undefined);
+  const [rotating, setRotating] = useState(false);
+
+  useEffect(() => {
+    withAuth(() => client.serviceAccounts.get(id))
+      .then((entity) => {
+        setAccount(entity);
+        setName(entity.name);
+        setDesc(entity.desc);
+        setEnabled(entity.status === 1);
+      })
+      .catch((cause: unknown) =>
+        setError(cause instanceof Error ? cause.message : String(cause)),
+      );
+  }, [id]);
+
+  const save = async (event: FormEvent): Promise<void> => {
+    event.preventDefault();
+    if (account === undefined) return;
+    setBusy(true);
+    try {
+      await withAuth(() =>
+        client.serviceAccounts.update(account.id, {
+          name: name.trim(),
+          desc: desc.trim() || name.trim(),
+          account_id: account.account_id,
+        }),
+      );
+      toast.push('success', 'Service account updated.');
+      setAccount({
+        ...account,
+        name: name.trim(),
+        desc: desc.trim() || name.trim(),
+      });
+    } catch (cause) {
+      toast.push('error', cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const rotate = async (): Promise<void> => {
+    if (account === undefined) return;
+    if (
+      !window.confirm(
+        `Rotate the secret for ${account.name}? The old credential dies immediately.`,
+      )
+    ) {
+      return;
+    }
+    setRotating(true);
+    try {
+      const rotation = await withAuth(() =>
+        client.serviceAccounts.rotate(account.id, {
+          name: name.trim(),
+          desc: desc.trim() || name.trim(),
+          account_id: account.account_id,
+        }),
+      );
+      setIssued({ id: rotation.client_id, secret: rotation.client_secret });
+      // refresh account to bump credential_version
+      withAuth(() => client.serviceAccounts.get(account.id)).then(setAccount).catch(() => undefined);
+    } catch (cause) {
+      toast.push('error', cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setRotating(false);
+    }
+  };
+
+  if (error !== undefined) return <div className="cim-error">{error}</div>;
+
+  if (account === undefined) return <div className="cim-empty">Loading…</div>;
+
+  return (
+    <div className="cim-detail">
+      <div className="cim-detail__section">
+        <h2 className="cim-detail__section-title">Service account</h2>
+        <dl className="cim-kv">
+          <dt>ID</dt>
+          <dd className="cim-table__id">{account.id}</dd>
+          <dt>Name</dt>
+          <dd>{account.name}</dd>
+          <dt>Description</dt>
+          <dd>{account.desc}</dd>
+          <dt>Account</dt>
+          <dd className="cim-table__id">{account.account_id}</dd>
+          <dt>Credential version</dt>
+          <dd>
+            <span className="cim-pill cim-pill--gray">v{account.credential_version}</span>
+          </dd>
+          <dt>Status</dt>
+          <dd>
+            <StatusPill enabled={account.status === 1} />
+          </dd>
+          <dt>Created</dt>
+          <dd className="cim-table__time">{account.created_at}</dd>
+          <dt>Updated</dt>
+          <dd className="cim-table__time">{account.updated_at}</dd>
+        </dl>
+      </div>
+
+      <form className="cim-detail__section" onSubmit={save}>
+        <h2 className="cim-detail__section-title">Edit</h2>
+        <div className="cim-form">
+          <div className="cim-form__row">
+            <label className="cim-form__label">
+              Name
+              <input value={name} onChange={(event) => setName(event.target.value)} required />
+            </label>
+            <label className="cim-form__label">
+              Description
+              <input value={desc} onChange={(event) => setDesc(event.target.value)} />
+            </label>
+          </div>
+          <label className="cim-form__label">
+            <input
+              type="checkbox"
+              checked={enabled}
+              onChange={(event) => setEnabled(event.target.checked)}
+            />
+            Enabled (disabled accounts cannot authenticate)
+          </label>
+          <div className="cim-detail__row" style={{ display: 'flex', gap: 'var(--spacing-sm)' }}>
+            <button
+              type="submit"
+              style={primaryButton}
+              disabled={busy || name.trim().length === 0}
+            >
+              {busy ? 'Saving…' : 'Save changes'}
+            </button>
+            <button
+              type="button"
+              style={secondaryButton}
+              disabled={rotating}
+              onClick={() => {
+                void rotate();
+              }}
+            >
+              {rotating ? 'Rotating…' : 'Rotate secret'}
+            </button>
+          </div>
+        </div>
+      </form>
+
+      {issued !== undefined && (
+        <CredentialPanel
+          title="Credentials issued"
+          clientId={issued.id}
+          clientSecret={issued.secret}
+          onDone={() => setIssued(undefined)}
+        />
+      )}
+    </div>
   );
 }

@@ -10,6 +10,10 @@ use crate::Pagination;
 #[derive(Debug, Default, Deserialize, Serialize, Clone, utoipa::ToSchema)]
 pub struct RoleAssignment {
     pub id: String,
+    /// Owning account (authoritative). Derived from the role on
+    /// write; the column is `NOT NULL` and indexed so list queries
+    /// stay tenant-scoped without a join.
+    pub account_id: String,
     pub role_id: String,
     pub principal_type: PrincipalType,
     pub principal_id: String,
@@ -88,6 +92,11 @@ pub struct ListParams {
     pub role_id: Option<String>,
     #[validate(length(min = 1, max = 255))]
     pub principal_id: Option<String>,
+    /// Server-side tenant scoping: restrict to assignments of roles
+    /// owned by this account (the table has no account column; the
+    /// role subquery resolves it). Set by the API layer, not callers.
+    #[validate(length(min = 1))]
+    pub account_id: Option<String>,
     #[serde(flatten)]
     #[validate(nested)]
     pub pagination: Pagination,

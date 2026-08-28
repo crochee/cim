@@ -1,5 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import type { JSX } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
+
 import { client } from '../sdk';
 import { withAuth } from '../auth/AuthContext';
 import { useResourceList } from '../hooks/useResourceList';
@@ -21,11 +23,109 @@ const DEFAULT_STATEMENTS: Statement[] = [
 
 const STATEMENTS_HINT = `JSON array. Entries wrapped as <...> are regex; effect is Allow or Deny.`;
 
+/** Aggregate the policy's resource surface into one chip list. */
+function summarizeStatements(statements: Statement[]): {
+  effects: string[];
+  resources: string[];
+  actions: string[];
+  subjects: string[];
+} {
+  const effects = new Set<string>();
+  const resources = new Set<string>();
+  const actions = new Set<string>();
+  const subjects = new Set<string>();
+  for (const stmt of statements) {
+    effects.add(stmt.effect);
+    for (const r of stmt.resources) resources.add(r);
+    for (const a of stmt.actions) actions.add(a);
+    for (const s of stmt.subjects) subjects.add(s);
+  }
+  return {
+    effects: Array.from(effects),
+    resources: Array.from(resources),
+    actions: Array.from(actions),
+    subjects: Array.from(subjects),
+  };
+}
+
+/** Render a short chip list with overflow "+N more". */
+function ChipList({
+  values,
+  variant,
+  limit = 3,
+}: {
+  values: string[];
+  variant: 'blue' | 'gray' | 'green' | 'red' | 'yellow';
+  limit?: number;
+}): JSX.Element {
+  if (values.length === 0) return <span className="cim-table__time">—</span>;
+  const shown = values.slice(0, limit);
+  const overflow = values.length - shown.length;
+  return (
+    <span className="cim-chip-list">
+      {shown.map((value, index) => (
+        <span key={`${value}-${index}`} className={`cim-pill cim-pill--${variant}`}>
+          {value}
+        </span>
+      ))}
+      {overflow > 0 && <span className="cim-pill cim-pill--gray">+{overflow} more</span>}
+    </span>
+  );
+}
+
+/** Full statement card: effect + subjects/actions/resources as chips. */
+function StatementCard({ statement, index }: { statement: Statement; index: number }): JSX.Element {
+  const variant = statement.effect === 'Allow' ? 'green' : 'red';
+  return (
+    <div className="cim-statement">
+      <div className="cim-statement__head">
+        <span className="cim-statement__index">#{index + 1}</span>
+        <span className={`cim-pill cim-pill--${variant}`}>{statement.effect}</span>
+      </div>
+      <dl className="cim-kv cim-kv--inline">
+        <dt>Subjects</dt>
+        <dd>
+          <ChipList values={statement.subjects} variant="gray" limit={6} />
+        </dd>
+        <dt>Actions</dt>
+        <dd>
+          <ChipList values={statement.actions} variant="blue" limit={6} />
+        </dd>
+        <dt>Resources</dt>
+        <dd>
+          <ChipList values={statement.resources} variant="yellow" limit={6} />
+        </dd>
+      </dl>
+    </div>
+  );
+}
+
+/** Account scope pill — global vs explicit account. */
+function ScopePill({ accountId }: { accountId: string | null }): JSX.Element {
+  return accountId === null ? (
+    <span className="cim-pill cim-pill--yellow">global</span>
+  ) : (
+    <span className="cim-table__id">{accountId}</span>
+  );
+}
+
 export function PoliciesPage() {
   const list = useResourceList<Policy>(
     () => client.policies.list({ limit: 200 }),
     'policies',
-    (row, query) => row.desc.toLowerCase().includes(query) || row.version.includes(query),
+    (row, query) => {
+      const summary = summarizeStatements(row.statement);
+      const haystack = [
+        row.desc,
+        row.version,
+        ...summary.subjects,
+        ...summary.actions,
+        ...summary.resources,
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(query);
+    },
   );
   const toast = useToast();
   const [open, setOpen] = useState(false);
@@ -62,19 +162,41 @@ export function PoliciesPage() {
     <>
     <ResourceList
       title="Policies"
-      subtitle="Ordered statements — RBAC skeleton, ABAC soul"
+      subtitle="Allow/Deny statements — see which subjects act on which resources across every account"
       columns={[
-        { header: 'ID', cell: (row) => <span className="cim-table__id">{row.id}</span> },
         {
-          header: 'Description',
+          header: 'ID',
           cell: (row) => (
-            <Link to={`/policies/${row.id}`} style={{ color: 'inherit', fontWeight: 500 }}>
-              {row.desc}
+            <Link to={`/policies/${row.id}`} className="cim-table__id cim-table__id-link">
+              {row.id}
             </Link>
           ),
         },
+        { header: 'Description', cell: (row) => <span className="cim-table__desc">{row.desc}</span> },
         { header: 'Version', cell: (row) => <span className="cim-pill cim-pill--blue">{row.version}</span> },
-        { header: 'Scope', cell: (row) => (row.account_id === null ? <span className="cim-pill cim-pill--yellow">global</span> : <span className="cim-table__id">{row.account_id}</span>) },
+        { header: 'Scope', cell: (row) => <ScopePill accountId={row.account_id} /> },
+        {
+          header: 'Effect',
+          cell: (row) => (
+            <ChipList values={summarizeStatements(row.statement).effects} variant="gray" />
+          ),
+        },
+        {
+          header: 'Resources',
+          cell: (row) => (
+            <ChipList
+              values={summarizeStatements(row.statement).resources}
+              variant="yellow"
+              limit={2}
+            />
+          ),
+        },
+        {
+          header: 'Actions',
+          cell: (row) => (
+            <ChipList values={summarizeStatements(row.statement).actions} variant="blue" limit={3} />
+          ),
+        },
         { header: 'Statements', cell: (row) => row.statement.length },
         {
           header: '',
@@ -196,6 +318,11 @@ export function PolicyDetailPage() {
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)));
   }, [id]);
 
+  const summary = useMemo(
+    () => (policy === undefined ? undefined : summarizeStatements(policy.statement)),
+    [policy],
+  );
+
   const save = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     if (policy === undefined) return;
@@ -214,7 +341,8 @@ export function PolicyDetailPage() {
   };
 
   if (error !== undefined) return <div className="cim-error">{error}</div>;
-  if (policy === undefined) return <div className="cim-empty">Loading…</div>;
+  if (policy === undefined || summary === undefined)
+    return <div className="cim-empty">Loading…</div>;
 
   return (
     <div className="cim-detail">
@@ -224,11 +352,46 @@ export function PolicyDetailPage() {
           <dt>ID</dt>
           <dd className="cim-table__id">{policy.id}</dd>
           <dt>Scope</dt>
-          <dd>{policy.account_id === null ? 'global' : policy.account_id}</dd>
+          <dd>
+            <ScopePill accountId={policy.account_id} />
+          </dd>
+          <dt>Version</dt>
+          <dd>{policy.version}</dd>
           <dt>Created</dt>
           <dd className="cim-table__time">{policy.created_at}</dd>
         </dl>
       </div>
+
+      <div className="cim-detail__section">
+        <h2 className="cim-detail__section-title">Resource surface</h2>
+        <p className="cim-detail__hint">
+          Aggregated subjects, actions and resources across every statement in this policy.
+        </p>
+        <dl className="cim-kv cim-kv--inline">
+          <dt>Subjects</dt>
+          <dd>
+            <ChipList values={summary.subjects} variant="gray" />
+          </dd>
+          <dt>Actions</dt>
+          <dd>
+            <ChipList values={summary.actions} variant="blue" />
+          </dd>
+          <dt>Resources</dt>
+          <dd>
+            <ChipList values={summary.resources} variant="yellow" />
+          </dd>
+        </dl>
+      </div>
+
+      <div className="cim-detail__section">
+        <h2 className="cim-detail__section-title">Statements ({policy.statement.length})</h2>
+        <div className="cim-statement-list">
+          {policy.statement.map((statement, index) => (
+            <StatementCard key={index} statement={statement} index={index} />
+          ))}
+        </div>
+      </div>
+
       <form className="cim-detail__section" onSubmit={save}>
         <h2 className="cim-detail__section-title">Edit</h2>
         <div className="cim-form">

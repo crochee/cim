@@ -60,15 +60,16 @@ export function UsersPage() {
       title="Users"
       subtitle="Human identities — argon2 passwords, ABAC subject attributes"
       columns={[
-        { header: 'ID', cell: (row) => <span className="cim-table__id">{row.id}</span> },
         {
-          header: 'Description',
+          header: 'ID',
           cell: (row) => (
-            <Link to={`/users/${row.id}`} style={{ color: 'inherit', fontWeight: 500 }}>
-              {row.desc}
+            <Link to={`/users/${row.id}`} className="cim-table__id cim-table__id-link">
+              {row.id}
             </Link>
           ),
         },
+        { header: 'Description', cell: (row) => <span className="cim-table__desc">{row.desc}</span> },
+        { header: 'Name', cell: (row) => row.name ?? '—' },
         { header: 'Email', cell: (row) => row.email ?? '—' },
         { header: 'Account', cell: (row) => <span className="cim-table__id">{row.account_id}</span> },
         { header: 'Status', cell: (row) => <StatusPill enabled={row.status === 1} /> },
@@ -194,6 +195,7 @@ export function UserDetailPage() {
   const [error, setError] = useState<string | undefined>(undefined);
   const [desc, setDesc] = useState('');
   const [password, setPassword] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
   const [attrs, setAttrs] = useState('{}');
   const [busy, setBusy] = useState(false);
   const toast = useToast();
@@ -229,10 +231,12 @@ export function UserDetailPage() {
           ...(user.email !== undefined ? { email: user.email } : {}),
           ...(user.name !== undefined ? { name: user.name } : {}),
           ...(parsedAttrs !== undefined ? { attrs: parsedAttrs } : {}),
+          ...(currentPassword.length > 0 ? { current_password: currentPassword } : {}),
         }),
       );
       toast.push('success', 'User updated.');
       setPassword('');
+      setCurrentPassword('');
     } catch (cause) {
       toast.push('error', cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -283,6 +287,16 @@ export function UserDetailPage() {
             <span className="cim-form__hint">
               Full-content PUT: every save sets a fresh password ({PASSWORD_HINT.toLowerCase()}).
             </span>
+          </label>
+          <label className="cim-form__label">
+            Current password
+            <input
+              type="password"
+              value={currentPassword}
+              onChange={(event) => setCurrentPassword(event.target.value)}
+              autoComplete="current-password"
+            />
+            <span className="cim-form__hint">required when changing your own user</span>
           </label>
           <label className="cim-form__label">
             ABAC attributes (JSON)

@@ -132,6 +132,29 @@ export class SessionManager {
     return next;
   }
 
+  /**
+   * Best-effort RFC 7009 revocation: POST the refresh token to /revoke
+   * so the session dies server-side too (not just locally — otherwise it
+   * stays valid up to its 7d expiry). All errors are swallowed, then the
+   * local state is cleared exactly as `logout` does.
+   */
+  async revoke(): Promise<void> {
+    const refreshToken = (await this.restore())?.refreshToken;
+    if (refreshToken !== undefined) {
+      try {
+        await this.http.postForm('/revoke', {
+          token: refreshToken,
+          token_type_hint: 'refresh_token',
+        });
+      } catch {
+        // Offline / server restart / already-revoked: logout regardless.
+      }
+    }
+    this.state = undefined;
+    await this.store.save(undefined);
+    this.onStateChange?.(undefined);
+  }
+
   async logout(): Promise<void> {
     this.state = undefined;
     await this.store.save(undefined);

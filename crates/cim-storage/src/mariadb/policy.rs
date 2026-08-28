@@ -51,26 +51,54 @@ impl Interface for PolicyImpl {
             .id
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
-        // A policy in use by any role (m:n on `role_policy_binding`)
-        // cannot be deleted — the PDP would silently lose statements.
-        if sqlx::query(
-            r#"SELECT COUNT(*) as count FROM `role_policy_binding` WHERE `policy_id` = ? AND `deleted` = 0"#,
-        )
-        .bind(id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(errors::any)?.try_get::<i64,_>("count").map_err(errors::any)?!=0{
-            return Err(errors::forbidden(&"can't delete policy, because it is used".to_string()));
-        };
-        sqlx::query(
-            r#"UPDATE `policy` SET `deleted` = `id`,`deleted_at`= now()
-            WHERE id = ? AND `deleted` = 0;"#,
+        // 单一 SQL 执行：NOT EXISTS 守卫把「预查 COUNT + UPDATE」合并为
+        // 一条 UPDATE。策略仍被角色引用（role_policy_binding）时整条
+        // 语句不命中任何行，PDP 不会静默丢失 statement。
+        let result = sqlx::query(
+            r#"UPDATE `policy` p
+            SET p.`deleted` = p.`id`, p.`deleted_at` = now()
+            WHERE p.`id` = ? AND p.`deleted` = 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM `role_policy_binding` rpb
+                  WHERE rpb.`policy_id` = p.`id` AND rpb.`deleted` = 0
+              );"#,
         )
         .bind(id)
         .execute(&self.pool)
         .await
         .map_err(errors::any)?;
 
+        if result.rows_affected() != 0 {
+            return Ok(());
+        }
+
+        // UPDATE 未命中：策略已不存在/已删除（幂等成功），或仍被引用。
+        // 仅在失败路径上做一次诊断查询，还原原有错误信息。
+        let row = sqlx::query(
+            r#"SELECT
+                EXISTS(SELECT 1 FROM `policy` WHERE `id` = ? AND `deleted` = 0) AS alive,
+                EXISTS(
+                    SELECT 1 FROM `role_policy_binding`
+                    WHERE `policy_id` = ? AND `deleted` = 0
+                ) AS in_use;"#,
+        )
+        .bind(id)
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(errors::any)?;
+
+        let alive: bool = row.try_get("alive").map_err(errors::any)?;
+        let in_use: bool = row.try_get("in_use").map_err(errors::any)?;
+
+        if !alive {
+            return Ok(());
+        }
+        if in_use {
+            return Err(errors::forbidden(
+                &"can't delete policy, because it is used".to_string(),
+            ));
+        }
         Ok(())
     }
 
@@ -188,7 +216,6 @@ fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
         if !wheres.is_empty() {
             wheres.push_str(" AND ");
         }
-
         wheres.push_str(
             format!(
                 r#"`id` = {}"#,
@@ -197,7 +224,6 @@ fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
             .as_str(),
         );
     }
-
     if let Some(version) = &opts.version {
         if !wheres.is_empty() {
             wheres.push_str(" AND ");
@@ -209,12 +235,19 @@ fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
         let account_id_u64: u64 = account_id
             .parse()
             .map_err(|err| errors::bad_request(&err))?;
-
         if !wheres.is_empty() {
             wheres.push_str(" AND ");
         }
-        wheres
-            .push_str(format!(r#"`account_id` = {}"#, account_id_u64).as_str());
+        // List all policies that affect the caller's account context:
+        // those owned by the account itself, plus the global (NULL)
+        // policies that apply to every account per PDP semantics.
+        wheres.push_str(
+            format!(
+                r#"(`account_id` IS NULL OR `account_id` = {})"#,
+                account_id_u64
+            )
+            .as_str(),
+        );
     }
     if let Some(group_id) = &opts.group_id {
         if !wheres.is_empty() {
@@ -224,7 +257,7 @@ fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
             group_id.parse().map_err(|err| errors::bad_request(&err))?;
         wheres.push_str(format!(r#"`id` IN (SELECT `policy_id` FROM `role_policy_binding` rpb WHERE rpb.`role_id` IN (SELECT `role_id` FROM `role_assignment` WHERE `principal_type` = 2 AND `principal_id` = {} AND `deleted` = 0) AND rpb.`deleted` = 0)"#,
             group_id_u64).as_str());
-    };
+    }
     if let Some(user_id) = &opts.user_id {
         if !wheres.is_empty() {
             wheres.push_str(" AND ");
@@ -233,7 +266,7 @@ fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
             user_id.parse().map_err(|err| errors::bad_request(&err))?;
         wheres.push_str(format!(r#"`id` IN (SELECT `policy_id` FROM `role_policy_binding` rpb WHERE rpb.`role_id` IN (SELECT `role_id` FROM `role_assignment` WHERE `principal_type` = 1 AND `principal_id` = {} AND `deleted` = 0) AND rpb.`deleted` = 0)"#,
             user_id_u64).as_str());
-    };
+    }
     if let Some(role_id) = &opts.role_id {
         if !wheres.is_empty() {
             wheres.push_str(" AND ");
@@ -246,17 +279,18 @@ fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
     Ok(())
 }
 
+/// Resolves the statements that apply to a request:
+///
+/// 1. roles assigned to the subject (user or service account),
+/// 2. roles assigned to any group the subject belongs to,
+/// 3. roles carried directly by the token (federation / STS),
+///
+/// then every policy attached to those roles, filtered by the
+/// target account's chain (a3s downward propagation). Assignment
+/// conditions are ANDed into each statement they unlocked.
+
 #[async_trait]
 impl StatementStore for PolicyImpl {
-    /// Resolves the statements that apply to a request:
-    ///
-    /// 1. roles assigned to the subject (user or service account),
-    /// 2. roles assigned to any group the subject belongs to,
-    /// 3. roles carried directly by the token (federation / STS),
-    ///
-    /// then every policy attached to those roles, filtered by the
-    /// target account's chain (a3s downward propagation). Assignment
-    /// conditions are ANDed into each statement they unlocked.
     async fn get_statement(&self, req: &Request) -> Result<Vec<Statement>> {
         // Accounts are flat: when the request targets an account
         // (context `account_id`), only policies attached to that

@@ -48,33 +48,65 @@ impl Interface for RoleImpl {
             .id
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
-        if sqlx::query(
-            r#"SELECT COUNT(*) as count FROM `role_assignment` WHERE `role_id` = ? AND `deleted` = 0"#,
-        )
-        .bind(id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(errors::any)?.try_get::<i64,_>("count").map_err(errors::any)?!=0{
-            return Err(errors::forbidden(&"can't delete role, because it is attached to user".to_string()));
-        };
-        if sqlx::query(
-            r#"SELECT COUNT(*) as count FROM `role_policy_binding` WHERE `role_id` = ? AND `deleted` = 0"#,
-        )
-        .bind(id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(errors::any)?.try_get::<i64,_>("count").map_err(errors::any)?!=0{
-            return Err(errors::forbidden(&"can't delete role, because a policy is attached to it".to_string()));
-        }
-        sqlx::query(
-            r#"UPDATE `role` SET `deleted` = `id`,`deleted_at`= now()
-            WHERE id = ? AND `deleted` = 0;"#,
+        // 单一 SQL 执行：NOT EXISTS 守卫把「两次预查 COUNT + UPDATE」
+        // 合并为一条 UPDATE，存在引用时整条语句不命中任何行。
+        let result = sqlx::query(
+            r#"UPDATE `role` r
+            SET r.`deleted` = r.`id`, r.`deleted_at` = now()
+            WHERE r.`id` = ? AND r.`deleted` = 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM `role_assignment` ra
+                  WHERE ra.`role_id` = r.`id` AND ra.`deleted` = 0
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM `role_policy_binding` rpb
+                  WHERE rpb.`role_id` = r.`id` AND rpb.`deleted` = 0
+              );"#,
         )
         .bind(id)
         .execute(&self.pool)
         .await
         .map_err(errors::any)?;
 
+        if result.rows_affected() != 0 {
+            return Ok(());
+        }
+
+        // UPDATE 未命中：角色已不存在/已删除（幂等成功），或守卫拦截。
+        // 仅在失败路径上做一次诊断查询，还原原有错误信息。
+        let row = sqlx::query(
+            r#"SELECT
+                EXISTS(SELECT 1 FROM `role` WHERE `id` = ? AND `deleted` = 0) AS alive,
+                EXISTS(SELECT 1 FROM `role_assignment` WHERE `role_id` = ? AND `deleted` = 0) AS attached,
+                EXISTS(SELECT 1 FROM `role_policy_binding` WHERE `role_id` = ? AND `deleted` = 0) AS has_policy;"#,
+        )
+        .bind(id)
+        .bind(id)
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(errors::any)?;
+
+        let alive: bool = row.try_get("alive").map_err(errors::any)?;
+        let attached: bool = row.try_get("attached").map_err(errors::any)?;
+        let has_policy: bool =
+            row.try_get("has_policy").map_err(errors::any)?;
+
+        if !alive {
+            return Ok(());
+        }
+        if attached {
+            return Err(errors::forbidden(
+                &"can't delete role, because it is attached to user"
+                    .to_string(),
+            ));
+        }
+        if has_policy {
+            return Err(errors::forbidden(
+                &"can't delete role, because a policy is attached to it"
+                    .to_string(),
+            ));
+        }
         Ok(())
     }
     #[tracing::instrument]

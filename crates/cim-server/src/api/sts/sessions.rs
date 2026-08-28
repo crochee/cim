@@ -2,6 +2,12 @@
 //! logins) and STS federation sessions (temporary AK/SK credentials).
 //! Both are read + revoke only — minting happens exclusively through
 //! the `/token` and jwt-bearer grant endpoints, never here.
+//!
+//! Session administration is platform-level security operations (rows
+//! span every tenant and refresh rows carry live credential material):
+//! every handler requires the platform (bootstrap) chain, and the
+//! refresh-token values are NEVER serialized — possession of the
+//! stored value is the credential for the refresh grant.
 
 use axum::{
     response::{IntoResponse, Response},
@@ -20,7 +26,7 @@ use cim_storage::{
 
 use crate::{
     auth::Info,
-    services::authorization::account_context,
+    services::authorization::{account_context, is_platform_chain},
     valid::{ListWatch, ValidPath},
     AppState,
 };
@@ -40,13 +46,27 @@ pub fn new_router(state: AppState) -> Router {
         .with_state(state)
 }
 
+/// Session administration spans every tenant; only the platform
+/// (bootstrap) chain may enumerate or revoke across them.
+async fn require_platform(info: &mut Info, app: &AppState) -> Result<()> {
+    let target = info.default_account();
+    info.is_allow(app, account_context(&target)).await?;
+    let chain = app.store.account_impl.chain(&target).await?;
+    if !is_platform_chain(app, &chain).await {
+        return Err(errors::forbidden(
+            "session administration is platform-only",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 async fn list_sts_session(
     mut info: Info,
     app: AppState,
     list_params: ListWatch<StsList>,
 ) -> Result<Response> {
-    let target = info.default_account();
-    info.is_allow(&app, account_context(&target)).await?;
+    require_platform(&mut info, &app).await?;
     match list_params {
         ListWatch::List(opts) => {
             let mut list = cim_storage::List::default();
@@ -64,8 +84,7 @@ async fn get_sts_session(
     app: AppState,
     ValidPath(id): ValidPath<String>,
 ) -> Result<Json<StsSession>> {
-    let target = info.default_account();
-    info.is_allow(&app, account_context(&target)).await?;
+    require_platform(&mut info, &app).await?;
     let mut result = StsSession {
         id: id.clone(),
         ..Default::default()
@@ -81,13 +100,22 @@ async fn delete_sts_session(
     app: AppState,
     ValidPath(id): ValidPath<String>,
 ) -> Result<StatusCode> {
-    let target = info.default_account();
-    info.is_allow(&app, account_context(&target)).await?;
+    require_platform(&mut info, &app).await?;
     let result = StsSession {
         id: id.clone(),
         ..Default::default()
     };
     app.store.sts_session.delete(&result).await?;
+    crate::services::audit::record(
+        &app,
+        "admin",
+        "sts_session.revoke",
+        &info.subject,
+        None,
+        None,
+        Some(serde_json::json!({ "id": id })),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -96,12 +124,14 @@ async fn list_refresh_token(
     app: AppState,
     list_params: ListWatch<RefreshList>,
 ) -> Result<Response> {
-    let target = info.default_account();
-    info.is_allow(&app, account_context(&target)).await?;
+    require_platform(&mut info, &app).await?;
     match list_params {
         ListWatch::List(opts) => {
             let mut list = cim_storage::List::default();
             app.store.refresh.list(&opts, &mut list).await?;
+            for row in list.data.iter_mut() {
+                redact(row);
+            }
             Ok(Json(list).into_response())
         }
         ListWatch::Watch(_) => {
@@ -111,18 +141,25 @@ async fn list_refresh_token(
     }
 }
 
+/// The stored token halves are bearer credentials (the refresh grant
+/// accepts them verbatim); the admin surface must never return them.
+fn redact(row: &mut RefreshToken) {
+    row.token = String::new();
+    row.obsolete_token = String::new();
+}
+
 async fn get_refresh_token(
     mut info: Info,
     app: AppState,
     ValidPath(id): ValidPath<String>,
 ) -> Result<Json<RefreshToken>> {
-    let target = info.default_account();
-    info.is_allow(&app, account_context(&target)).await?;
+    require_platform(&mut info, &app).await?;
     let mut result = RefreshToken {
         id: id.clone(),
         ..Default::default()
     };
     app.store.refresh.get(&mut result).await?;
+    redact(&mut result);
     Ok(result.into())
 }
 
@@ -135,8 +172,17 @@ async fn delete_refresh_token(
     app: AppState,
     ValidPath(id): ValidPath<String>,
 ) -> Result<StatusCode> {
-    let target = info.default_account();
-    info.is_allow(&app, account_context(&target)).await?;
+    require_platform(&mut info, &app).await?;
     app.store.refresh.revoke(&id).await?;
+    crate::services::audit::record(
+        &app,
+        "admin",
+        "refresh_token.revoke",
+        &info.subject,
+        None,
+        None,
+        Some(serde_json::json!({ "id": id })),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }

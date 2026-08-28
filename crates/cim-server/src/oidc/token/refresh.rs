@@ -60,6 +60,23 @@ where
         }
         self.now() < (last_used + self.reuse_interval)
     }
+    /// Reuse of an already-consumed or obsolete token means the
+    /// rotation family is compromised: revoke it (stamp `revoked_at`
+    /// on the stored row, the same effect as the store's `revoke`)
+    /// before failing the grant. Best effort — a failed revoke is
+    /// logged and never masks the reuse error.
+    async fn revoke_family(&self, row: &refresh_token::RefreshToken) {
+        let mut revoked = row.clone();
+        revoked.revoked_at = Some(self.now().naive_utc());
+        if let Err(err) = self.refresh_store.put(&revoked).await {
+            tracing::warn!(
+                %err,
+                id = %revoked.id,
+                "failed to revoke reused refresh token family"
+            );
+        }
+    }
+
     pub async fn grant(
         &self,
         opts: &RefreshGrantOptions,
@@ -187,6 +204,7 @@ where
             if !refresh_token.token.eq(&claim_refresh_token.token)
                 && !refresh_token.obsolete_token.eq(&claim_refresh_token.token)
             {
+                self.revoke_family(refresh_token).await;
                 return Err(errors::bad_request(
                     "refresh token has already been used",
                 ));
@@ -197,6 +215,7 @@ where
             last_used = refresh_token.last_used_at.and_utc();
         } else if rotates {
             if !refresh_token.token.eq(&claim_refresh_token.token) {
+                self.revoke_family(refresh_token).await;
                 return Err(errors::bad_request(
                     "refresh token has already been used",
                 ));

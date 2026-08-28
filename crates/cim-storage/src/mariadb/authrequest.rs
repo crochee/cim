@@ -144,6 +144,8 @@ impl Interface for AuthRequestImpl {
         _opts: &Self::L,
         _output: &mut List<Self::T>,
     ) -> Result<()> {
-        todo!()
+        // Pending login flows are transient internal state keyed by
+        // state — there is no enumeration use case.
+        Err(errors::forbidden("auth requests cannot be listed"))
     }
 }

@@ -83,7 +83,7 @@ export function AuditPage() {
   );
 }
 
-export function FederationPage() {
+export function ProvidersPage() {
   const list = useResourceList<OidcProvider>(
     () => client.oidcProviders.list({ limit: 200 }),
     'oidc-providers',
@@ -127,7 +127,8 @@ export function FederationPage() {
   return (
     <>
     <ResourceList
-      title="Federation"
+      title="Providers"
+      subtitle="Trust external OIDC IdPs so external workloads can exchange their JWTs for cim sessions."
       columns={[
         { header: 'ID', cell: (row) => <span className="cim-table__id">{row.id}</span> },
         { header: 'Name', cell: (row) => row.name },
@@ -169,15 +170,15 @@ export function FederationPage() {
           </button>
         </>
       }
-      emptyTitle="No federated providers"
-      emptyDescription="Trust an external OIDC IdP so CI pipelines can exchange its JWTs for cim sessions."
+      emptyTitle="No providers"
+      emptyDescription="Trust an external OIDC IdP so external workloads can exchange its JWTs for cim sessions."
       onRetry={list.refresh}
     />
 
     <Modal
       open={open}
       onClose={() => setOpen(false)}
-      title="Add OIDC provider"
+      title="Add provider"
       footer={
         <>
           <button type="button" style={secondaryButton} onClick={() => setOpen(false)}>

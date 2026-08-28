@@ -3,10 +3,7 @@ use sqlx::{MySqlPool, Row};
 
 use cim_slo::{errors, Result};
 
-use crate::{
-    group_user::{GroupUser, ListParams},
-    Interface, List,
-};
+use crate::{group_user::*, Interface, List};
 
 #[derive(Clone, Debug)]
 pub struct GroupUserImpl {
@@ -26,22 +23,38 @@ impl Interface for GroupUserImpl {
 
     #[tracing::instrument]
     async fn put(&self, input: &Self::T) -> Result<()> {
-        sqlx::query(
+        let id = input
+            .id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        let group_id = input
+            .group_id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        // 单一 SQL 执行：account_id 由 `group` 权威派生，不再单独预查。
+        // SELECT 未命中任何行时 REPLACE 不影响任何行，据此还原
+        // "group not found"。
+        let result = sqlx::query(
             r#"REPLACE INTO `group_user`
-            (`id`,`group_id`,`user_id`)
-            VALUES(?,?,?);"#,
+            (`id`,`account_id`,`group_id`,`user_id`)
+            SELECT ?, g.`account_id`, ?, ?
+            FROM `group` g
+            WHERE g.`id` = ? AND g.`deleted` = 0;"#,
         )
-        .bind(&input.id)
-        .bind(&input.group_id)
+        .bind(id)
+        .bind(group_id)
         .bind(&input.user_id)
+        .bind(group_id)
         .execute(&self.pool)
         .await
         .map_err(errors::any)?;
 
+        if result.rows_affected() == 0 {
+            return Err(errors::not_found("group not found"));
+        }
         Ok(())
     }
 
-    #[tracing::instrument]
     async fn delete(&self, input: &Self::T) -> Result<()> {
         let id = input
             .id
@@ -49,13 +62,12 @@ impl Interface for GroupUserImpl {
             .map_err(|err| errors::bad_request(&err))?;
         sqlx::query(
             r#"UPDATE `group_user` SET `deleted` = `id`,`deleted_at`= now()
-            WHERE id = ? AND `deleted` = 0;"#,
+                 WHERE id = ? AND `deleted` = 0;"#,
         )
         .bind(id)
         .execute(&self.pool)
         .await
         .map_err(errors::any)?;
-
         Ok(())
     }
 
@@ -65,24 +77,22 @@ impl Interface for GroupUserImpl {
             .id
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
-        let row = match sqlx::query(
-            r#"SELECT `id`,`group_id`,`user_id`,`created_at`,`updated_at`
-                FROM `group_user`
-                WHERE id = ? AND `deleted` = 0;"#,
+        let row = sqlx::query(
+            r#"SELECT `id`,`account_id`,`group_id`,`user_id`,`created_at`,`updated_at`
+                  FROM `group_user`
+                 WHERE `id` = ? AND `deleted` = 0;"#,
         )
         .bind(id)
         .fetch_optional(&self.pool)
         .await
-        {
-            Ok(v) => match v {
-                Some(value) => Ok(value),
-                None => Err(errors::not_found("no rows")),
-            },
-            Err(err) => Err(errors::any(err)),
-        }?;
-
+        .map_err(errors::any)?
+        .ok_or_else(|| errors::not_found("no rows"))?;
         output.id = row
             .try_get::<u64, _>("id")
+            .map_err(errors::any)?
+            .to_string();
+        output.account_id = row
+            .try_get::<u64, _>("account_id")
             .map_err(errors::any)?
             .to_string();
         output.group_id = row
@@ -104,47 +114,44 @@ impl Interface for GroupUserImpl {
         opts: &Self::L,
         output: &mut List<Self::T>,
     ) -> Result<()> {
-        let mut wheres = String::new();
+        let mut wheres = String::from("`deleted` = 0");
         combine_param(&mut wheres, opts)?;
 
-        if !wheres.is_empty() {
-            wheres.push_str(" AND ");
-        }
-        wheres.push_str(r#"`deleted` = 0"#);
-        // 查询total
         if !opts.pagination.count_disable {
-            let policy_result = sqlx::query(sqlx::AssertSqlSafe(format!(
+            let result = sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"SELECT COUNT(*) as count FROM `group_user`
-            WHERE {};"#,
+                    WHERE {};"#,
                 wheres,
             )))
             .fetch_one(&self.pool)
             .await
             .map_err(errors::any)?;
 
-            output.total =
-                policy_result.try_get("count").map_err(errors::any)?;
+            output.total = result.try_get("count").map_err(errors::any)?;
         }
 
-        // 查询列表
         opts.pagination.convert(&mut wheres);
 
         output.limit = opts.pagination.limit;
         output.offset = opts.pagination.offset;
 
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT `id`,`group_id`,`user_id`,`created_at`,`updated_at`
-                FROM `group_user`
-                WHERE {};"#,
-            wheres,
-        )))
+                r#"SELECT `id`,`account_id`,`group_id`,`user_id`,`created_at`,`updated_at`
+                  FROM `group_user`
+                 WHERE {};"#,
+                wheres,
+            )))
         .fetch_all(&self.pool)
         .await
         .map_err(errors::any)?;
-        for row in rows.iter() {
+        for row in rows {
             output.data.push(Self::T {
                 id: row
                     .try_get::<u64, _>("id")
+                    .map_err(errors::any)?
+                    .to_string(),
+                account_id: row
+                    .try_get::<u64, _>("account_id")
                     .map_err(errors::any)?
                     .to_string(),
                 group_id: row
@@ -159,20 +166,15 @@ impl Interface for GroupUserImpl {
                 updated_at: row.try_get("updated_at").map_err(errors::any)?,
             });
         }
-
         Ok(())
     }
 }
 
 fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
     if let Some(v) = &opts.id {
-        if !wheres.is_empty() {
-            wheres.push_str(" AND ");
-        }
-
         wheres.push_str(
             format!(
-                r#"`id` = {}"#,
+                " AND `id` = {}",
                 v.parse::<u64>().map_err(|err| errors::bad_request(&err))?
             )
             .as_str(),
@@ -182,20 +184,23 @@ fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
     if let Some(group_id) = &opts.group_id {
         let group_id_u64: u64 =
             group_id.parse().map_err(|err| errors::bad_request(&err))?;
-
-        if !wheres.is_empty() {
-            wheres.push_str(" AND ");
-        }
-        wheres.push_str(format!(r#"`group_id` = {}"#, group_id_u64).as_str());
+        wheres.push_str(format!(" AND `group_id` = {}", group_id_u64).as_str());
     }
+
     if let Some(user_id) = &opts.user_id {
         let user_id_u64: u64 =
             user_id.parse().map_err(|err| errors::bad_request(&err))?;
+        wheres.push_str(format!(" AND `user_id` = {}", user_id_u64).as_str());
+    }
 
-        if !wheres.is_empty() {
-            wheres.push_str(" AND ");
-        }
-        wheres.push_str(format!(r#"`user_id` = {}"#, user_id_u64).as_str());
+    // Tenant scoping on the now-authoritative `account_id` column.
+    if let Some(account_id) = &opts.account_id {
+        let account_id_u64: u64 = account_id
+            .parse()
+            .map_err(|err| errors::bad_request(&err))?;
+        wheres.push_str(
+            format!(" AND `account_id` = {}", account_id_u64).as_str(),
+        );
     }
 
     Ok(())

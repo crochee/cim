@@ -42,6 +42,10 @@ pub struct ListParams {
     pub category: Option<String>,
     #[validate(length(min = 1, max = 255))]
     pub subject: Option<String>,
+    /// Server-side tenant scoping: only events recorded for this
+    /// account. Set by the API layer, not callers.
+    #[validate(length(min = 1))]
+    pub account_id: Option<String>,
     #[serde(flatten)]
     #[validate(nested)]
     pub pagination: Pagination,

@@ -49,7 +49,12 @@ where
                 if filter(result, &opts) {
                     return;
                 }
-                tx.send(event).unwrap();
+                // A send error means the SSE client disconnected:
+                // drop the event; the Remove guard unregisters this
+                // watcher when the stream ends. Never panic — this
+                if tx.send(event).is_err() {
+                    // Receiver gone: the Remove guard unregisters.
+                }
             });
             let stream = stream! {
                 remove.noop();
@@ -60,7 +65,13 @@ where
                     }
                     result =rx.recv()=>{
                         if let Some(item) = result {
-                            yield SseEvent::default().json_data(&item).unwrap();
+                            // Serialize failure: skip the event rather
+                            // than panicking inside the response task.
+                            if let Ok(event) = SseEvent::default()
+                                .json_data(&item)
+                            {
+                                yield event;
+                            }
                         }else{
                             return;
                         }

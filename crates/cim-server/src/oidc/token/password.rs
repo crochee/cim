@@ -8,7 +8,7 @@ use cim_storage::{
     offlinesession, refresh_token, user, Interface, WatchInterface,
 };
 
-use crate::oidc::{token, valid_scope};
+use crate::oidc::{password::dummy_verify, token, valid_scope};
 
 #[derive(Debug, Deserialize)]
 pub struct PasswordGrantOptions {
@@ -72,16 +72,24 @@ where
             id: info.username().to_string(),
             ..Default::default()
         };
-        self.user_store.get(&mut user_row).await?;
+        // Anti-enumeration (CIM-006): unknown user, disabled user and
+        // bad password are indistinguishable on the wire — one
+        // status, one message — and every failure path pays the same
+        // argon2 cost as a real verify.
+        if self.user_store.get(&mut user_row).await.is_err() {
+            dummy_verify(info.password());
+            return Err(errors::unauthorized());
+        }
         if user_row.status == 0 {
-            return Err(errors::forbidden("user is disabled"));
+            dummy_verify(info.password());
+            return Err(errors::unauthorized());
         }
         if !verify(
             &user_row.password.unwrap_or_default(),
             info.password(),
             &user_row.secret.unwrap_or_default(),
         )? {
-            return Err(errors::not_found("user"));
+            return Err(errors::unauthorized());
         };
         let claim = cim_storage::Claim {
             sub: user_row.id,

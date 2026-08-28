@@ -35,20 +35,29 @@ impl Interface for RoleAssignmentImpl {
             .role_id
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
-        sqlx::query(
+        // 单一 SQL 执行：account_id 由 `role` 权威派生（存储层重推导，
+        // 调用方无法造成脱同步），不再单独预查。SELECT 未命中任何行时
+        // REPLACE 不影响任何行，据此还原 "role not found"。
+        let result = sqlx::query(
             r#"REPLACE INTO `role_assignment`
-            (`id`,`role_id`,`principal_type`,`principal_id`,`condition`)
-            VALUES(?,?,?,?,?);"#,
+            (`id`,`account_id`,`role_id`,`principal_type`,`principal_id`,`condition`)
+            SELECT ?, r.`account_id`, ?, ?, ?, ?
+            FROM `role` r
+            WHERE r.`id` = ? AND r.`deleted` = 0;"#,
         )
         .bind(id)
         .bind(role_id)
         .bind(u8::from(&input.principal_type))
         .bind(&input.principal_id)
         .bind(input.condition.as_ref().map(|v| v.get()))
+        .bind(role_id)
         .execute(&self.pool)
         .await
         .map_err(errors::any)?;
 
+        if result.rows_affected() == 0 {
+            return Err(errors::not_found("role not found"));
+        }
         Ok(())
     }
 
@@ -77,7 +86,7 @@ impl Interface for RoleAssignmentImpl {
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
         let row = match sqlx::query(
-            r#"SELECT `id`,`role_id`,`principal_type`,`principal_id`,`condition`,`created_at`,`updated_at`
+            r#"SELECT `id`,`account_id`,`role_id`,`principal_type`,`principal_id`,`condition`,`created_at`,`updated_at`
                 FROM `role_assignment`
                 WHERE id = ? AND `deleted` = 0;"#,
         )
@@ -94,6 +103,10 @@ impl Interface for RoleAssignmentImpl {
 
         output.id = row
             .try_get::<u64, _>("id")
+            .map_err(errors::any)?
+            .to_string();
+        output.account_id = row
+            .try_get::<u64, _>("account_id")
             .map_err(errors::any)?
             .to_string();
         output.role_id = row
@@ -150,7 +163,7 @@ impl Interface for RoleAssignmentImpl {
         output.offset = opts.pagination.offset;
 
         let rows = sqlx::query(sqlx::AssertSqlSafe( format!(
-                r#"SELECT `id`,`role_id`,`principal_type`,`principal_id`,`condition`,`created_at`,`updated_at`
+                r#"SELECT `id`,`account_id`,`role_id`,`principal_type`,`principal_id`,`condition`,`created_at`,`updated_at`
                 FROM `role_assignment`
                 WHERE {};"#,
                 wheres,
@@ -162,6 +175,10 @@ impl Interface for RoleAssignmentImpl {
             output.data.push(Self::T {
                 id: row
                     .try_get::<u64, _>("id")
+                    .map_err(errors::any)?
+                    .to_string(),
+                account_id: row
+                    .try_get::<u64, _>("account_id")
                     .map_err(errors::any)?
                     .to_string(),
                 role_id: row
@@ -224,6 +241,20 @@ fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
         }
         wheres.push_str(r#"`principal_id` = "#);
         crate::convert::convert_param(wheres, v);
+    }
+
+    // Tenant scoping on the authoritative `account_id` column.
+    if let Some(v) = &opts.account_id {
+        if !wheres.is_empty() {
+            wheres.push_str(" AND ");
+        }
+        wheres.push_str(
+            format!(
+                r#"`account_id` = {}"#,
+                v.parse::<u64>().map_err(|err| errors::bad_request(&err))?
+            )
+            .as_str(),
+        );
     }
 
     Ok(())

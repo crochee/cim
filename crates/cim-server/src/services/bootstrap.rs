@@ -73,9 +73,14 @@ pub async fn register_self_provider(app: &AppState) -> Result<()> {
     crate::oidc::key::ensure_initial_key(&app.store.key).await
 }
 
-/// Creates a user. With `account_id` the account must exist. Without it,
-/// this bootstraps the platform account (first account + platform
+/// Creates a user. With `account_id` the account must exist. Without
+/// it, this bootstraps the platform account (first account + platform
 /// administrator) and is only allowed while no account exists.
+///
+/// Unlike tenant creation ([`crate::services::identity::create_account`],
+/// which pins the admin user id to the account id), the platform
+/// bootstrap mints an independent user id — the same-id convention
+/// holds for tenant admins only.
 pub async fn create_user(
     app: AppState,
     input: user::Content,
