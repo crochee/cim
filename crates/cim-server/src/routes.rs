@@ -36,7 +36,7 @@ use crate::oidc::provider::{
     AUTHORIZE_PATH, JWKS_PATH, REVOKE_PATH, TOKEN_PATH, USERINFO_PATH,
 };
 use crate::{
-    api::{authz, identity, sts},
+    api::{authz, identity},
     health, oidc, trace, AppState,
 };
 
@@ -81,8 +81,6 @@ impl AppRouter {
             .merge(oidc::provider::new_router(state.clone()))
             .merge(oidc::end_user::new_router(state.clone()))
             .merge(authz::check::new_router(state.clone()))
-            // internal STS endpoint (service-to-service)
-            .merge(sts::internal::new_router(state.clone()))
             .nest(
                 "/apis/v1",
                 Router::new()
@@ -100,8 +98,8 @@ impl AppRouter {
                     .merge(identity::service_accounts::new_router(
                         state.clone(),
                     ))
-                    .merge(sts::sessions::new_router(state.clone()))
-                    .merge(sts::oidc_providers::new_router(state.clone())),
+                    .merge(authz::sessions::new_router(state.clone()))
+                    .merge(authz::oidc_providers::new_router(state.clone())),
             )
             // Innermost: extract/mint the W3C trace context and stamp
             // trace_id/span_id onto the span created by the TraceLayer.

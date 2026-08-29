@@ -1,7 +1,9 @@
 -- Reverse the consolidated init schema. Order matters: drop children
--- before parents so no FK keeps the dropped tables alive.
+-- before parents so no FK keeps the dropped tables alive. The merged
+-- HA-hardening table (`login_attempt`) has no dependencies and is
+-- dropped first.
+DROP TABLE IF EXISTS `login_attempt`;
 DROP TABLE IF EXISTS `audit_event`;
-DROP TABLE IF EXISTS `sts_session`;
 DROP TABLE IF EXISTS `oidc_provider`;
 DROP TABLE IF EXISTS `role_assignment`;
 DROP TABLE IF EXISTS `role_policy_binding`;

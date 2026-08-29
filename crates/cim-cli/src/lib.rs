@@ -95,8 +95,8 @@ pub fn cli() -> Command {
                 .about("Token issuance utilities")
                 .subcommand_required(true)
                 .subcommand(
-                    Command::new("internal")
-                        .about("Service-account machine token (client_credentials)")
+                    Command::new("client-credentials")
+                        .about("Service-account machine token (client_credentials grant on /token)")
                         .arg(
                             Arg::new("client_id")
                                 .long("client-id")
@@ -311,15 +311,14 @@ async fn dispatch_command(
         "token" => {
             let sub = matches.subcommand_matches("token").unwrap();
             match sub.subcommand_name().unwrap_or_default() {
-                "internal" => {
-                    let internal = sub.subcommand_matches("internal").unwrap();
+                "client-credentials" => {
+                    let cc =
+                        sub.subcommand_matches("client-credentials").unwrap();
                     let response = client
                         .tokens()
-                        .internal(
-                            internal.get_one::<String>("client_id").unwrap(),
-                            internal
-                                .get_one::<String>("client_secret")
-                                .unwrap(),
+                        .client_credentials(
+                            cc.get_one::<String>("client_id").unwrap(),
+                            cc.get_one::<String>("client_secret").unwrap(),
                         )
                         .await
                         .map_err(|err| anyhow::anyhow!("{err}"))?;
@@ -452,7 +451,7 @@ async fn connected_client(
     } else {
         bail!(
             "not logged in — authenticate first and store the session \
-             (e.g. `cim token internal` for a service account)"
+             (e.g. `cim token client-credentials` for a service account)"
         );
     }
     let client = CimClient::new(&server)

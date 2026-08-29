@@ -1,3 +1,12 @@
+//! Token minting and verification from the shared `Keys` row.
+//!
+//! [`AccessToken`] signs and verifies cim's access/id tokens through a
+//! TTL-cached copy of the signing key, with a forced-reload fallback
+//! for freshly rotated keys. It is a cross-cutting concern of the
+//! whole OIDC surface (grant minting, OP verification endpoints, the
+//! API gate, STS) and therefore lives here, above the grant
+//! dispatch tree in [`authorize`](crate::oidc::authorize).
+
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -9,8 +18,8 @@ use tracing::error;
 use cim_slo::{errors, Result};
 use cim_storage::{key::Keys, Interface, List};
 
-use super::{Claims, Token};
 use crate::cache::TtlCache;
+use crate::oidc::authorize::{Claims, Token};
 
 /// How long a [`Keys`] row stays in the process-local cache before the
 /// next mint/verify re-reads it. Rotations are picked up within one
@@ -92,7 +101,7 @@ where
     /// Verify a token against an explicit audience set against the
     /// current `Keys` row. The OP's own endpoints pass the self
     /// provider id — the same audience the code grant mints via
-    /// `provider::audience_for`.
+    /// `authorize::audience_for`.
     pub async fn verify_aud(
         &self,
         token: &str,
@@ -207,7 +216,7 @@ where
             token_claims.jti = uuid::Uuid::new_v4().to_string();
         }
         // The OIDC-standard `at_hash` claim is computed by the caller
-        // (`token::code::at_hash_for`) from the minted access_token
+        // (`authorize::code::at_hash_for`) from the minted access_token
         // string; the legacy non-spec `access_token` field on Claims
         // is gone.
         let mut header = jwt::Header::new(jwt::Algorithm::RS256);
@@ -710,6 +719,6 @@ mod tests {
         let access = "jHkWEdUXMU1BwAsC4vtUsZwnNvTIxEl0z9K3vx5KF0Y";
         let digest = Sha256::digest(access.as_bytes());
         let expected = general_purpose::URL_SAFE_NO_PAD.encode(&digest[..16]);
-        assert_eq!(crate::oidc::token::code::at_hash_for(access), expected);
+        assert_eq!(crate::oidc::authorize::code::at_hash_for(access), expected);
     }
 }

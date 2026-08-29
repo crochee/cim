@@ -40,20 +40,14 @@ export class TokenEndpoint {
     }
     /**
      * RFC 7523 jwt-bearer federation (AssumeRoleWithOIDC): exchange an
-     * external IdP assertion for a session token + temporary AK/SK pair.
+     * external IdP assertion for a session token. The grant mints on
+     * the same `/token` envelope as every other grant — the response
+     * is a plain [`TokenResponse`].
      */
     jwtBearer(assertion) {
         return this.http.postForm('/token', {
             grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
             assertion,
-        });
-    }
-    /** Service-account machine token: POST /v1/internal/token. */
-    internalToken(client) {
-        return this.http.postForm('/v1/internal/token', {
-            grant_type: 'client_credentials',
-            client_id: client.client_id,
-            client_secret: client.client_secret,
         });
     }
 }

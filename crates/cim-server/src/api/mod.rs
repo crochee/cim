@@ -3,12 +3,11 @@
 //! in [`crate::services::authorization`].
 //!
 //! - [`identity`]: accounts, users, groups, service accounts
-//! - [`authz`]: policies, roles, role assignments, the `/authz` check
-//! - [`sts`]: session admin, OIDC provider trust, internal tokens
+//! - [`authz`]: policies, roles, role assignments, session admin,
+//!   trusted OIDC providers, the `/authz` check
 
 pub mod authz;
 pub mod identity;
-pub mod sts;
 
 use axum::{
     response::{IntoResponse, Response},

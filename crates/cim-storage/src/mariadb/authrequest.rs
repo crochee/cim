@@ -3,7 +3,7 @@ use sqlx::{mysql::MySqlRow, types::Json, MySqlPool, Row};
 
 use cim_slo::{errors, Result};
 
-use crate::{authrequest::AuthRequest, Claim, Interface, List};
+use crate::{authrequest::AuthRequest, Interface, List};
 
 #[derive(Clone, Debug)]
 pub struct AuthRequestImpl {
@@ -22,7 +22,7 @@ impl AuthRequestImpl {
     pub async fn get_by_state(&self, state: &str) -> Result<AuthRequest> {
         let row = sqlx::query(
             r#"SELECT `id`,`client_id`,`response_types`,`scopes`,`redirect_uri`,`code_challenge`,`code_challenge_method`,
-            `nonce`,`state`,`claim`,`expiry`,
+            `nonce`,`state`,`expiry`,
             `created_at`,`updated_at`
             FROM `auth_request`
             WHERE `state` = ? LIMIT 1;"#,
@@ -61,10 +61,6 @@ impl AuthRequestImpl {
                 .map_err(errors::any)?,
             nonce: row.try_get("nonce").map_err(errors::any)?,
             state: row.try_get("state").map_err(errors::any)?,
-            claim: row
-                .try_get::<Json<Claim>, _>("claim")
-                .map_err(errors::any)?
-                .0,
             expiry: row.try_get("expiry").map_err(errors::any)?,
             created_at: row.try_get("created_at").map_err(errors::any)?,
             updated_at: row.try_get("updated_at").map_err(errors::any)?,
@@ -86,8 +82,8 @@ impl Interface for AuthRequestImpl {
         sqlx::query(
             r#"REPLACE INTO `auth_request`
             (`id`,`client_id`,`response_types`,`scopes`,`redirect_uri`,`code_challenge`,`code_challenge_method`,
-             `nonce`,`state`,`claim`,`expiry`)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?);"#,
+             `nonce`,`state`,`expiry`)
+            VALUES(?,?,?,?,?,?,?,?,?,?);"#,
         )
         .bind(&content.id)
         .bind(client_id)
@@ -98,7 +94,6 @@ impl Interface for AuthRequestImpl {
         .bind(&content.code_challenge_method)
         .bind(&content.nonce)
         .bind(&content.state)
-        .bind(Json(&content.claim))
         .bind(content.expiry)
         .execute(&self.pool)
         .await
@@ -121,7 +116,7 @@ impl Interface for AuthRequestImpl {
     async fn get(&self, output: &mut Self::T) -> Result<()> {
         let row = match sqlx::query(
             r#"SELECT `id`,`client_id`,`response_types`,`scopes`,`redirect_uri`,`code_challenge`,`code_challenge_method`,
-            `nonce`,`state`,`claim`,`expiry`,
+            `nonce`,`state`,`expiry`,
             `created_at`,`updated_at`
             FROM `auth_request`
             WHERE id = ?;"#)

@@ -4,17 +4,16 @@ use serde::{Deserialize, Serialize};
 use validator::Validate;
 
 use crate::error::Result;
+use crate::oidc::authorize::valid_scope;
 use crate::oidc::end_user::LOGIN_PATH;
 use crate::oidc::protocol::{
     CODE_CHALLENGE_METHOD_PLAIN, CODE_CHALLENGE_METHOD_S256,
 };
-use crate::oidc::provider::valid_scope;
 use crate::oidc::store::{OIDCStore, OIDCStoreImpl};
 use crate::valid::Valid;
 use crate::{AppConfig, AppState};
 use cim_slo::{errors, Result as SloResult};
-use cim_storage::authrequest as authrequest_store;
-use cim_storage::{authcode, authrequest};
+use cim_storage::authrequest;
 
 const RESPONSE_TYPE_TOKEN: &str = "token";
 const RESPONSE_TYPE_IDTOKEN: &str = "id_token";
@@ -32,11 +31,10 @@ pub(crate) async fn auth_handler(
 
     // The end-user login surface is the in-process password page
     // (`/login`) for every `/authorize` request — provider selection
-    // happens on the page itself, not before it. The page form
-    // posts to `/login/callback` (cim's internal login callback);
-    // that handler branches on the selected `provider_id` (cim self
-    // row → password check; external row → 302 to that row's
-    // `login_callback_uri`).
+    // happens on the page itself, not before it. The page form always
+    // posts to `/login/callback` ([`CALLBACK_PATH`]); the pending
+    // request's `client_id` picks the authenticating provider row
+    // inside the callback.
     let login_page_url = in_process_login_redirect(&mut auth_request)?;
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -95,68 +93,6 @@ fn in_process_login_redirect(req: &mut AuthRequest) -> SloResult<String> {
     Ok(url)
 }
 
-/// Authorization-code response: mint a single-use code bound to the
-/// pending request and redirect with `code` + `state`. Implicit and
-/// hybrid flows are rejected at parse time (CIM-011) — no token is
-/// minted here.
-pub async fn send_code(
-    store: &dyn OIDCStore,
-    config: &AppConfig,
-    auth_request: &authrequest::AuthRequest,
-) -> SloResult<String> {
-    if Utc::now().timestamp() > auth_request.expiry {
-        return Err(errors::bad_request("User session has expired."));
-    }
-    store.delete_auth_request(auth_request).await?;
-    let u = auth_request.redirect_uri.parse::<Uri>().map_err(|err| {
-        errors::bad_request(&format!("Invalid redirect_uri. {err}"))
-    })?;
-    let auth_code = authcode::AuthCode {
-        id: uuid::Uuid::new_v4().to_string(),
-        client_id: auth_request.client_id.clone(),
-        scopes: auth_request.scopes.clone(),
-        nonce: auth_request.nonce.clone(),
-        redirect_uri: auth_request.redirect_uri.clone(),
-        code_challenge: auth_request.code_challenge.clone(),
-        code_challenge_method: auth_request.code_challenge_method.clone(),
-        claim: auth_request.claim.clone(),
-        // OAuth 2.1 §4.1.2 / IAM baseline: auth codes expire in
-        // minutes. `config.auth_code_ttl` defaults to 300s.
-        expiry: Utc::now().timestamp() + config.auth_code_ttl,
-        ..Default::default()
-    };
-    store.put_auth_code(&auth_code).await?;
-    let mut ru = auth_request.redirect_uri.clone();
-    ru.push(if u.query().is_some() { '&' } else { '?' });
-    ru.push_str("code=");
-    ru.push_str(&auth_code.id);
-    ru.push_str("&state=");
-    ru.push_str(&auth_request.state);
-    Ok(ru)
-}
-
-/// Complete a pending authorization request once the end user has
-/// authenticated through the password grant (browser login): stamp
-/// the identity onto the request and hand the finished request to
-/// [`send_code`]. Returns the redirect back to the relying party
-/// with `code` + `state`. Refresh-token bookkeeping (the
-/// `offline_access` scope) happens at the token endpoint
-/// ([`crate::oidc::token::code::CodeGrant::grant`]) when the
-/// authorization code is exchanged — no session table is touched
-/// here.
-pub async fn complete_pending_request(
-    store: &dyn OIDCStore,
-    config: &AppConfig,
-    state: &str,
-    claim: &cim_storage::Claim,
-) -> SloResult<String> {
-    let mut auth_req = store.get_auth_request_by_state(state).await?;
-    auth_req.claim = claim.clone();
-    store.put_auth_request(&auth_req).await?;
-
-    send_code(store, config, &auth_req).await
-}
-
 /// Parse and validate an `/authorize` request. The client registry is
 /// retired: the only relying party is cim itself, resolved through
 /// the self provider row (name = [`crate::oidc::SELF_PROVIDER_NAME`])
@@ -202,8 +138,8 @@ pub async fn parse_auth_request(
 
     // PKCE: S256 is mandatory. Plain is rejected outright (OAuth 2.1
     // §4.1.1). The challenge itself is also mandatory — an empty
-    // `code_challenge` reaches `token::code` where a missing verifier
-    // would silently pass the comparison.
+    // `code_challenge` reaches `authorize::code` where a missing
+    // verifier would silently pass the comparison.
     if req.code_challenge.trim().is_empty() {
         return Err(errors::bad_request(
             "PKCE is required: provide code_challenge",
@@ -286,17 +222,11 @@ fn validate_redirect_uri(
         && Some("localhost") == u.host()
 }
 
-// Keep `authrequest_store` import live: documents which type we
-// mint. `Interface` is no longer referenced from this module now
-// that `OIDCStore` is the storage facade.
-#[allow(unused_imports)]
-use authrequest_store as _;
-
 #[cfg(test)]
 mod tests {
     use async_trait::async_trait;
     use cim_storage::{
-        oidc_provider::OidcProvider, refresh_token, AuthRequestImpl,
+        authcode, oidc_provider::OidcProvider, refresh_token, AuthRequestImpl,
     };
     use mockall::mock;
 
@@ -444,7 +374,7 @@ mod tests {
     #[tokio::test]
     async fn parse_auth_request_rejects_empty_challenge() {
         // PKCE bypass guard: an empty `code_challenge` would otherwise
-        // reach `token::code` and pass `calculate_code_challenge("",
+        // reach `authorize::code` and pass `calculate_code_challenge("",
         // "") == "" == auth_code.code_challenge`.
         let store = store_with_self_provider();
         let config = AppConfig::test_default();

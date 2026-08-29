@@ -1,4 +1,4 @@
-//! Tenant identity: accounts, users, groups, group membership,
+//! Tenant identity: accounts, users, groups, group membership and
 //! service accounts.
 
 pub mod accounts;

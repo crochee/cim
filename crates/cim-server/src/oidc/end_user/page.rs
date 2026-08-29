@@ -2,10 +2,13 @@
 //!
 //! Renders [`Password`], the askama template the browser sees at
 //! [`LOGIN_PATH`]. The page lists every registered `oidc_provider`
-//! row as radio buttons (default selected = the self 'cim' row),
-//! collects a username / password plus a hidden `state`, and posts
-//! the form to [`CALLBACK_PATH`] — cim's internal login callback,
-//! implemented in [`super::callback`].
+//! row as radio buttons (the row named by the pending request's
+//! `client_id` — always the self 'cim' row — is selected), collects
+//! a username / password plus a hidden `state`, and posts the form
+//! to [`CALLBACK_PATH`], cim's internal login callback implemented
+//! in [`super::callback`]. The form target is a constant: which
+//! provider authenticates the user is decided by the pending
+//! request's `client_id`, not by the form.
 
 use askama::Template;
 use axum::response::{IntoResponse, Response};
@@ -63,8 +66,10 @@ impl ScopeRow {
 #[derive(Template, Default)]
 #[template(path = "password.html")]
 pub struct Password {
-    /// Where the login form posts — cim's internal login callback
-    /// ([`crate::oidc::end_user::CALLBACK_PATH`]).
+    /// Where the login form posts — always [`crate::oidc::end_user::CALLBACK_PATH`],
+    /// cim's own internal login callback. Constant: the provider that
+    /// authenticates the user is resolved from the pending request's
+    /// `client_id` inside the callback.
     pub post_url: String,
     pub scopes: Vec<ScopeRow>,
     pub username_prompt: String,
@@ -78,9 +83,9 @@ pub struct Password {
     /// them.
     pub providers: Vec<oidc_provider::OidcProvider>,
     /// `oidc_provider.id` of the row the form is currently showing
-    /// as selected (defaults to the self 'cim' row on a fresh
-    /// page-load, or echoes the user's previous choice on a
-    /// re-render after a failed attempt).
+    /// as selected — resolved from the pending request's `client_id`
+    /// (always the self 'cim' row); the self-row default applies
+    /// when the session is already gone.
     pub selected_provider_id: String,
     /// Pending `/authorize` state carried back with the password.
     pub state: String,
@@ -102,10 +107,10 @@ fn self_provider_row(
         .ok_or_else(|| errors::forbidden("self provider not registered").into())
 }
 
-/// Decide which `oidc_provider.id` is the default radio selection on
-/// a fresh page load (no `form.provider_id` yet, no `selected` cookie).
-/// The self 'cim' row is the natural default — same identity the page
-/// already advertises as the issuer of the prompt.
+/// Decide which `oidc_provider.id` is the default radio selection
+/// when there is no pending request to name a row. The self 'cim'
+/// row is the natural default — same identity the page already
+/// advertises as the issuer of the prompt.
 pub(crate) fn default_provider_id(
     providers: &[oidc_provider::OidcProvider],
 ) -> String {
@@ -114,11 +119,34 @@ pub(crate) fn default_provider_id(
         .unwrap_or_default()
 }
 
+/// Resolve which `oidc_provider.id` the page shows as the selected
+/// radio: the row the user picked on the form (remembered across a
+/// failure re-render), else the row named by the pending request's
+/// `client_id` (the self 'cim' row is the only relying party, so
+/// this always lands on 'cim'), else the self-row default.
+fn selected_provider_id_for(
+    providers: &[oidc_provider::OidcProvider],
+    form: &LoginForm,
+    auth_req: Option<&authrequest::AuthRequest>,
+) -> String {
+    form.provider_id
+        .as_deref()
+        .and_then(|id| providers.iter().find(|p| p.id == id || p.name == id))
+        .map(|p| p.id.clone())
+        .or_else(|| {
+            auth_req
+                .and_then(|req| {
+                    providers.iter().find(|p| p.id == req.client_id)
+                })
+                .map(|p| p.id.clone())
+        })
+        .unwrap_or_else(|| default_provider_id(providers))
+}
+
 /// Render the login page. `auth_req` is the pending request that
-/// supplies the consent list; it is `None` when the session is already
-/// gone (the page then renders without consent and with `error`).
-/// `selected_provider_id` echoes the user's prior radio choice on a
-/// failed attempt so they don't have to re-select.
+/// supplies the consent list and names the selected provider row; it
+/// is `None` when the session is already gone (the page then renders
+/// without consent and with `error`).
 pub(crate) async fn render_login_page(
     app: &AppState,
     form: &LoginForm,
@@ -128,11 +156,8 @@ pub(crate) async fn render_login_page(
     let store = crate::oidc::store::OIDCStoreImpl::new(app.clone());
     let providers = store.list_providers().await?;
     let self_row = self_provider_row(&providers)?.clone();
-    let selected_provider_id = if form.provider_id.is_empty() {
-        default_provider_id(&providers)
-    } else {
-        form.provider_id.clone()
-    };
+    let selected_provider_id =
+        selected_provider_id_for(&providers, form, auth_req);
     Ok(HtmlTemplate(Password {
         post_url: CALLBACK_PATH.to_string(),
         scopes: auth_req
@@ -167,7 +192,7 @@ pub(super) async fn password_login_html(
         username: String::new(),
         password: String::new(),
         state: state.state.clone(),
-        provider_id: String::new(),
+        provider_id: None,
     };
     // Cookie path `/login` covers both endpoints of the round-trip:
     // RFC 6265 path-match sends it on `/login` (the GET that set
@@ -209,28 +234,21 @@ mod tests {
         id: &str,
         name: &str,
         issuer: &str,
-        login_callback_uri: &str,
     ) -> oidc_provider::OidcProvider {
         oidc_provider::OidcProvider {
             id: id.to_owned(),
             name: name.to_owned(),
             issuer: issuer.to_owned(),
-            login_callback_uri: login_callback_uri.to_owned(),
             ..Default::default()
         }
     }
 
     fn cim_row() -> oidc_provider::OidcProvider {
-        provider("cim-id", "cim", "http://127.0.0.1:30050", CALLBACK_PATH)
+        provider("cim-id", "cim", "http://127.0.0.1:30050")
     }
 
     fn partner_row() -> oidc_provider::OidcProvider {
-        provider(
-            "partner-id",
-            "partner",
-            "https://partner.example.com",
-            "https://partner.example.com/oauth2/authorize",
-        )
+        provider("partner-id", "partner", "https://partner.example.com")
     }
 
     fn page() -> Password {
@@ -238,7 +256,7 @@ mod tests {
             username: "alice".to_owned(),
             password: String::new(),
             state: "s1".to_owned(),
-            provider_id: String::new(),
+            provider_id: None,
         };
         Password {
             post_url: CALLBACK_PATH.to_owned(),
@@ -290,6 +308,52 @@ mod tests {
     fn default_provider_id_is_empty_without_self_row() {
         let providers = vec![partner_row()];
         assert_eq!(default_provider_id(&providers), "");
+    }
+
+    #[test]
+    fn selected_provider_id_comes_from_form_choice_or_pending_request() {
+        let providers = vec![cim_row(), partner_row()];
+        let auth_req = authrequest::AuthRequest {
+            client_id: "cim-id".to_owned(),
+            ..Default::default()
+        };
+        fn form(provider_id: Option<&str>) -> LoginForm {
+            LoginForm {
+                username: "alice".to_owned(),
+                password: String::new(),
+                state: "s1".to_owned(),
+                provider_id: provider_id.map(str::to_owned),
+            }
+        }
+        // The radio selection wins (the callback re-renders this
+        // page on failure with the originally chosen row).
+        assert_eq!(
+            selected_provider_id_for(
+                &providers,
+                &form(Some("partner-id")),
+                Some(&auth_req)
+            ),
+            "partner-id"
+        );
+        // A stale radio choice falls back to the pending request.
+        assert_eq!(
+            selected_provider_id_for(
+                &providers,
+                &form(Some("gone")),
+                Some(&auth_req)
+            ),
+            "cim-id"
+        );
+        // No radio choice → the pending request names the row.
+        assert_eq!(
+            selected_provider_id_for(&providers, &form(None), Some(&auth_req)),
+            "cim-id"
+        );
+        // No pending request (expired session) → self-row default.
+        assert_eq!(
+            selected_provider_id_for(&providers, &form(None), None),
+            "cim-id"
+        );
     }
 
     #[test]

@@ -14,7 +14,6 @@ mod role;
 mod role_assignment;
 mod role_policy_binding;
 mod service_account;
-mod sts_session;
 mod user;
 
 pub use account::AccountImpl;
@@ -29,13 +28,11 @@ pub use oidc_provider::OidcProviderImpl;
 pub use policy::PolicyImpl;
 pub use purge::{
     purge_expired_auth_codes, purge_expired_auth_requests,
-    purge_expired_sts_sessions, purge_stale_login_attempts,
-    purge_terminal_refresh_tokens,
+    purge_stale_login_attempts, purge_terminal_refresh_tokens,
 };
 pub use refresh_token::RefreshTokenImpl;
 pub use role::RoleImpl;
 pub use role_assignment::RoleAssignmentImpl;
 pub use role_policy_binding::RolePolicyBindingImpl;
 pub use service_account::ServiceAccountImpl;
-pub use sts_session::StsSessionImpl;
 pub use user::UserImpl;

@@ -201,8 +201,9 @@ curl -sS http://localhost:30050/livez    # {"status":"ok"}
 curl -sS http://localhost:30050/readyz   # {"status":"ok"} 200
 curl -sS -I http://localhost:30002/     # HTTP/1.1 200 nginx/1.27.5 (SPA)
 # Human login goes through the browser (authorization_code, PKCE);
-# machine access uses the service-account credential.
-curl -sS -X POST http://localhost:30050/v1/internal/token \
+# machine access uses the service-account credential on the unified
+# /token surface (client_credentials grant).
+curl -sS -X POST http://localhost:30050/token \
   -u '<sa_id>:<sa_secret>' -d grant_type=client_credentials
 ```
 

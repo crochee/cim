@@ -351,10 +351,7 @@ export interface OidcProvider {
   account_id: string | null;
   name: string;
   issuer: string;
-  jwks_uri: string;
   audience: string | null;
-  /** Extra attributes (JSON); the self 'cim' row carries the discovery document. */
-  attrs?: unknown;
   created_at: string;
   updated_at: string;
 }
@@ -362,8 +359,6 @@ export interface OidcProvider {
 export interface OidcProviderContent {
   name: string;
   issuer: string;
-  /** Empty string = discover from the issuer. */
-  jwks_uri?: string;
   audience?: string;
   /** Statements persisted as a regular `policy` row, bound to the
    * same role as the provider through the polymorphic
@@ -399,28 +394,6 @@ export interface RefreshTokenListParams extends Pagination {
   user_id?: string;
   client_id?: string;
 }
-
-/** Federation STS session (temporary AK/SK + session token). */
-export interface StsSession {
-  id: string;
-  account_id: string | null;
-  provider_id: string | null;
-  role_id: string | null;
-  /** External subject (sub claim). */
-  subject: string;
-  /** Temporary AccessKeyId — the secret hash never leaves the server. */
-  access_key_id: string;
-  /** Unix seconds. */
-  expiry: number;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface StsSessionListParams extends Pagination {
-  id?: string;
-  access_key_id?: string;
-  account_id?: string;
-}
 // ---------------------------------------------------------------------------
 // Token endpoints
 // ---------------------------------------------------------------------------
@@ -434,15 +407,6 @@ export interface TokenResponse {
   refresh_token?: string;
   id_token?: string;
   scopes?: string[];
-}
-
-/** RFC 7523 jwt-bearer response (federation). */
-export interface FederationCredentials {
-  access_token: string;
-  token_type: string;
-  expires_in: number;
-  access_key_id: string;
-  secret_access_key: string;
 }
 
 /** Token restrictions carried by exchanged tokens. */

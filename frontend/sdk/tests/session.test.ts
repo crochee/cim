@@ -81,8 +81,6 @@ describe('TokenEndpoint', () => {
       access_token: 's',
       token_type: 'bearer',
       expires_in: 3600,
-      access_key_id: 'AS' + 'x'.repeat(20),
-      secret_access_key: 'k'.repeat(40),
     });
     await client.tokens.jwtBearer('assert');
 
@@ -91,11 +89,11 @@ describe('TokenEndpoint', () => {
     expect(body.get('assertion')).toBe('assert');
   });
 
-  it('hits /v1/internal/token for service accounts', async () => {
+  it('sends client_credentials to /token for service accounts', async () => {
     enqueue(200, { access_token: 't', token_type: 'bearer', expires_in: 1800 });
-    await client.tokens.internalToken({ client_id: 'sa1', client_secret: 'sec' });
+    await client.tokens.clientCredentials({ client_id: 'sa1', client_secret: 'sec' });
 
-    expect(calls[0]!.url.pathname).toBe('/v1/internal/token');
+    expect(calls[0]!.url.pathname).toBe('/token');
     const body = new URLSearchParams(String(calls[0]!.init.body));
     expect(body.get('grant_type')).toBe('client_credentials');
   });

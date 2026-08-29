@@ -7,8 +7,9 @@
 
 /// Name of the self-registered `oidc_provider` row that represents cim
 /// acting as its own OIDC provider (see
-/// `services::bootstrap::register_self_provider`). The discovery
-/// document it carries mirrors the well-known configuration exactly.
+/// `services::bootstrap::register_self_provider`). The OP's own
+/// discovery document is composed from the server config at request
+/// time (`crate::oidc::provider::discovery`), never stored on the row.
 pub const SELF_PROVIDER_NAME: &str = "cim";
 
 // ---- endpoints (paths under the OP issuer) ----------------------------
@@ -42,6 +43,7 @@ pub const SCOPE_FEDERATED_ID: &str = "federated:id";
 pub const GRANT_TYPE_AUTHORIZATION_CODE: &str = "authorization_code";
 pub const GRANT_TYPE_REFRESH_TOKEN: &str = "refresh_token";
 pub const GRANT_TYPE_CLIENT_CREDENTIALS: &str = "client_credentials";
+pub const GRANT_TYPE_PASSWORD: &str = "password";
 /// RFC 7523 assertion grant (federation, `AssumeRoleWithOIDC`).
 pub const GRANT_TYPE_JWT_BEARER: &str =
     "urn:ietf:params:oauth:grant-type:jwt-bearer";

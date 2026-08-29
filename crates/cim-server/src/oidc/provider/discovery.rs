@@ -1,32 +1,55 @@
-use axum::Json;
+//! OP discovery document — `/.well-known/openid-configuration`.
+//!
+//! The document is **composed from the server config at request time**,
+//! never stored: every field derives from the issuer
+//! ([`crate::AppConfig::base_url`]) plus the [`crate::oidc::protocol`]
+//! constants — endpoint paths, grant-type names, scope names, signing
+//! algorithm — so the discovery document, the OP router and the grant
+//! handlers cannot drift. This is the same function that serves the
+//! well-known endpoint and the single source of truth for the self
+//! 'cim' provider's discovery metadata.
 
-use cim_storage::oidc_provider;
-use cim_storage::Interface;
+use axum::Json;
 
 use crate::error::Result;
 use crate::oidc::protocol::{
     AUTHORIZE_PATH, CODE_CHALLENGE_METHOD_S256, GRANT_TYPE_AUTHORIZATION_CODE,
-    GRANT_TYPE_CLIENT_CREDENTIALS, GRANT_TYPE_JWT_BEARER,
+    GRANT_TYPE_CLIENT_CREDENTIALS, GRANT_TYPE_JWT_BEARER, GRANT_TYPE_PASSWORD,
     GRANT_TYPE_REFRESH_TOKEN, JWKS_PATH, RESPONSE_TYPE_CODE, REVOKE_PATH,
-    SCOPE_EMAIL, SCOPE_OPENID, SCOPE_PROFILE, SELF_PROVIDER_NAME,
-    SIGNING_ALG_RS256, TOKEN_AUTH_CLIENT_SECRET_BASIC,
-    TOKEN_AUTH_CLIENT_SECRET_POST, TOKEN_AUTH_NONE, TOKEN_PATH, USERINFO_PATH,
+    SCOPE_EMAIL, SCOPE_OPENID, SCOPE_PROFILE, SIGNING_ALG_RS256,
+    TOKEN_AUTH_CLIENT_SECRET_BASIC, TOKEN_AUTH_CLIENT_SECRET_POST,
+    TOKEN_AUTH_NONE, TOKEN_PATH, USERINFO_PATH,
 };
 use crate::AppConfig;
 use crate::AppState;
 
+/// The OP discovery document (OIDC Discovery metadata) of the self
+/// 'cim' provider — the shape served at
+/// `/.well-known/openid-configuration`. Composed by
+/// [`openid_configuration`] from the server config and the protocol
+/// constants, so the endpoint and the OP router can never drift.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct OpenIDConfiguration {
+    pub issuer: String,
+    pub authorization_endpoint: String,
+    pub token_endpoint: String,
+    pub userinfo_endpoint: String,
+    pub jwks_uri: String,
+    pub revocation_endpoint: String,
+    pub id_token_signing_alg_values_supported: Vec<String>,
+    pub grant_types_supported: Vec<String>,
+    pub subject_types_supported: Vec<String>,
+    pub response_types_supported: Vec<String>,
+    pub scopes_supported: Vec<String>,
+    pub token_endpoint_auth_methods_supported: Vec<String>,
+    pub code_challenge_methods_supported: Vec<String>,
+    pub claims_supported: Vec<String>,
+}
+
 /// Build the canonical OP discovery document from the server config.
-///
-/// Every field in the document is composed from [`crate::oidc::protocol`]
-/// constants — endpoint paths, grant-type names, scope names, signing
-/// algorithm — so the discovery document, the OP router, and the grant
-/// handlers cannot drift. This is also the document bootstrap seeds
-/// into the self `oidc_provider` row's first-class columns.
-pub fn openid_configuration(
-    config: &AppConfig,
-) -> oidc_provider::OpenIDConfiguration {
+pub(crate) fn openid_configuration(config: &AppConfig) -> OpenIDConfiguration {
     let issuer = config.base_url();
-    oidc_provider::OpenIDConfiguration {
+    OpenIDConfiguration {
         issuer: issuer.clone(),
         authorization_endpoint: format!("{issuer}{AUTHORIZE_PATH}"),
         token_endpoint: format!("{issuer}{TOKEN_PATH}"),
@@ -40,6 +63,7 @@ pub fn openid_configuration(
             GRANT_TYPE_AUTHORIZATION_CODE.to_string(),
             GRANT_TYPE_REFRESH_TOKEN.to_string(),
             GRANT_TYPE_CLIENT_CREDENTIALS.to_string(),
+            GRANT_TYPE_PASSWORD.to_string(),
             GRANT_TYPE_JWT_BEARER.to_string(),
         ],
         subject_types_supported: vec!["public".to_string()],
@@ -77,42 +101,13 @@ pub fn openid_configuration(
     }
 }
 
-/// Serve the discovery document from the self 'cim' row — bootstrap
-/// seeded it from [`openid_configuration`], so the well-known endpoint
-/// reflects the stored record (including operator edits to its
-/// discovery columns). Falls back to the in-memory config when the row
-/// is absent or an existing row predates the discovery columns.
+/// Serve the discovery document. Pure config composition — no storage
+/// read: the document derives entirely from the issuer and the
+/// protocol constants (see [`openid_configuration`]).
 pub(crate) async fn discovery_handler(
     app: AppState,
-) -> Result<Json<oidc_provider::OpenIDConfiguration>> {
-    let mut providers = cim_storage::List::default();
-    app.store
-        .oidc_provider
-        .list(
-            &oidc_provider::ListParams {
-                id: None,
-                name: Some(SELF_PROVIDER_NAME.to_string()),
-                pagination: cim_storage::Pagination {
-                    count_disable: true,
-                    limit: 1,
-                    ..Default::default()
-                },
-            },
-            &mut providers,
-        )
-        .await?;
-    let doc = providers
-        .data
-        .first()
-        .and_then(oidc_provider::OidcProvider::discovery)
-        .unwrap_or_else(|| {
-            tracing::warn!(
-                "self provider row absent or predates discovery columns; \
-                 serving in-memory fallback"
-            );
-            openid_configuration(&app.config)
-        });
-    Ok(Json(doc))
+) -> Result<Json<OpenIDConfiguration>> {
+    Ok(Json(openid_configuration(&app.config)))
 }
 
 #[cfg(test)]
@@ -147,55 +142,8 @@ mod tests {
     }
 
     #[test]
-    fn discovery_projects_a_seeded_row() {
-        let provider = oidc_provider::OidcProvider {
-            id: "1".to_owned(),
-            name: SELF_PROVIDER_NAME.to_owned(),
-            issuer: "http://127.0.0.1:30050".to_owned(),
-            jwks_uri: "http://127.0.0.1:30050/jwks".to_owned(),
-            authorization_endpoint: "http://127.0.0.1:30050/authorize"
-                .to_owned(),
-            token_endpoint: "http://127.0.0.1:30050/token".to_owned(),
-            userinfo_endpoint: "http://127.0.0.1:30050/userinfo".to_owned(),
-            revocation_endpoint: "http://127.0.0.1:30050/revoke".to_owned(),
-            id_token_signing_alg_values_supported: vec![
-                SIGNING_ALG_RS256.to_owned()
-            ],
-            grant_types_supported: vec![
-                GRANT_TYPE_AUTHORIZATION_CODE.to_owned()
-            ],
-            subject_types_supported: vec!["public".to_owned()],
-            response_types_supported: vec![RESPONSE_TYPE_CODE.to_owned()],
-            scopes_supported: vec![SCOPE_OPENID.to_owned()],
-            token_endpoint_auth_methods_supported: vec![
-                TOKEN_AUTH_CLIENT_SECRET_POST.to_owned(),
-            ],
-            code_challenge_methods_supported: vec![
-                CODE_CHALLENGE_METHOD_S256.to_owned()
-            ],
-            claims_supported: vec!["sub".to_owned()],
-            ..Default::default()
-        };
-
-        let doc = provider.discovery().expect("seeded row maps to a document");
-        assert_eq!(doc.issuer, "http://127.0.0.1:30050");
-        assert_eq!(
-            doc.authorization_endpoint,
-            "http://127.0.0.1:30050/authorize"
-        );
-        assert_eq!(doc.token_endpoint, "http://127.0.0.1:30050/token");
-        assert_eq!(doc.jwks_uri, "http://127.0.0.1:30050/jwks");
-        assert_eq!(doc.scopes_supported, vec![SCOPE_OPENID.to_owned()]);
-    }
-
-    #[test]
-    fn discovery_is_none_for_a_row_without_discovery_columns() {
-        let stale = oidc_provider::OidcProvider {
-            id: "1".to_owned(),
-            name: SELF_PROVIDER_NAME.to_owned(),
-            issuer: "http://127.0.0.1:30050".to_owned(),
-            ..Default::default()
-        };
-        assert!(stale.discovery().is_none());
+    fn issuer_is_the_config_base_url() {
+        let doc = openid_configuration(&AppConfig::test_default());
+        assert_eq!(doc.issuer, AppConfig::test_default().base_url());
     }
 }

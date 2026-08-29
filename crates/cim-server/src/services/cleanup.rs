@@ -36,7 +36,6 @@ pub async fn purge_all(state: &AppState) -> Result<PurgeCounts> {
             pool, retention,
         )
         .await?,
-        sts_sessions: cim_storage::purge_expired_sts_sessions(pool).await?,
         refresh_tokens: cim_storage::purge_terminal_refresh_tokens(
             pool, retention,
         )
@@ -52,7 +51,6 @@ pub async fn purge_all(state: &AppState) -> Result<PurgeCounts> {
 pub struct PurgeCounts {
     pub auth_codes: u64,
     pub auth_requests: u64,
-    pub sts_sessions: u64,
     pub refresh_tokens: u64,
     pub login_attempts: u64,
 }
@@ -61,7 +59,6 @@ impl PurgeCounts {
     pub fn total(&self) -> u64 {
         self.auth_codes
             + self.auth_requests
-            + self.sts_sessions
             + self.refresh_tokens
             + self.login_attempts
     }
@@ -80,7 +77,6 @@ pub fn spawn_cleanup(state: AppState) {
                         info!(
                             auth_codes = counts.auth_codes,
                             auth_requests = counts.auth_requests,
-                            sts_sessions = counts.sts_sessions,
                             refresh_tokens = counts.refresh_tokens,
                             login_attempts = counts.login_attempts,
                             "cleanup pass purged expired rows"
@@ -103,11 +99,10 @@ mod tests {
         let counts = PurgeCounts {
             auth_codes: 1,
             auth_requests: 2,
-            sts_sessions: 3,
             refresh_tokens: 4,
             login_attempts: 5,
         };
-        assert_eq!(counts.total(), 15);
+        assert_eq!(counts.total(), 12);
     }
 
     #[test]

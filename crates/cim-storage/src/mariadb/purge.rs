@@ -44,20 +44,6 @@ pub async fn purge_expired_auth_requests(
     Ok(result.rows_affected())
 }
 
-/// Drop expired federation sessions (temporary STS credentials). The
-/// credential validation already rejects expired sessions at use time;
-/// this bounds the table.
-pub async fn purge_expired_sts_sessions(pool: &MySqlPool) -> Result<u64> {
-    let result = sqlx::query(
-        r#"DELETE FROM `sts_session`
-        WHERE `expiry` < UNIX_TIMESTAMP();"#,
-    )
-    .execute(pool)
-    .await
-    .map_err(errors::any)?;
-    Ok(result.rows_affected())
-}
-
 /// Drop refresh sessions in a terminal state (`revoked` via RFC 7009 /
 /// the session admin DELETE, or soft-deleted) that have been terminal
 /// for longer than `retention_secs`. Live sessions are never touched:

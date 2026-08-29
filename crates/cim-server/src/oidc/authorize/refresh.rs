@@ -4,9 +4,9 @@ use serde::Deserialize;
 use cim_slo::{errors, Result};
 use cim_storage::refresh_token;
 
-use crate::oidc::provider::valid_scope;
+use crate::oidc::authorize;
+use crate::oidc::authorize::valid_scope;
 use crate::oidc::store::{OIDCStore, OIDCStoreImpl};
-use crate::oidc::token;
 
 #[derive(Debug, Deserialize)]
 pub struct RefreshGrantOptions {
@@ -27,7 +27,7 @@ pub struct RefreshGrant<'a, T> {
 
 impl<T> RefreshGrant<'_, T>
 where
-    T: token::Token,
+    T: authorize::Token,
 {
     pub fn now(&self) -> DateTime<Utc> {
         Utc::now()
@@ -76,8 +76,8 @@ where
         &self,
         store: &dyn OIDCStore,
         opts: &RefreshGrantOptions,
-    ) -> Result<token::TokenResponse> {
-        let mut claim_refresh_token: token::ClaimRefreshToken =
+    ) -> Result<authorize::TokenResponse> {
+        let mut claim_refresh_token: authorize::ClaimRefreshToken =
             serde_json::from_str(&opts.refresh_token).map_err(errors::any)?;
         let mut refresh_token =
             store.get_refresh(&claim_refresh_token.refresh_id).await?;
@@ -120,7 +120,8 @@ where
 
         valid_scope(&scopes).await?;
 
-        let aud = crate::oidc::provider::audience_for(&refresh_token.client_id);
+        let aud =
+            crate::oidc::authorize::audience_for(&refresh_token.client_id);
         let claim = refresh_token.claim.clone();
         let identity = self
             .update_refresh_token(
@@ -132,7 +133,7 @@ where
         let refresh_token_value =
             serde_json::to_string(&claim_refresh_token).map_err(errors::any)?;
 
-        let mut base_claims = token::Claims {
+        let mut base_claims = authorize::Claims {
             claim: identity.claim,
             nonce: Some(refresh_token.nonce.clone()),
             aud,
@@ -148,7 +149,7 @@ where
 
         let _ = claim;
 
-        Ok(token::TokenResponse {
+        Ok(authorize::TokenResponse {
             access_token,
             token_type: "bearer".to_owned(),
             expires_in,
@@ -161,9 +162,9 @@ where
     async fn update_refresh_token(
         &self,
         store: &dyn OIDCStore,
-        claim_refresh_token: &mut token::ClaimRefreshToken,
+        claim_refresh_token: &mut authorize::ClaimRefreshToken,
         refresh_token: &mut refresh_token::RefreshToken,
-    ) -> Result<token::Claims> {
+    ) -> Result<authorize::Claims> {
         let claim = refresh_token.claim.clone();
         let now = self.now();
         let reused_allow =
@@ -217,21 +218,21 @@ where
             ));
         }
 
-        Ok(token::Claims {
+        Ok(authorize::Claims {
             claim,
             ..Default::default()
         })
     }
 }
 
-/// [`Grant`](crate::oidc::token::grant::Grant) adapter for the
+/// [`Grant`](crate::oidc::authorize::Grant) adapter for the
 /// refresh-token grant. The legacy `match` arm in
 /// `provider::token_handler` is gone; this adapter is what the
-/// [`GrantRegistry`](crate::oidc::token::grant::GrantRegistry) calls.
+/// [`GrantRegistry`](crate::oidc::authorize::GrantRegistry) calls.
 pub struct RefreshGrantHandler;
 
 #[async_trait::async_trait]
-impl crate::oidc::token::grant::Grant for RefreshGrantHandler {
+impl crate::oidc::authorize::Grant for RefreshGrantHandler {
     fn grant_type(&self) -> &'static str {
         crate::oidc::protocol::GRANT_TYPE_REFRESH_TOKEN
     }
@@ -241,10 +242,9 @@ impl crate::oidc::token::grant::Grant for RefreshGrantHandler {
         app: &crate::AppState,
         form: &[u8],
         _headers: &http::HeaderMap,
-    ) -> Result<crate::oidc::token::grant::GrantOutcome> {
+    ) -> Result<crate::oidc::authorize::TokenResponse> {
         let store: &dyn OIDCStore = &OIDCStoreImpl::new(app.clone());
-        let opts: RefreshGrantOptions =
-            crate::oidc::token::grant::decode(form)?;
+        let opts: RefreshGrantOptions = crate::oidc::authorize::decode(form)?;
         let grant = RefreshGrant {
             token_creator: &app.access_token,
             absolute_lifetime: chrono::Duration::seconds(
@@ -259,15 +259,15 @@ impl crate::oidc::token::grant::Grant for RefreshGrantHandler {
             rotate_refresh_tokens: app.config.rotate_refresh_tokens,
         };
         let resp = grant.grant(store, &opts).await?;
-        Ok(crate::oidc::token::grant::GrantOutcome::Token(resp))
+        Ok(resp)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oidc::authorize::{ClaimRefreshToken, Claims, Token};
     use crate::oidc::store::OIDCStore;
-    use crate::oidc::token::{ClaimRefreshToken, Claims, Token};
     use async_trait::async_trait;
     use cim_slo::Result as SloResult;
     use cim_storage::{authcode, authrequest, oidc_provider, refresh_token};

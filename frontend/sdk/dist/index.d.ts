@@ -8,5 +8,5 @@ export { SessionManager, MemorySessionStore } from './session.js';
 export type { SessionState, SessionStore, SessionOptions } from './session.js';
 export { TokenEndpoint, UserInfoEndpoint } from './tokens.js';
 export type { ClientCredentials, AuthorizationCodeGrantInput, RefreshGrantInput, } from './tokens.js';
-export { UsersResource, AccountsResource, GroupsResource, GroupUsersResource, ServiceAccountsResource, RolesResource, PoliciesResource, RolePolicyBindingsResource, RoleAssignmentsResource, OidcProvidersResource, RefreshTokensResource, StsSessionsResource, } from './resources.js';
+export { UsersResource, AccountsResource, GroupsResource, GroupUsersResource, ServiceAccountsResource, RolesResource, PoliciesResource, RolePolicyBindingsResource, RoleAssignmentsResource, OidcProvidersResource, RefreshTokensResource, } from './resources.js';
 export * from './types.js';

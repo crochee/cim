@@ -9,7 +9,7 @@ use cim_slo::{crypto::password, errors, Result};
 use cim_storage::service_account::ServiceAccount;
 use cim_storage::Interface;
 
-use crate::oidc::token::{self, Token};
+use crate::oidc::authorize::{self, Token};
 
 #[derive(Debug, Deserialize)]
 pub struct ClientCredentialsGrantOpts {
@@ -22,9 +22,12 @@ pub struct ClientCredentialsGrantOpts {
 /// OAuth2 client-credentials grant: mints a service-principal JWT for a
 /// service account. With the OAuth client registry retired, the
 /// `client_id`/`client_secret` pair authenticates a `service_account`
-/// — the same entity `/v1/internal/token` resolves. The token subject
-/// is the service account id (`client_id` claim set), so ABAC policies
-/// can target services exactly like users via direct policy bindings.
+/// — the machine-principal store the retired `/v1/internal/token`
+/// endpoint used to resolve. The token subject is the service account
+/// id (`client_id` claim set), so ABAC policies can target services
+/// exactly like users via direct policy bindings. TTL comes from
+/// [`crate::AppConfig::machine_token_ttl`] (15-30min per the IAM
+/// baseline).
 pub struct ClientCredentialsGrant<'a, T, S> {
     pub token_creator: &'a T,
     pub service_account_store: &'a S,
@@ -39,7 +42,8 @@ where
         &self,
         headers: &HeaderMap,
         opts: &ClientCredentialsGrantOpts,
-    ) -> Result<token::TokenResponse> {
+        ttl_sec: i64,
+    ) -> Result<authorize::TokenResponse> {
         let (id, secret) =
             resolve_credentials(headers, &opts.client_id, &opts.client_secret)?;
         let mut account = ServiceAccount {
@@ -53,7 +57,7 @@ where
         if !password::verify(&account.credential, &secret, "")? {
             return Err(errors::forbidden("invalid service credentials"));
         }
-        let claims = token::Claims {
+        let claims = authorize::Claims {
             claim: cim_storage::Claim {
                 sub: account.id.clone(),
                 ..Default::default()
@@ -63,9 +67,9 @@ where
             ..Default::default()
         };
         let (access_token, expires_in) =
-            self.token_creator.token(&claims).await?;
+            self.token_creator.token_with_ttl(&claims, ttl_sec).await?;
 
-        Ok(token::TokenResponse {
+        Ok(authorize::TokenResponse {
             access_token,
             token_type: "bearer".to_owned(),
             expires_in,
@@ -76,14 +80,14 @@ where
     }
 }
 
-/// [`Grant`](crate::oidc::token::grant::Grant) adapter for the
+/// [`Grant`](crate::oidc::authorize::Grant) adapter for the
 /// client-credentials grant. Audit is wired here so the operator
 /// log keeps the same shape it had when the dispatch was a `match`
 /// arm in the transport layer.
 pub struct ClientCredentialsGrantHandler;
 
 #[async_trait::async_trait]
-impl crate::oidc::token::grant::Grant for ClientCredentialsGrantHandler {
+impl crate::oidc::authorize::Grant for ClientCredentialsGrantHandler {
     fn grant_type(&self) -> &'static str {
         crate::oidc::protocol::GRANT_TYPE_CLIENT_CREDENTIALS
     }
@@ -93,14 +97,16 @@ impl crate::oidc::token::grant::Grant for ClientCredentialsGrantHandler {
         app: &crate::AppState,
         form: &[u8],
         headers: &http::HeaderMap,
-    ) -> Result<crate::oidc::token::grant::GrantOutcome> {
-        use crate::oidc::token::grant::decode;
+    ) -> Result<crate::oidc::authorize::TokenResponse> {
+        use crate::oidc::authorize::decode;
         let opts: ClientCredentialsGrantOpts = decode(form)?;
         let grant = ClientCredentialsGrant {
             token_creator: &app.access_token,
             service_account_store: &app.store.service_account,
         };
-        let result = grant.grant(headers, &opts).await;
+        let result = grant
+            .grant(headers, &opts, app.config.machine_token_ttl)
+            .await;
 
         // Audit: capture the presented client id (form field, or
         // the Basic header) and the resolved service-account id when
@@ -138,7 +144,7 @@ impl crate::oidc::token::grant::Grant for ClientCredentialsGrantHandler {
         )
         .await;
         let resp = result?;
-        Ok(crate::oidc::token::grant::GrantOutcome::Token(resp))
+        Ok(resp)
     }
 }
 

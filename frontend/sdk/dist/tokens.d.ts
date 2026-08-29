@@ -1,5 +1,5 @@
 import type { Http } from './http.js';
-import type { DiscoveryDocument, FederationCredentials, TokenResponse } from './types.js';
+import type { DiscoveryDocument, TokenResponse } from './types.js';
 export interface ClientCredentials {
     client_id: string;
     client_secret: string;
@@ -34,11 +34,11 @@ export declare class TokenEndpoint {
     clientCredentials(client: ClientCredentials): Promise<TokenResponse>;
     /**
      * RFC 7523 jwt-bearer federation (AssumeRoleWithOIDC): exchange an
-     * external IdP assertion for a session token + temporary AK/SK pair.
+     * external IdP assertion for a session token. The grant mints on
+     * the same `/token` envelope as every other grant — the response
+     * is a plain [`TokenResponse`].
      */
-    jwtBearer(assertion: string): Promise<FederationCredentials>;
-    /** Service-account machine token: POST /v1/internal/token. */
-    internalToken(client: ClientCredentials): Promise<TokenResponse>;
+    jwtBearer(assertion: string): Promise<TokenResponse>;
 }
 /** GET /userinfo — claims for the current bearer token. */
 export declare class UserInfoEndpoint {

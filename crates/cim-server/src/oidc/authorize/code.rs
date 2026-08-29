@@ -6,10 +6,10 @@ use sha2::{Digest, Sha256};
 use cim_slo::{errors, Result};
 use cim_storage::{refresh_token, Interface};
 
+use crate::oidc::authorize;
+use crate::oidc::authorize::Claims;
 use crate::oidc::protocol::{CODE_CHALLENGE_METHOD_S256, SCOPE_OFFLINE_ACCESS};
 use crate::oidc::store::{OIDCStore, OIDCStoreImpl};
-use crate::oidc::token;
-use crate::oidc::token::Claims;
 
 #[derive(Debug, Deserialize)]
 pub struct CodeGrantOptions {
@@ -25,7 +25,7 @@ pub struct CodeGrant<'a, T, R> {
 
 impl<T, R> CodeGrant<'_, T, R>
 where
-    T: token::Token,
+    T: authorize::Token,
     R: Interface<T = refresh_token::RefreshToken>,
 {
     /// `client_id` is the relying-party label the refresh session is
@@ -38,7 +38,7 @@ where
         store: &dyn OIDCStore,
         client_id: &str,
         opts: &CodeGrantOptions,
-    ) -> Result<token::TokenResponse> {
+    ) -> Result<authorize::TokenResponse> {
         if opts.code.is_empty() {
             return Err(errors::bad_request("code is empty"));
         }
@@ -91,7 +91,7 @@ where
         }
 
         let audience_str =
-            crate::oidc::provider::audience_for(&auth_code.client_id);
+            crate::oidc::authorize::audience_for(&auth_code.client_id);
 
         let base_claims = Claims {
             claim: auth_code.claim.clone(),
@@ -111,7 +111,7 @@ where
 
         let mut refresh_token_value = None;
         if auth_code.scopes.contains(&SCOPE_OFFLINE_ACCESS.to_owned()) {
-            let rt = token::RefreshTokenHandler {
+            let rt = authorize::RefreshTokenHandler {
                 refresh_token_store: self.refresh_token_store,
             };
             refresh_token_value = Some(
@@ -125,7 +125,7 @@ where
             );
         }
 
-        Ok(token::TokenResponse {
+        Ok(authorize::TokenResponse {
             access_token,
             token_type: "bearer".to_owned(),
             expires_in,
@@ -136,15 +136,15 @@ where
     }
 }
 
-/// [`Grant`](crate::oidc::token::grant::Grant) adapter — see
-/// [`crate::oidc::token::grant`] for the dispatcher. The handler
+/// [`Grant`](crate::oidc::authorize::Grant) adapter — see
+/// [`crate::oidc::authorize`] for the dispatcher. The handler
 /// holds the borrowed `AppState` handles and decodes the
 /// [`CodeGrantOptions`] itself; the trait impl is the bridge
 /// between the wire-level form and the existing [`CodeGrant`] logic.
 pub struct CodeGrantHandler;
 
 #[async_trait::async_trait]
-impl crate::oidc::token::grant::Grant for CodeGrantHandler {
+impl crate::oidc::authorize::Grant for CodeGrantHandler {
     fn grant_type(&self) -> &'static str {
         crate::oidc::protocol::GRANT_TYPE_AUTHORIZATION_CODE
     }
@@ -154,8 +154,8 @@ impl crate::oidc::token::grant::Grant for CodeGrantHandler {
         app: &crate::AppState,
         form: &[u8],
         _headers: &http::HeaderMap,
-    ) -> Result<crate::oidc::token::grant::GrantOutcome> {
-        let opts: CodeGrantOptions = crate::oidc::token::grant::decode(form)?;
+    ) -> Result<crate::oidc::authorize::TokenResponse> {
+        let opts: CodeGrantOptions = crate::oidc::authorize::decode(form)?;
         let store: &dyn OIDCStore = &OIDCStoreImpl::new(app.clone());
         let client_id = store.self_provider_id().await?;
         let grant = CodeGrant {
@@ -163,7 +163,7 @@ impl crate::oidc::token::grant::Grant for CodeGrantHandler {
             refresh_token_store: &app.store.refresh,
         };
         let resp = grant.grant(store, &client_id, &opts).await?;
-        Ok(crate::oidc::token::grant::GrantOutcome::Token(resp))
+        Ok(resp)
     }
 }
 
@@ -196,8 +196,8 @@ fn calculate_code_challenge(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oidc::authorize::Token;
     use crate::oidc::store::OIDCStore;
-    use crate::oidc::token::Token;
     use async_trait::async_trait;
     use cim_slo::Result as SloResult;
     use cim_storage::{

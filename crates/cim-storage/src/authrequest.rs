@@ -1,8 +1,6 @@
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 
-use crate::Claim;
-
 #[derive(Debug, Default, Deserialize, Serialize, Clone, utoipa::ToSchema)]
 pub struct AuthRequest {
     pub id: String,
@@ -14,9 +12,6 @@ pub struct AuthRequest {
     pub code_challenge_method: String,
     pub nonce: String,
     pub state: String,
-
-    #[serde(flatten)]
-    pub claim: Claim,
 
     pub expiry: i64,
 
@@ -35,7 +30,6 @@ impl PartialEq for AuthRequest {
             && self.code_challenge_method == other.code_challenge_method
             && self.nonce == other.nonce
             && self.state == other.state
-            && self.claim == other.claim
             && self.expiry == other.expiry
             && self.created_at == other.created_at
             && self.updated_at == other.updated_at

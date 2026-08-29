@@ -1,5 +1,5 @@
 import type { Http } from './http.js';
-import type { Account, AccountContent, AccountListParams, AuditEvent, AuditListParams, Created, Group, GroupContent, GroupListParams, GroupUser, GroupUserContent, GroupUserListParams, ListResult, OidcProvider, OidcProviderContent, OidcProviderListParams, Pagination, Policy, PolicyContent, PolicyListParams, RefreshTokenListParams, RefreshTokenSession, Role, RoleContent, RoleListParams, RolePolicyBinding, RolePolicyBindingContent, RolePolicyBindingListParams, RoleAssignment, RoleAssignmentContent, RoleAssignmentListParams, SecretRotation, ServiceAccount, ServiceAccountContent, ServiceAccountListParams, StsSession, StsSessionListParams, User, UserContent, UserListParams } from './types.js';
+import type { Account, AccountContent, AccountListParams, AuditEvent, AuditListParams, Created, Group, GroupContent, GroupListParams, GroupUser, GroupUserContent, GroupUserListParams, ListResult, OidcProvider, OidcProviderContent, OidcProviderListParams, Pagination, Policy, PolicyContent, PolicyListParams, RefreshTokenListParams, RefreshTokenSession, Role, RoleContent, RoleListParams, RolePolicyBinding, RolePolicyBindingContent, RolePolicyBindingListParams, RoleAssignment, RoleAssignmentContent, RoleAssignmentListParams, SecretRotation, ServiceAccount, ServiceAccountContent, ServiceAccountListParams, User, UserContent, UserListParams } from './types.js';
 /** CRUD over one REST collection under /apis/v1. */
 declare class CrudResource<T, C, L extends Pagination> {
     protected readonly http: Http;
@@ -62,14 +62,6 @@ export declare class RefreshTokensResource {
     constructor(http: Http);
     list(params?: RefreshTokenListParams): Promise<ListResult<RefreshTokenSession>>;
     get(id: string): Promise<RefreshTokenSession>;
-    remove(id: string): Promise<void>;
-}
-/** Federation STS sessions — list/get/revoke only. */
-export declare class StsSessionsResource {
-    private readonly http;
-    constructor(http: Http);
-    list(params?: StsSessionListParams): Promise<ListResult<StsSession>>;
-    get(id: string): Promise<StsSession>;
     remove(id: string): Promise<void>;
 }
 export {};

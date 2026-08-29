@@ -78,12 +78,14 @@ pub struct AppConfig {
     #[arg(default_value_t = 3600)]
     #[serde(default = "default_expiration")]
     pub sts_ttl: i64,
-    /// Internal service token TTL (seconds; 15-30min per the IAM
-    /// baseline).
+    /// Service / machine token TTL (seconds; 15-30min per the IAM
+    /// baseline). Applied by the `client_credentials` grant — the
+    /// unified machine-credential surface (`/v1/internal/token` was
+    /// retired).
     #[clap(long, env)]
     #[arg(default_value_t = 1800)]
     #[serde(default = "default_expiration")]
-    pub internal_token_ttl: i64,
+    pub machine_token_ttl: i64,
     /// Absolute lifetime for refresh tokens (seconds). 0 disables.
     /// Per the IAM baseline refresh tokens have an absolute ceiling of
     /// 7-30 days; default 7d.
@@ -261,7 +263,7 @@ impl AppConfig {
             public_base_url: None,
             expiration: default_expiration(),
             sts_ttl: default_expiration(),
-            internal_token_ttl: 1800,
+            machine_token_ttl: 1800,
             absolute_lifetime: default_absolute_lifetime(),
             valid_if_not_used_for: default_not_used(),
             reuse_interval: 0,

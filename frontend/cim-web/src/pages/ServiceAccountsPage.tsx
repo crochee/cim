@@ -53,7 +53,7 @@ function CredentialPanel({
           />
         </label>
         <span className="cim-form__hint">
-          Exchange it at POST /v1/internal/token (grant_type=client_credentials) for a
+          Exchange it at POST /token (grant_type=client_credentials) for a
           short-lived service token.
         </span>
       </div>

@@ -478,9 +478,7 @@ pub struct OidcProvider {
     pub account_id: Option<String>,
     pub name: String,
     pub issuer: String,
-    pub jwks_uri: String,
     pub audience: Option<String>,
-    pub attrs: Option<serde_json::Value>,
     pub created_at: NaiveDateTime,
     pub updated_at: NaiveDateTime,
 }
@@ -489,9 +487,6 @@ pub struct OidcProvider {
 pub struct OidcProviderContent {
     pub name: String,
     pub issuer: String,
-    /// Empty string = discover from the issuer.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub jwks_uri: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audience: Option<String>,
     /// Statements persisted as a regular `policy` row, bound to the
@@ -530,16 +525,6 @@ pub struct TokenResponse {
     pub id_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scopes: Option<Vec<String>>,
-}
-
-/// RFC 7523 jwt-bearer response (federation).
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct FederationCredentials {
-    pub access_token: String,
-    pub token_type: String,
-    pub expires_in: i64,
-    pub access_key_id: String,
-    pub secret_access_key: String,
 }
 
 /// Token restrictions carried by exchanged tokens.

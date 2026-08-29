@@ -1,10 +1,10 @@
 # cim
 
 Cloud identity & access management in one Rust binary: **tenant/user
-management**, **OIDC authentication**, **role + ABAC authorization**, and
-an **STS** (token service) covering human users, external federated
-workloads and internal microservices. No permanent keys anywhere: every
-caller finally presents a short-lived cim-issued credential.
+management**, **OIDC authentication**, **role + ABAC authorization**, and a
+**token service** covering human users, external federated workloads
+and service accounts. No permanent keys anywhere: every caller finally
+presents a short-lived cim-issued credential.
 
 The design follows the IAM baseline: a3s-style hierarchical tenant
 namespaces with downward-propagating policies, "RBAC as the skeleton,
@@ -18,18 +18,18 @@ crates/cim-server/src/
 ├── routes.rs         # router assembly, tracing/metrics middleware
 ├── auth.rs           # request identity extractors (Info/Auth)
 ├── api/              # HTTP controllers, grouped by domain
-│   ├── identity/     #   accounts, users, groups, service_accounts
-│   ├── authz/        #   policies, policy_roles, roles, role_assignments, check, audit
-│   └── sts/          #   sessions, oidc_providers, internal token
+│   ├── identity/     #   accounts, users, groups, service_accounts,
+│   │                 #   session admin, trusted OIDC providers
+│   └── authz/        #   policies, roles, role assignments, check, audit
 ├── oidc/             # the OIDC provider: flows, grants, keys
-│   ├── provider.rs   #   discovery/authorize/token/userinfo
-│   ├── end_user.rs   #   self login pages (/login, /callback)
-│   └── token/        #   code, refresh, password, exchange, client_credentials
+│   ├── provider/     #   discovery/authorize/token/userinfo/revoke/jwks
+│   ├── end_user/     #   self login pages (/login, /login/callback)
+│   └── authorize/    #   the five grants + token minting (tokenx)
 ├── services/         # domain logic (no HTTP)
-│   ├── bootstrap.rs  #   platform bootstrap
+│   ├── bootstrap.rs  #   platform bootstrap + self-provider registration
 │   ├── identity.rs   #   tenant provisioning
-│   ├── authorization.rs # the PDP: ABAC + STS restrictions
-│   ├── federation.rs #   AssumeRoleWithOIDC (RFC 7523)
+│   ├── authorization.rs # the PDP: ABAC + token restrictions
+│   ├── federation.rs #   RFC 7523 AssumeRoleWithOIDC
 │   └── audit.rs      #   audit emission
 ├── app.rs            # AppState + store wiring
 └── config.rs         # AppConfig
@@ -52,10 +52,10 @@ frontend/cim-web/     # management console (Vite + React 19 + TS), uses @cim/sdk
 | **ServiceAccount** | Machine identity; argon2-hashed secret with `credential_version`, rotated via PUT. |
 
 **Role discipline**: permissions attach to policies, policies attach to
-**roles** (`policy_role`), roles are assigned to principals
-(`role_assignment`: User / Group / ServiceAccount, with optional
-attribute `condition`). There is deliberately no API to bind a policy
-directly to a person — personnel changes never touch permission
+**roles** (`role_policy_binding`), roles are assigned to principals
+(`role_assignment`: User / Group / ServiceAccount / OidcProvider, with
+optional attribute `condition`). There is deliberately no API to bind a
+policy directly to a person — personnel changes never touch permission
 definitions.
 
 ## Authorization (PDP)
@@ -76,21 +76,21 @@ caller-supplied values. Default deny; explicit `Deny` overrides.
 ## Authentication scenarios
 
 1. **Humans** — OIDC authorization code + PKCE (mandatory), refresh
-   token with rotation, or the password grant. The password grant
-   requires a confidential OAuth client (RFC 6749 §4.3, OAuth 2.1
-   §4.3); `client_secret_post` and `client_secret_basic` both accepted.
+   token with rotation, or the password grant on the in-process
+   `/login` page. The OAuth client registry is retired: human grants
+   authenticate the user alone.
 2. **External workloads** (CI/CD, cross-cloud) — RFC 7523 JWT bearer:
    `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=<jwt>`
    cim discovers the provider's JWKS (5-minute cache), verifies
    `iss`/`aud`/`exp`/signature, evaluates the provider's **trust
    policy** (statements over the assertion claims) and returns a
-   session token **plus a temporary AccessKeyId/SecretAccessKey** pair
-   bound to the mapped role (`sts_session` records each issuance).
+   short-lived session JWT bound to the mapped role — the same
+   `/token` envelope as every other grant, nothing stored.
    Pipelines keep zero long-lived secrets.
-3. **Internal microservices** — `POST /v1/internal/token`
-   (client_credentials): service accounts exchange id + secret for a
-   15-30-minute JWT whose subject resolves through role assignments
-   like any principal.
+3. **Service accounts** — `POST /token` with
+   `grant_type=client_credentials`: service accounts exchange id +
+   secret for a 15-30-minute JWT whose subject resolves through role
+   assignments like any principal.
 
 ## Token lifecycle
 
@@ -98,8 +98,8 @@ caller-supplied values. Default deny; explicit `Deny` overrides.
 | :--- | :-- | :--- |
 | Access token (JWT) | `expiration` 1h | carries `jti`, `iss`, `aud`, subject, optional restrictions/roles |
 | Refresh token | 7-30d (rotation knobs) | offline sessions, revocable |
-| STS session token + AK/SK | `sts_ttl` 1h (1-12h) | federation only |
-| Internal service token | `internal_token_ttl` 30min | service accounts |
+| Federation session JWT | `sts_ttl` 1h (1-12h) | jwt-bearer grant; nothing stored |
+| Machine token | `machine_token_ttl` 30min | client_credentials grant |
 
 All refresh tokens carry a `revoked_at` column; revocation lives on
 the refresh-token row itself — `DELETE /apis/v1/refresh_tokens/{id}`
@@ -108,8 +108,8 @@ grant rejects revoked rows. Access tokens are short-lived JWTs with no
 server-side kill switch and die at their own expiry. The OAuth client
 registry is retired: human grants (password / refresh / authorization
 code) authenticate the user alone, machine credentials authenticate a
-`service_account` (client_credentials grant and `/v1/internal/token`),
-and the console/CLI log in with the bootstrap user id + password.
+`service_account` (the client_credentials grant), and the console/CLI
+log in with the bootstrap user id + password.
 
 ## Audit
 
@@ -125,15 +125,11 @@ docker run -d --name cim-mariadb -e MARIADB_ROOT_PASSWORD=root123 \
   -e MARIADB_DATABASE=cim -p 3306:3306 mariadb:11
 cargo run -p cim-server -- -c server.example.toml   # edit database_url
 
-# bootstrap the platform. The response is the ONLY chance to capture the
-# console's OAuth client pair (`client_id` + `client_secret`); save them
-# somewhere safe — open http://localhost:30050/ and paste them into the
-# required "Console client" fields. The password grant is confidential-
-# client-only, so the form rejects login without both halves, and the
-# credentials are NOT remembered across browser sessions: each admin
-# sign-in re-enters them so the secret never lives in the browser.
+# bootstrap the platform. The response is the ONLY chance to capture
+# the platform admin's user id (`USER_ID`); save it — the console/CLI
+# log in with that id + password.
 curl -X POST :30050/apis/v1/users -d '{"desc":"admin","password":"AdminPassword12345"}'
-#   { "id": "<USER_ID>", "client_id": "<CID>", "client_secret": "<CSEC>" }
+#   { "id": "<USER_ID>" }
 
 # tenant + admin in one call
 curl -X POST :30050/apis/v1/accounts -H "Authorization: Bearer $T" \
@@ -141,10 +137,10 @@ curl -X POST :30050/apis/v1/accounts -H "Authorization: Bearer $T" \
 # grant a developer a read-only role
 curl -X POST :30050/apis/v1/roles        -H "Authorization: Bearer $T" -d '{"name":"reader","desc":"ro"}'
 curl -X POST :30050/apis/v1/policies     -H "Authorization: Bearer $T" -d '{"desc":"read","version":"v1","statement":[{"effect":"Allow","subjects":["<.+>"],"actions":["get","list"],"resources":["<crn:iam:user.*>"]}]}'
-curl -X POST :30050/apis/v1/policy_roles -H "Authorization: Bearer $T" -d '{"policy_id":P,"role_id":R}'
+curl -X POST :30050/apis/v1/role_policy_bindings -H "Authorization: Bearer $T" -d '{"policy_id":P,"role_id":R}'
 curl -X POST :30050/apis/v1/role_assignments -H "Authorization: Bearer $T" -d '{"role_id":R,"principal_type":"User","principal_id":U}'
-# service-to-service credential
-curl -u $SA_ID:$SA_SECRET -X POST :30050/v1/internal/token -d grant_type=client_credentials
+# service-to-service credential (client_credentials grant on /token)
+curl -X POST :30050/token -u $SA_ID:$SA_SECRET -d grant_type=client_credentials
 # federate a CI pipeline
 curl -X POST :30050/token -d 'grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=<external-jwt>'
 ```
@@ -153,8 +149,8 @@ curl -X POST :30050/token -d 'grant_type=urn:ietf:params:oauth:grant-type:jwt-be
 
 **`frontend/sdk/` — `@cim/sdk` (TypeScript)** powers the console and any TS/JS
 service: typed entities for every resource, the token-grant set
-(refresh, client-credentials, RFC 7523 jwt-bearer, internal service
-tokens), and a `SessionManager` with single-flight refresh and a
+(refresh, client-credentials, RFC 7523 jwt-bearer, authorization
+code), and a `SessionManager` with single-flight refresh and a
 401 → refresh → replay transport hook. Sessions come from the browser
 login (authorization_code, PKCE) or a service-account credential.
 
@@ -177,10 +173,10 @@ terminal. Sessions persist in `~/.cim/config.toml` (0600); env vars
 `CIM_SERVER`, `CIM_CLIENT_ID`, `CIM_CLIENT_SECRET` override.
 
 ```sh
-cim token internal --client-id ID --client-secret SECRET  # machine session
+cim token client-credentials --client-id ID --client-secret SECRET  # machine session
 cim accounts create --data '{"name":"acme","desc":"Acme","admin":{...}}'
 cim users ls --filter account_id=42        # tables, or --json
-cim attach <policy-id> <role-id>           # policy → role
+cim bind <role-id> <policy-id>             # role → policy
 cim assign <role-id> <principal-id> --type User
 cim rotate <sa-id> --data @sa.json         # new secret printed once
 cim authz check crn:iam:user:42 get
@@ -220,7 +216,8 @@ the JSON 404 envelope).
   that swap local.
 - **MFA (TOTP/WebAuthn)**: deferred. Needs enrollment UX and a
   WebAuthn decision; the auth flow already has the hook points
-  (connector callbacks, login page).
+  (the login page and the provider-row dispatch in
+  `end_user/callback.rs`).
 - **KMS envelope encryption for client secrets**: deployment-level;
   secrets are argon2-hashed at rest today.
 - **HTTPS/TLS 1.3**: terminated at the ingress (chart/nginx) in front

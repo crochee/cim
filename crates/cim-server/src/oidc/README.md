@@ -26,32 +26,25 @@ authorize.rs::auth_handler
 GET /login                          ← end_user/page.rs
   │  - 写 cim_oidc_state SameSite cookie
   │  - 渲染 password.html,cim 行 + 外部 IdP 行作为 radio
+  │  - 表单固定 POST 到 cim 的 /login/callback(CALLBACK_PATH 常量,
+  │    不随所选行改变;callback 按 provider 行本地校验或转发给外部 IdP)
   ▼
 
 POST /login/callback               ← end_user/callback.rs
   │  - CSRF: form.state == cim_oidc_state cookie
-  │  - 按 chosen provider_id 分支:
+  │  - auth_req.client_id 选定 provider 行:
+  │      · self 'cim' 行 → 本地 password::authenticate (CIM-006 时序对齐)
+  │      · 外部行 → password grant 打到该行 token endpoint,响应透传
+  ▼
+Identity { claim: Claim{sub, opts}, account_id }
   │
-  ├── name == "cim"                 → SelfPassword
-  │     │
-  │     │  password::authenticate   (CIM-006: 三路失败共享 dummy_verify)
-  │     ▼
-  │     Identity { claim: Claim{sub, opts}, account_id }
-  │     │
-  │     ▼
-  │   complete_pending_request
-  │     - auth_req.claim = claim    (回写 authrequest)
-  │     - send_code → authcode 表落单次 code,删除 authrequest
-  │     ▼
-  │   302 <redirect_uri>?code=...&state=...
+  ▼
+complete_pending_request
+  - send_code:claim 直接盖到 authcode 行,删除 authrequest(不写回 authrequest)
+  ▼
+302 <redirect_uri>?code=...&state=...
   │
-  └── 其他 oidc_provider 行          → external_provider_redirect
-        │
-        ▼
-      302 chosen.login_callback_uri?state=...
-      (外部 IdP 自行完成认证,最终把 code+state 送回 cim /token)
-                  │
-                  ▼
+  ▼
 POST /token  grant_type=authorization_code
   │  - code_verifier 走 PKCE S256
   │  - CodeGrant::grant:
@@ -65,13 +58,16 @@ POST /token  grant_type=authorization_code
 
 1. **从 `/authorize` 开始**:入口就是 [`provider/authorize.rs`](../cim-server/src/oidc/provider/authorize.rs) 的
    `auth_handler`,落 `authrequest` 行后 302 到 `/login`。
-2. **login callback uri 内外两路**:外路由 [`end_user/callback.rs::external_provider_redirect`](../cim-server/src/oidc/end_user/callback.rs#L222-L259)
-   跳转 `chosen.login_callback_uri`;内路由 cim self 行
-   [`SelfPassword`](../cim-server/src/oidc/end_user/callback.rs#L133-L217) 在本进程内完成密码校验。
+2. **login callback 按 provider 行分派**:登录页表单固定 POST 到
+   [`end_user/callback.rs`](../cim-server/src/oidc/end_user/callback.rs)
+   的 `login_callback`(CALLBACK_PATH 常量)。`auth_req.client_id` 选定
+   provider 行:[`login_self_password`](../cim-server/src/oidc/end_user/callback.rs)
+   对 self 'cim' 行在本进程校验密码(CIM-006),对外部行则把凭据打到该
+   行 token endpoint(`grant_type=password`)并验 `id_token`。
 3. **共同逻辑 = 验证密码得到 `/token` 输入和 claim**:两条路最终都把
    `claim { sub, opts }` 落到 `authcode.claim` 上,`/token` 端的 `code +
    verifier + redirect_uri` + 内嵌 claim 是同形的输入——`CodeGrant::grant`
-   ([`token/code.rs`](../cim-server/src/oidc/token/code.rs#L38-L130)) 对"code 是谁 mint 的"毫不知情。
+   ([`authorize/code.rs`](../cim-server/src/oidc/authorize/code.rs#L38-L130)) 对"code 是谁 mint 的"毫不知情。
 
 ## 二、模块对照表
 
@@ -80,25 +76,25 @@ POST /token  grant_type=authorization_code
 | [`protocol.rs`](../cim-server/src/oidc/protocol.rs) | 词汇表:paths / scopes / grant_types / PKCE methods / signing algs / token-endpoint auth methods | `AUTHORIZE_PATH`、`TOKEN_PATH`、`SCOPE_*`、`GRANT_TYPE_*` |
 | [`mod.rs`](../cim-server/src/oidc/mod.rs) | 树根 + 顶层文档;声明 `end_user / protocol / provider / store / token` | `pub use protocol::SELF_PROVIDER_NAME` |
 | `provider/` | OP HTTP 表面 | `new_router()` 把 6 个端点绑到同一 `Router` |
-| `provider/authorize.rs` | `/authorize` 端点:解析、PKCE 校验、落 `authrequest`、302 到 `/login` | `AuthRequest`、`AuthRequestState`、`parse_auth_request`、`complete_pending_request`、`send_code` |
-| `provider/discovery.rs` | `/.well-known/openid-configuration` | `openid_configuration()` |
+| `provider/authorize.rs` | `/authorize` 端点:解析、PKCE 校验、落 `authrequest`、302 到 `/login` | `AuthRequest`、`AuthRequestState`、`parse_auth_request` |
+| `provider/discovery.rs` | `/.well-known/openid-configuration`,从 server config 实时派生,不落库 | `openid_configuration()`、`OpenIDConfiguration` |
 | `provider/jwks.rs` | `/jwks` | `jwk_handler()` |
 | `provider/token_handler.rs` | `/token`:解 `grant_type`,派发到 `GrantRegistry::standard()` | `token_handler()` |
 | `provider/userinfo.rs` | `/userinfo`(bearer access_token → claim) | — |
 | `provider/revoke.rs` | `/revoke`(RFC 7009) | — |
-| `provider/mod.rs` | `new_router()`、`valid_scope()`、`audience_for()` | — |
+| `provider/mod.rs` | `new_router()`(OP 六端点单 router) | — |
 | `end_user/` | RP-侧 EU 浏览器登录 | `LOGIN_PATH`、`CALLBACK_PATH`、`STATE_COOKIE_NAME`、`LoginForm` |
 | `end_user/page.rs` | `GET /login` 渲染 `password.html`、落 SameSite cookie | `password_login_html()` |
-| `end_user/callback.rs` | `POST /login/callback` 收口:按 provider 行派发 `Authenticator` | `login_callback()` + `SelfPassword`/`External` + 内嵌 `password::authenticate` |
+| `end_user/callback.rs` | `POST /login/callback` 收口:按所选 provider 行分派——self 'cim' 行本地密码 grant,外部行转发到其 token endpoint | `login_callback()` + `login_self_password` + 内嵌 `password::authenticate` |
 | `end_user/mod.rs` | `GET /login`（页面）+ `POST /login/callback`（cim 内部 login callback）两条路由 | `LOGIN_PATH`、`CALLBACK_PATH`、`new_router()` |
 | `store.rs` | `OIDCStore` facade + `OIDCStoreImpl`(AppState-backed) | — |
-| `token/` | grant 派发与三件套 mint | `GrantRegistry` / `Claims` / `TokenResponse` / `RefreshTokenHandler` |
-| `token/grant.rs` | `Grant` trait + `GrantRegistry::standard()` 派发 4 个 grant;`jwt_bearer` 子模块包装 `services::federation` | `Grant`、`GrantRegistry`、`GrantOutcome` |
-| `token/code.rs` | `authorization_code` grant;PKCE → at_hash → 单次删除 | `CodeGrant`、`CodeGrantHandler` |
-| `token/refresh.rs` | `refresh_token` grant | — |
-| `token/client_credentials.rs` | `client_credentials` grant(服务主体) | — |
-| `token/tokenx.rs` | `AccessToken` 实现 `Token` trait;`Restriction`(a3s STS);`Claims` 字段定义 | `AccessToken`、`Claims`、`Restriction` |
-| `token/mod.rs` | `Token` trait、`TokenResponse`、`RefreshTokenHandler` | `pub use tokenx::AccessToken` |
+| `authorize/` | grant 派发与三件套 mint | `GrantRegistry` / `Claims` / `TokenResponse` / `RefreshTokenHandler` |
+| `authorize/mod.rs` | `Grant` trait + `GrantRegistry::standard()` 派发 5 个 grant;`jwt_bearer` 在 `authorize/jwt_bearer.rs` 内敛整个 AssumeRoleWithOIDC 流程 | `Grant`、`GrantRegistry`、`decode()` |
+| `authorize/code.rs` | `authorization_code` grant;PKCE → at_hash → 单次删除 | `CodeGrant`、`CodeGrantHandler` |
+| `authorize/refresh.rs` | `refresh_token` grant | — |
+| `authorize/client_credentials.rs` | `client_credentials` grant(服务主体) | — |
+| [`tokenx.rs`](../cim-server/src/oidc/tokenx.rs) | `AccessToken` 实现 `Token` trait(签名 + 验证,TTL 缓存 key 行) | `AccessToken`、`JwkKey` |
+| `authorize/jwt_bearer.rs` | RFC 7523 jwt-bearer grant;Discovery/JWKS 查找自包含在本模块(供 EU 密码转发复用) | `JwtBearerGrantHandler` |
 
 ## 三、关键不变量
 
@@ -111,7 +107,7 @@ POST /token  grant_type=authorization_code
 - **PKCE 全链强制 S256**:`authorize` 拒绝 plain + 空 challenge;`token`
   再校一次 `S256(verifier) == stored challenge`。见
   [`provider/authorize.rs`](../cim-server/src/oidc/provider/authorize.rs#L207-L228)
-  与 [`token/code.rs`](../cim-server/src/oidc/token/code.rs#L58-L75)。
+  与 [`authorize/code.rs`](../cim-server/src/oidc/authorize/code.rs#L58-L75)。
 - **`client_id` 必须是 self 'cim' 行**(id 或 name 二选一)。其他 client
   已被注册表退役,见
   [`provider/authorize.rs`](../cim-server/src/oidc/provider/authorize.rs#L230-L237)。
@@ -122,7 +118,7 @@ POST /token  grant_type=authorization_code
   `GET /login` 打到 replica A、`POST /login/callback` 打到 replica B
   也能完成流程。`cim-server` 因此是水平可扩展的无状态工作负载:
   协议状态全部在 MariaDB,签名/验签路径经进程内 TTL 缓存读 `key` 行
-  (unknown-`kid` 触发强制重读,见 `token/tokenx.rs`),self provider
+  (unknown-`kid` 触发强制重读,见 `tokenx.rs`),self provider
   id 同理短 TTL 缓存(见 `app.rs`)。
 - **CSRF 双闸**:`state` 同时走 cookie(`cim_oidc_state`,`HttpOnly + Secure
   + SameSite=Lax + path=/login`)和表单隐藏域;任何一边对不上就在
@@ -137,109 +133,84 @@ POST /token  grant_type=authorization_code
   以原子 `consume_auth_code`(`DELETE … WHERE id=?` + 校验影响行数)抢占
   单次权 —— 多副本并发兑同一 code 时 InnoDB 行锁保证只有一个副本拿到
   `true`,输家直接 `invalid_grant`,不存在读-删窗口下的双兑(RFC 6749
-  §4.1.2)。见 [`token/code.rs`](../cim-server/src/oidc/token/code.rs)。
+  §4.1.2)。见 [`authorize/code.rs`](../cim-server/src/oidc/authorize/code.rs)。
 - **refresh token 轮换带 CAS**:`update_refresh_token` 的写盘走
   `rotate_refresh`(`UPDATE … WHERE token = 旧值 AND revoked_at IS NULL
   AND deleted = 0` + 影响行数校验)。两个副本并发刷新同一 token 时只有
   赢家落盘,输家触发整族吊销 —— 不会像裸 `REPLACE` 那样同一会话发出去
   两个新值(OAuth 2.1 BCP §4.14.2 / §4.14.3)。见
-  [`token/refresh.rs`](../cim-server/src/oidc/token/refresh.rs)。
+  [`authorize/refresh.rs`](../cim-server/src/oidc/authorize/refresh.rs)。
 - **`at_hash` 仅在 id_token 上**:`S256(access_token) → 左 128bit →
   base64url`,符合 OIDC Core §3.1.3.7 / RFC 7519 §3.1.6。见
-  [`token/code.rs`](../cim-server/src/oidc/token/code.rs#L91-L98) 与
-  [`token/code.rs::at_hash_for`](../cim-server/src/oidc/token/code.rs#L169-L172)。
+  [`authorize/code.rs`](../cim-server/src/oidc/authorize/code.rs#L91-L98) 与
+  [`authorize/code.rs::at_hash_for`](../cim-server/src/oidc/authorize/code.rs#L169-L172)。
 - **audience = self provider id**:`audience_for(client_id)` 在 client
   registry 退役后只剩 self provider id。见
-  [`provider/mod.rs`](../cim-server/src/oidc/provider/mod.rs#L105-L111)。
+  [`authorize/mod.rs`](../cim-server/src/oidc/authorize/mod.rs#L62-L73)。
 - **`/token` 响应强制 `Cache-Control: no-store` + `Pragma: no-cache`**。见
   [`provider/token_handler.rs`](../cim-server/src/oidc/provider/token_handler.rs#L26-L27,L45-L47)。
 - **4 个 grant 注册在单点**:`authorization_code` / `refresh_token` /
   `client_credentials` / `urn:ietf:params:oauth:grant-type:jwt-bearer`,
   新增 grant = 新增一个 `Grant` impl + 插进 `GrantRegistry::standard()`。
-  见 [`token/grant.rs`](../cim-server/src/oidc/token/grant.rs#L93-L105)。
+  见 [`authorize/mod.rs`](../cim-server/src/oidc/authorize/mod.rs#L104-L157)。
 
 ## 四、`/token` grant 派发表
 
 | `grant_type` | 实现位置 | 输入 | 响应形状 |
 |---|---|---|---|
-| `authorization_code` | [`token/code.rs::CodeGrantHandler`](../cim-server/src/oidc/token/code.rs#L138-L165) | `code`, `redirect_uri`, `code_verifier` | `TokenResponse`(access + id + 可选 refresh) |
-| `refresh_token` | [`token/refresh.rs`](../cim-server/src/oidc/token/refresh.rs) | `refresh_token` | `TokenResponse` |
-| `client_credentials` | [`token/client_credentials.rs`](../cim-server/src/oidc/token/client_credentials.rs) | `client_id`, `client_secret` | `TokenResponse` |
-| `urn:ietf:params:oauth:grant-type:jwt-bearer` | [`token/grant.rs::jwt_bearer`](../cim-server/src/oidc/token/grant.rs#L145-L188) | RFC 7523 `assertion` | `GrantOutcome::Federation`(STS: 临时 AK/SK + session JWT) |
+| `authorization_code` | [`authorize/code.rs::CodeGrantHandler`](../cim-server/src/oidc/authorize/code.rs#L138-L165) | `code`, `redirect_uri`, `code_verifier` | `TokenResponse`(access + id + 可选 refresh) |
+| `refresh_token` | [`authorize/refresh.rs`](../cim-server/src/oidc/authorize/refresh.rs) | `refresh_token` | `TokenResponse` |
+| `client_credentials` | [`authorize/client_credentials.rs`](../cim-server/src/oidc/authorize/client_credentials.rs) | `client_id`, `client_secret` | `TokenResponse` |
+| `password` | [`authorize/password.rs`](../cim-server/src/oidc/authorize/password.rs) | `username`, `password`, `scope`, `nonce?` | `TokenResponse`(先验 scope → 本地验密码 → 按 code grant 样式 mint,nonce 回显到 id_token) |
+| `urn:ietf:params:oauth:grant-type:jwt-bearer` | [`authorize/jwt_bearer.rs`](../cim-server/src/oidc/authorize/jwt_bearer.rs) | RFC 7523 `assertion` | `TokenResponse`(session JWT;不落 `sts_session` 行) |
 
-`/token` 的 HTTP 层只做"解 form、查 `GrantRegistry`、按 `GrantOutcome`
-变体选 JSON 信封"三件事,见
+`/token` 的 HTTP 层只做"解 form、查 `GrantRegistry`、序列化
+`TokenResponse`"三件事,见
 [`provider/token_handler.rs`](../cim-server/src/oidc/provider/token_handler.rs#L29-L49)。
 
 ## 五、cim 与外部 IdP 的对称结构
 
-`oidc_provider` 表的每一行都描述一个 IdP,**包括 cim 自己**。差别只在
-callback 处的一跳:
+`oidc_provider` 表的每一行都描述一个 IdP,**包括 cim 自己**。登录页把
+它们渲染为 radio,表单**固定 POST 到 cim 自己的 `/login/callback`**
+(`CALLBACK_PATH` 常量);radio 的 `provider_id` 选定哪一行来认证
+(缺省回退 `auth_req.client_id`):
 
-- **self 行**(`name == "cim"`):`SelfPassword` 在本进程跑密码 grant,
-  直接得到 `claim` 并 mint `authcode`。
-- **外部行**:POST `/login` 立刻 302 到该行的 `login_callback_uri`,把
-  `state` 透传;IdP 完成后用 `code+state` 回到 cim 的 `/token`。`/token`
-  端不区分内外——只看 `code_verifier` 能否验回 `authcode.code_challenge`。
-  即便外部 IdP 完成了密码/认证,**`claim` 仍要落到 `authcode.claim` 上**,
-  这就是原帖所说的"共同逻辑"。
+- **self 行**(`name == "cim"`):`login_self_password` 在本进程跑本地
+  密码 grant(CIM-006 时序对齐),直接得到 `claim` 并 mint `authcode`。
+- **外部行**:`login_self_password` 把用户名/密码以 `grant_type=password`
+  打到该行的 token endpoint(从 issuer well-known 实时发现,行内不存储
+  端点;见 `authorize/jwt_bearer.rs` 的 `provider_metadata` 缓存),把 IdP
+  的 token 响应原样透传给浏览器,并删除 pending `authrequest` —— cim
+  不为联邦密码登录 mint authcode。
 
 ## 六、"共同逻辑"的工程落点
 
-原帖把内/外两条 callback 的"共同逻辑"概括为"验证密码得到 `/token`
-接口的输入和 claim 信息"。这个共同逻辑现在抽成了
+原帖把内/外两条登录路的"共同逻辑"概括为"验证密码得到 `/token` 接口
+的输入和 claim 信息"。内外两路如今已经分化,这条逻辑收在
 [`end_user/callback.rs`](../cim-server/src/oidc/end_user/callback.rs)
-里的 `Authenticator` trait——文件私有、单方法:
+的 `login_callback` 里,按 `auth_req.client_id` 选定的 provider 行
+分派:
 
-```rust
-#[async_trait::async_trait]
-trait Authenticator: Send + Sync {
-    async fn login_redirect(
-        &self,
-        app: &AppState,
-        jar: &CookieJar,
-        form: &LoginForm,
-        chosen: &oidc_provider::OidcProvider,
-        auth_req: &authrequest::AuthRequest,
-        store: &OIDCStoreImpl,
-        client_ip: IpAddr,
-    ) -> Result<Response>;
-}
-```
+- `login_self_password`(self 'cim' 行):
+  [`password::authenticate`](../cim-server/src/oidc/end_user/callback.rs)
+  (CIM-006 时序对齐)→ audit → `complete_pending_request`(透传
+  `auth_req`)→ `send_code` 把 `claim` 直接盖到单次 `authcode` 行
+  (不写回 `authrequest`,认证发生在 auth code)→ 302
+  `redirect_uri?code=…&state=…`
+- `authenticate_external_password`(外部行):把用户名/密码以
+  `grant_type=password` 打到该行 token endpoint,把 IdP 的 token
+  响应原样透传给浏览器,并删除 pending `authrequest`——cim 不为
+  联邦密码登录 mint authcode。
 
-两个 impl 就是两条 callback 路:
+`login_callback`(POST `/login/callback` 的 handler)一气呵成:CSRF cookie
+比对 + 加载 `authrequest` + 调用 `login_self_password` + 统一清 cookie;
+`login_self_password` 负责产生响应(包括各自失败路径)。
 
-- `SelfPassword`(self 行):`password::authenticate`(CIM-006 时序对
-  齐)→ audit → `complete_pending_request` 把 `claim` 盖到 `authrequest`
-  → `send_code` 落单次 `authcode` → 302 `redirect_uri?code=…&state=…`
-- `External`(其他行):把 `state` 拼到该行的 `login_callback_uri` 后
-  302 转发,凭据不在本地受理
-
-`login_callback`(POST `/login/callback` 的 handler)只做"CSRF cookie
-比对 + 加载 `authrequest` + 解析 provider 行 + 选 authenticator + 统一
-清 cookie",把"产生响应"(包括各自失败路径)委托给 trait impl——
-`pick_authenticator` 按 `chosen.name == SELF_PROVIDER_NAME` 二选一。
-
-两条路共享的实质契约是三条:
-
-1. **入口都是 `LoginForm` + `AuthRequest`**:`/authorize` 写 `authrequest`
-   行,登录页拿到同一行;两支都用 `state` 作为 lookup key。
-2. **出口都是 `authcode` 行**:`complete_pending_request` 不在乎调用方是
-   cim 还是外部 IdP——只要把 `claim` 盖到 `auth_req.claim` 上,再调
-   `send_code`,就有 `authcode` 行落库。外部 IdP 那条路则由 IdP 自己的
-   流程把 `code+state` 送回 `/token`,`/token` 端同样按 `authcode.claim`
-   装填 Claims。
-3. **`claim { sub, opts }` 是最终交付物**:不论是 cim 自己跑
-   [`password::authenticate`](../cim-server/src/oidc/end_user/callback.rs)
-   拿到 `Claim { sub: user.id, opts: user.claim }`,还是外部 IdP 完成认
-   证后由 cim 在 `/token` 端读回,**`claim` 必须落到 `authcode.claim`
-   上**,才能在 `CodeGrant::grant` 里被原封塞进 id_token / access_token
-   claims。
-
-也就是说,"共同逻辑"既是**事实上的等价**(三条契约),也是**接口上的
-统一**(`Authenticator` 单方法 trait);新增第三种登录方式(例如 LDAP
-行、WebAuthn 行)时,加一个 impl + 在 `pick_authenticator` 里加一个判
-别分支即可,`login_callback` 本体不动。
+self 行的"共同逻辑"即:**`claim { sub, opts }` 是最终交付物**——认证后
+把 `claim` 交给 `send_code` 盖到单次 `authcode` 行,`/token` 端的
+`CodeGrant::grant` 原封把它塞进 id_token / access_token claims。
+本地登录方式(例如 LDAP 行、WebAuthn 行)若要在本进程跑,在
+`login_self_password` 旁加一路即可,`login_callback` 本体不动。
 
 ## 七、改动前的最小阅读路径
 
@@ -248,9 +219,9 @@ trait Authenticator: Send + Sync {
    redirect_uri / scope / response_type / nonce)。
 2. [`end_user/callback.rs`](../cim-server/src/oidc/end_user/callback.rs)
    —— login callback 的所有硬约束(CSRF / cookie / 失败时序对齐)。
-3. [`token/code.rs`](../cim-server/src/oidc/token/code.rs)
+3. [`authorize/code.rs`](../cim-server/src/oidc/authorize/code.rs)
    —— `/token` 颁发三件套的精确顺序(PKCE → at_hash → 单次删除)。
-4. [`token/grant.rs`](../cim-server/src/oidc/token/grant.rs)
+4. [`authorize/mod.rs`](../cim-server/src/oidc/authorize/mod.rs)
    —— `GrantRegistry` 是新 grant 的唯一注册点。
 5. [`store.rs`](../cim-server/src/oidc/store.rs)
    —— `OIDCStore` 是 OP 与 storage 之间的唯一窄缝。
@@ -258,7 +229,7 @@ trait Authenticator: Send + Sync {
 ## 八、多副本高可用 (HA) 姿态
 
 cim-server 是**无状态**的:所有协议状态(auth_request / auth_code /
-refresh_token / sts_session / key)都在 MariaDB,副本只持有可重建的
+refresh_token / key)都在 MariaDB,副本只持有可重建的
 进程内缓存(远端 IdP JWKS 网络缓存、策略正则);审计事件同步写库,
 无进程内队列,因此
 **直接加副本是可行的**——但"能跑"和"高可用"之间还有四道闸:

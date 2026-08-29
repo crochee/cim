@@ -33,7 +33,7 @@ pub struct JsonWebKeySet {
 /// Strip the private half from a JWK key, returning the public half.
 /// Pure data transformation — used both by signing-key provisioning
 /// (here, to derive the public row from the generated private row) and
-/// by [`crate::oidc::token::tokenx`] tests.
+/// by [`crate::oidc::tokenx`] tests.
 pub fn jwk_to_public(key: Box<jwk::Key>) -> Result<Box<jwk::Key>> {
     if !key.is_private() {
         return Ok(key);
@@ -182,7 +182,7 @@ where
 /// One rotation-loop wake: rotate when due (CAS-guarded, only one
 /// replica can win) and refresh the observability gauge. The mint and
 /// verify paths read through a TTL cache; the unknown-`kid` reload
-/// fallback in [`crate::oidc::token::tokenx`] covers the window until
+/// fallback in [`crate::oidc::tokenx`] covers the window until
 /// the cache converges on the rotated row.
 async fn sync_keys(state: &AppState) -> Result<()> {
     let (_, next_rotation) = rotate_if_due(&state.store.key).await?;
@@ -198,7 +198,7 @@ async fn sync_keys(state: &AppState) -> Result<()> {
 /// [`cim_storage::KeysImpl::rotate_if_next_rotation`]); the loser
 /// simply skips. Each replica's mint/verify cache converges on the
 /// rotated row within one TTL; the unknown-`kid` fallback in
-/// [`crate::oidc::token::tokenx`] reloads it on the spot.
+/// [`crate::oidc::tokenx`] reloads it on the spot.
 pub fn spawn_key_rotation(state: AppState) {
     tokio::spawn(async move {
         loop {

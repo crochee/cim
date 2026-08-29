@@ -4,7 +4,7 @@ use cim_pim::{Matcher, Pim, Request};
 use cim_slo::{errors, Result};
 use cim_storage::{policy::StatementStore, Interface};
 
-use crate::oidc::token::Claims;
+use crate::oidc::authorize::Claims;
 use crate::AppState;
 
 /// Single authorization entry point: ABAC policy evaluation (scoped by

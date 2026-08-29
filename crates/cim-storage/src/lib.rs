@@ -18,7 +18,6 @@ pub mod role;
 pub mod role_assignment;
 pub mod role_policy_binding;
 pub mod service_account;
-pub mod sts_session;
 pub mod user;
 
 use async_trait::async_trait;

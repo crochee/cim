@@ -19,10 +19,10 @@ use cim_storage::refresh_token::RefreshToken;
 use cim_storage::Interface;
 
 use crate::error::Result;
+use crate::oidc::authorize::ClaimRefreshToken;
 use crate::oidc::protocol::{
     REVOKE_HINT_ACCESS_TOKEN, REVOKE_HINT_REFRESH_TOKEN,
 };
-use crate::oidc::token::ClaimRefreshToken;
 use crate::AppState;
 
 #[derive(Debug, serde::Deserialize)]

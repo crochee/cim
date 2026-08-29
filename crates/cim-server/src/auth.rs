@@ -12,30 +12,11 @@ use cim_slo::{errors, Result};
 use cim_storage::{user::User, Interface};
 
 use crate::{
-    oidc::token::Claims,
+    oidc::authorize::Claims,
     services::authorization,
     valid::{ClientIp, Host},
     AppState,
 };
-
-/// Extract `client_id:client_secret` from an `Authorization: Basic`
-/// header (RFC 6749 §2.3.1 client_secret_basic).
-pub(crate) fn basic_credentials(
-    headers: &http::HeaderMap,
-) -> Option<(String, String)> {
-    use base64::engine::Engine;
-
-    let value = headers.get(http::header::AUTHORIZATION)?.to_str().ok()?;
-    let rest = value.strip_prefix("Basic ")?;
-    let decoded = String::from_utf8(
-        base64::engine::general_purpose::STANDARD
-            .decode(rest)
-            .ok()?,
-    )
-    .ok()?;
-    let (id, secret) = decoded.split_once(':')?;
-    Some((id.to_owned(), secret.to_owned()))
-}
 
 /// Authenticated identity of a request, extracted from the Bearer token.
 /// The subject is either a user or an OAuth client (service principal).

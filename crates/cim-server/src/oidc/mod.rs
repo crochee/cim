@@ -3,7 +3,7 @@
 //! The OP protocol — discovery, authorization code + PKCE, token
 //! grants, userinfo — lives in [`provider`]; the browser-facing
 //! end-user login ("relying party" side) lives in [`end_user`];
-//! access/refresh/id-token issuance lives in [`token`].
+//! access/refresh/id-token issuance lives in [`authorize`].
 //!
 //! cim is itself an OIDC provider. The OAuth2 client registry was
 //! retired: the only relying party is cim's own console/CLI, whose
@@ -39,7 +39,7 @@
 //! RP-shape of the in-process login (PKCE, single-use auth codes,
 //! OIDC `nonce`, `at_hash` on id_tokens, SameSite state cookie on
 //! `/login`) is the same one any external RP sees. The single
-//! [`token::grant::GrantRegistry`] dispatch is how the four grants
+//! [`authorize::GrantRegistry`] dispatch is how the four grants
 //! share the same transport — new grants register an impl, not a
 //! handler.
 //!
@@ -48,11 +48,13 @@
 //! Replace the [`end_user`] module: the OP only talks to it through
 //! [`end_user::LOGIN_PATH`] and the
 //! [`provider::authorize::AuthRequestState`] contract. Federation
-//! providers (those `oidc_provider` rows whose `login_callback_uri`
-//! differs from the self 'cim' row) go through `/authorize` → the
-//! in-process `/login` page → `POST /login/callback`, which 302s to
-//! the chosen row's `login_callback_uri` — there is no separate
-//! external-IdP login page in this crate.
+//! providers (the `oidc_provider` rows whose `name` differs from the
+//! self 'cim' row) are listed on the in-process `/login` page, and the
+//! form always posts to cim's own `POST /login/callback`
+//! ([`end_user::CALLBACK_PATH`]); the pending request's `client_id`
+//! picks the authenticating row — self 'cim' runs the local password
+//! grant, external rows forward the credentials to their token
+//! endpoint (discovered live from the issuer, never stored).
 //!
 //! # Out of scope (for now)
 //!
@@ -66,13 +68,14 @@
 //! - **Backchannel logout (OIDC Core §5)** — only front-channel
 //!   `end_session` is supported today.
 
+pub mod authorize;
 pub mod end_user;
 pub mod protocol;
 pub mod provider;
 pub(crate) mod store;
-pub mod token;
+pub mod tokenx;
 
 // Re-export the canonical self-provider name so every consumer in the
-// tree (and outside it — `services::bootstrap`, `services::federation`,
-// `api::sts::oidc_providers`) imports from a single place.
+// tree (and outside it — `services::bootstrap`,
+// `api::authz::oidc_providers`) imports from a single place.
 pub use protocol::SELF_PROVIDER_NAME;

@@ -4,10 +4,9 @@ use cim_storage::{
     key::{Keys, VerificationKey},
     oidc_provider, user, Interface, List, Pagination,
 };
+use rand::distr::SampleString;
 use tracing::info;
 
-use crate::oidc::end_user::CALLBACK_PATH;
-use crate::oidc::provider::openid_configuration;
 use crate::oidc::SELF_PROVIDER_NAME;
 use crate::services::key;
 use crate::AppState;
@@ -65,13 +64,11 @@ where
 /// Register cim's own provider row (name = 'cim') at server startup,
 /// and ensure the OIDC signing key exists.
 ///
-/// cim is itself an OIDC provider: its discovery metadata (every
-/// `OpenIDConfiguration` field — endpoints and supported capability
-/// lists) is stored as first-class columns and `attrs` holds the full
-/// well-known JSON (built by [`openid_configuration`], the same
-/// function the `/.well-known/openid-configuration` endpoint serves) —
-/// so the discovery endpoint, the end-user login page
-/// (`oidc/end_user.rs`) and the stored record can never drift.
+/// cim is itself an OIDC provider. The row stores only what is not
+/// derivable: the `issuer` and the RP `client_secret`. The OP's own
+/// discovery document is composed from the server config at request
+/// time (`crate::oidc::provider::discovery`), so nothing about the
+/// endpoints or capability lists is persisted.
 /// Idempotent: an existing row is left untouched, so restarts are
 /// no-ops and a pre-provisioned row survives.
 ///
@@ -98,48 +95,23 @@ pub async fn register_self_provider(app: &AppState) -> Result<()> {
         )
         .await?;
     if providers.data.is_empty() {
-        let config = openid_configuration(&app.config);
         let id = next_id().map_err(errors::any)?;
+        // A fresh client secret so the self row is a complete
+        // confidential client record. Everything else the row could
+        // carry (endpoints, capability lists) is served from the
+        // issuer's well-known document — composed from the config, not
+        // stored.
+        let client_secret =
+            rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 40);
         app.store
             .oidc_provider
             .put(&oidc_provider::OidcProvider {
                 id: id.to_string(),
-                account_id: None,
                 name: SELF_PROVIDER_NAME.to_string(),
-                issuer: config.issuer.clone(),
-                jwks_uri: config.jwks_uri.clone(),
+                issuer: app.config.base_url(),
                 audience: None,
-                // The self 'cim' row's `login_callback_uri` is the
-                // in-process login callback — the same endpoint the
-                // login form posts to when the user picks this row.
-                // External provider rows carry their IdP-side
-                // authorize / callback URL in the same column, so
-                // the column has a single, uniform meaning: "the
-                // URL the login flow hands the browser to when this
-                // row is picked".
-                login_callback_uri: CALLBACK_PATH.to_string(),
                 client_id: None,
-                authorization_endpoint: config.authorization_endpoint.clone(),
-                token_endpoint: config.token_endpoint.clone(),
-                userinfo_endpoint: config.userinfo_endpoint.clone(),
-                revocation_endpoint: config.revocation_endpoint.clone(),
-                id_token_signing_alg_values_supported: config
-                    .id_token_signing_alg_values_supported
-                    .clone(),
-                grant_types_supported: config.grant_types_supported.clone(),
-                subject_types_supported: config.subject_types_supported.clone(),
-                response_types_supported: config
-                    .response_types_supported
-                    .clone(),
-                scopes_supported: config.scopes_supported.clone(),
-                token_endpoint_auth_methods_supported: config
-                    .token_endpoint_auth_methods_supported
-                    .clone(),
-                code_challenge_methods_supported: config
-                    .code_challenge_methods_supported
-                    .clone(),
-                claims_supported: config.claims_supported.clone(),
-                attrs: Some(serde_json::to_value(config).map_err(errors::any)?),
+                client_secret: Some(client_secret),
                 ..Default::default()
             })
             .await?;

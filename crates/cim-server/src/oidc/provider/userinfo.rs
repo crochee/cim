@@ -8,8 +8,8 @@ use axum_extra::{
 use serde::Serialize;
 
 use crate::error::Result;
+use crate::oidc::authorize::Claims;
 use crate::oidc::store::OIDCStore;
-use crate::oidc::token::Claims;
 use crate::AppState;
 
 /// Whitelisted userinfo payload. Returning the full [`Claims`] shape

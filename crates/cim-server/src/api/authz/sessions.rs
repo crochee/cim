@@ -1,7 +1,11 @@
-//! Session & token admin surface: live refresh-token sessions (human
-//! logins) and STS federation sessions (temporary AK/SK credentials).
-//! Both are read + revoke only — minting happens exclusively through
-//! the `/token` and jwt-bearer grant endpoints, never here.
+//! Login session admin surface: live refresh-token sessions (human
+//! logins). Read + revoke only — minting happens exclusively through
+//! the `/token` grants, never here.
+//!
+//! Federation sessions are not stored anymore: the jwt-bearer grant
+//! mints the session JWT on the same `/token` surface as every other
+//! grant and keeps no session row, so there is no STS session table
+//! to administer — federation logins are visible on the audit trail.
 //!
 //! Session administration is platform-level security operations (rows
 //! span every tenant and refresh rows carry live credential material):
@@ -20,7 +24,6 @@ use crate::error::Result;
 use cim_slo::errors;
 use cim_storage::{
     refresh_token::{ListParams as RefreshList, RefreshToken},
-    sts_session::{ListParams as StsList, StsSession},
     Interface,
 };
 
@@ -33,11 +36,6 @@ use crate::{
 
 pub fn new_router(state: AppState) -> Router {
     Router::new()
-        .route("/sts_sessions", get(list_sts_session))
-        .route(
-            "/sts_sessions/{id}",
-            get(get_sts_session).delete(delete_sts_session),
-        )
         .route("/refresh_tokens", get(list_refresh_token))
         .route(
             "/refresh_tokens/{id}",
@@ -59,57 +57,6 @@ async fn require_platform(info: &mut Info, app: &AppState) -> Result<()> {
         .into());
     }
     Ok(())
-}
-
-async fn list_sts_session(
-    mut info: Info,
-    app: AppState,
-    Valid(opts): Valid<StsList>,
-) -> Result<Response> {
-    require_platform(&mut info, &app).await?;
-    let mut list = cim_storage::List::default();
-    app.store.sts_session.list(&opts, &mut list).await?;
-    Ok(Json(list).into_response())
-}
-
-async fn get_sts_session(
-    mut info: Info,
-    app: AppState,
-    ValidPath(id): ValidPath<String>,
-) -> Result<Json<StsSession>> {
-    require_platform(&mut info, &app).await?;
-    let mut result = StsSession {
-        id: id.clone(),
-        ..Default::default()
-    };
-    app.store.sts_session.get(&mut result).await?;
-    Ok(result.into())
-}
-
-/// Revokes a federation session: the soft delete removes the AK/SK
-/// record, so the credential fails its next validation.
-async fn delete_sts_session(
-    mut info: Info,
-    app: AppState,
-    ValidPath(id): ValidPath<String>,
-) -> Result<StatusCode> {
-    require_platform(&mut info, &app).await?;
-    let result = StsSession {
-        id: id.clone(),
-        ..Default::default()
-    };
-    app.store.sts_session.delete(&result).await?;
-    crate::services::audit::record(
-        &app,
-        "admin",
-        "sts_session.revoke",
-        &info.subject,
-        None,
-        None,
-        Some(serde_json::json!({ "id": id })),
-    )
-    .await;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn list_refresh_token(

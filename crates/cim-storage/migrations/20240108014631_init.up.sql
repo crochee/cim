@@ -2,7 +2,10 @@
 --
 -- This single migration replaces the previous five-step sequence
 -- (init / account_sts / role_discipline_sts / group_user_unsigned /
--- role_assignment_principal_unsigned). It captures the lessons from the
+-- role_assignment_principal_unsigned) and the three follow-up
+-- migrations that tightened it (drop oidc discovery columns, drop
+-- `login_callback_uri`, drop `sts_session`) — their effects are folded
+-- straight into the tables below. It captures the lessons from the
 -- new design blueprint (RFC 6749 + 7523 + OIDC Core, RBAC + ABAC):
 --
 --   * every new tenant (`account`) bootstraps in one transaction
@@ -24,12 +27,28 @@
 --     grouped in the final section below. Token revocation lives on
 --     the refresh token itself (`revoked_at`), not a jti deny list:
 --     access tokens die at their own short expiry.
+--   * The discovery-derived `oidc_provider` columns (endpoint URLs,
+--     supported capability lists, `attrs`) are gone: the self 'cim'
+--     row's discovery document is composed from the server config on
+--     the fly (`crate::oidc::provider::discovery`), external providers
+--     are discovered live from their issuer well-known document
+--     (`crates/cim-server/src/oidc/authorize/jwt_bearer.rs`). The stored row
+--     carries only the `issuer` plus the RP `client_id`/`client_secret`
+--     an external IdP needs. `login_callback_uri` is likewise gone —
+--     external rows forward credentials to the token endpoint
+--     discovered live, and the self row always posts in-process.
+--   * The federation temporary-credential session table
+--     (`sts_session`) is gone: RFC 7523 jwt-bearer issues the session
+--     JWT directly on the `/token` surface, storing nothing.
 --
 -- The two follow-up migrations that previously tightened the schema
 -- (role_assignment.account_id NOT NULL, group_user.account_id +
 -- idx_account_deleted) are folded directly into the tables below:
 -- `role_assignment.account_id` and `group_user.account_id` are
 -- authoritative and NOT NULL from creation.
+--
+-- The HA-hardening migration (the replica-safe `login_attempt`
+-- rate-limit table) is folded in as section 12 below.
 --
 -- All ids are snowflake-keyed `BIGINT UNSIGNED` to match the Rust
 -- decoders. Soft-delete uses a non-zero `deleted` flag; `idx_deleted`
@@ -236,41 +255,22 @@ CREATE TABLE `role_policy_binding` (
 --   startup (see `services::bootstrap::register_self_provider`).
 --   `name` is a global unique key.
 --
---   The self row's OP discovery metadata (endpoints + supported
---   capability lists, mirroring `OpenIDConfiguration` in
---   `oidc/provider/discovery.rs`) is stored first-class so the
---   `/.well-known/openid-configuration` endpoint serves it straight
---   from the record; `attrs` keeps the full discovery JSON alongside.
---   `login_callback_uri` / `client_id` let an external row act as the
---   browser-login EU: when the user picks the row on the in-process
---   `/login` page, the form's POST handler 302s the browser to
---   `login_callback_uri` (the IdP's authorize / callback endpoint)
---   instead of running the in-process password grant.
---   The end-user login page (end_user.rs) reads this row when
---   rendering. The self row is never bound to a role, so federation
---   resolution skips it by name.
+--   The self row's OP discovery metadata is not stored: the
+--   `/.well-known/openid-configuration` endpoint composes it from the
+--   server config on the fly (`oidc/provider/discovery.rs`), external
+--   providers are discovered live from their issuer well-known
+--   document (`oidc/authorize/jwt_bearer.rs`). The stored row carries only
+--   the `issuer` plus the RP credentials (`client_id`/`client_secret`)
+--   cim holds at an external IdP. The self row is never bound to a
+--   role, so federation resolution skips it by name.
 CREATE TABLE `oidc_provider` (
     `id` BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'oidc provider id',
     `account_id` BIGINT(20) UNSIGNED NULL COMMENT 'owning account (NULL = platform)',
     `name` VARCHAR(255) NOT NULL COMMENT 'provider name (self row: cim)',
     `issuer` VARCHAR(255) NOT NULL COMMENT 'issuer (iss); for the self row this is the OP discovery issuer',
-    `jwks_uri` VARCHAR(255) NULL DEFAULT NULL COMMENT 'override; default from discovery',
     `audience` VARCHAR(255) NULL DEFAULT NULL COMMENT 'expected aud of assertions',
-    `login_callback_uri` VARCHAR(2048) NOT NULL DEFAULT '' COMMENT 'login callback URI for the browser-login EU; the `/login` POST handler 302s the browser here when the user picks this row',
     `client_id` VARCHAR(255) NULL DEFAULT NULL COMMENT 'cim relying-party client id registered at the external IdP',
-    `authorization_endpoint` VARCHAR(2048) NULL DEFAULT NULL COMMENT 'OP authorization endpoint (self row)',
-    `token_endpoint` VARCHAR(2048) NULL DEFAULT NULL COMMENT 'OP token endpoint (self row)',
-    `userinfo_endpoint` VARCHAR(2048) NULL DEFAULT NULL COMMENT 'OP userinfo endpoint (self row)',
-    `revocation_endpoint` VARCHAR(2048) NULL DEFAULT NULL COMMENT 'OP revocation endpoint (self row)',
-    `id_token_signing_alg_values_supported` LONGTEXT NULL COMMENT 'supported id token signing algs (JSON array)' CHECK (`id_token_signing_alg_values_supported` IS NULL OR json_valid(`id_token_signing_alg_values_supported`)),
-    `grant_types_supported` LONGTEXT NULL COMMENT 'supported grant types (JSON array)' CHECK (`grant_types_supported` IS NULL OR json_valid(`grant_types_supported`)),
-    `subject_types_supported` LONGTEXT NULL COMMENT 'supported subject types (JSON array)' CHECK (`subject_types_supported` IS NULL OR json_valid(`subject_types_supported`)),
-    `response_types_supported` LONGTEXT NULL COMMENT 'supported response types (JSON array)' CHECK (`response_types_supported` IS NULL OR json_valid(`response_types_supported`)),
-    `scopes_supported` LONGTEXT NULL COMMENT 'supported scopes (JSON array)' CHECK (`scopes_supported` IS NULL OR json_valid(`scopes_supported`)),
-    `token_endpoint_auth_methods_supported` LONGTEXT NULL COMMENT 'supported token endpoint auth methods (JSON array)' CHECK (`token_endpoint_auth_methods_supported` IS NULL OR json_valid(`token_endpoint_auth_methods_supported`)),
-    `code_challenge_methods_supported` LONGTEXT NULL COMMENT 'supported PKCE code challenge methods (JSON array)' CHECK (`code_challenge_methods_supported` IS NULL OR json_valid(`code_challenge_methods_supported`)),
-    `claims_supported` LONGTEXT NULL COMMENT 'supported claims (JSON array)' CHECK (`claims_supported` IS NULL OR json_valid(`claims_supported`)),
-    `attrs` LONGTEXT NULL COMMENT 'extra attributes (JSON)' CHECK (`attrs` IS NULL OR json_valid(`attrs`)),
+    `client_secret` VARCHAR(255) NULL DEFAULT NULL COMMENT 'cim relying-party client secret registered at the external IdP (never derivable from discovery)',
     `deleted` BIGINT(20) UNSIGNED NOT NULL DEFAULT '0' COMMENT 'soft delete flag',
     `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT 'create time',
     `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT 'update time',
@@ -280,26 +280,7 @@ CREATE TABLE `oidc_provider` (
     INDEX `idx_deleted` (`deleted`) USING BTREE
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = 'trusted external OIDC provider + self provider';
 
--- 10. STS session (federation temporary credential) ------------------
-CREATE TABLE `sts_session` (
-    `id` BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'sts session id',
-    `account_id` BIGINT(20) UNSIGNED NULL COMMENT 'tenant the credentials act in',
-    `provider_id` BIGINT(20) UNSIGNED NULL COMMENT 'issuing oidc provider (NULL for direct exchanges)',
-    `role_id` BIGINT(20) UNSIGNED NULL COMMENT 'role the session acts through',
-    `subject` VARCHAR(255) NOT NULL COMMENT 'external subject (sub claim)',
-    `access_key_id` VARCHAR(64) NOT NULL COMMENT 'temporary AccessKeyId',
-    `secret_hash` TEXT NOT NULL COMMENT 'argon2 hash of the SecretAccessKey (envelope)',
-    `expiry` BIGINT(20) NOT NULL COMMENT 'unix seconds',
-    `deleted` BIGINT(20) UNSIGNED NOT NULL DEFAULT '0' COMMENT 'soft delete flag',
-    `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT 'create time',
-    `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT 'update time',
-    `deleted_at` DATETIME(3) NULL DEFAULT NULL COMMENT 'delete time',
-    PRIMARY KEY (`id`),
-    UNIQUE `idx_access_key_id_deleted` (`access_key_id`, `deleted`) USING BTREE,
-    INDEX `idx_deleted` (`deleted`) USING BTREE
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = 'STS temporary credential session';
-
--- 11. Audit trail (write-once) ---------------------------------------
+-- 10. Audit trail (write-once) ---------------------------------------
 CREATE TABLE `audit_event` (
     `id` BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'audit event id',
     `account_id` BIGINT(20) UNSIGNED NULL COMMENT 'tenant context when known',
@@ -314,7 +295,7 @@ CREATE TABLE `audit_event` (
     INDEX `idx_subject_created` (`subject`, `created_at`) USING BTREE
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = 'audit trail (append only)';
 
--- 12. cim as an OIDC provider (self-OP protocol storage) --------------
+-- 11. cim as an OIDC provider (self-OP protocol storage) --------------
 --   cim is itself an OIDC provider: the console/CLI log in through
 --   the OP surface (`/authorize` -> `/login` -> `/callback` -> /token)
 --   and the password / refresh grants. The tables below are the
@@ -325,9 +306,12 @@ CREATE TABLE `audit_event` (
 --   access tokens carry no server-side kill switch and die at their
 --   short expiry.
 
--- 12.1 auth_request: one row per pending /authorize request. Its
+-- 11.1 auth_request: one row per pending /authorize request. Its
 --   `client_id` names the relying party — after the client registry
---   was retired that is the self provider id (name = 'cim').
+--   was retired that is the self provider id (name = 'cim'). The
+--   authenticated identity is not stamped here — authentication
+--   happens when the /callback finalizer mints the auth_code, so
+--   `claim` lives on `auth_code` (11.2), not on the pending request.
 CREATE TABLE `auth_request` (
     `id` CHAR(36) NOT NULL COMMENT 'auth_request ID',
     `client_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'self oidc provider id (relying party)',
@@ -338,15 +322,21 @@ CREATE TABLE `auth_request` (
     `code_challenge_method` TEXT NOT NULL DEFAULT '',
     `nonce` TEXT NOT NULL,
     `state` VARCHAR(4096),
-    `claim` LONGTEXT NOT NULL CHECK (json_valid(`claim`)),
     `expiry` BIGINT(20) NOT NULL,
     `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT 'create time',
     `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT 'update time',
     `deleted_at` DATETIME(3) NULL DEFAULT NULL COMMENT 'delete time',
-    PRIMARY KEY (`id`)
+    PRIMARY KEY (`id`),
+    -- The login callback loads the pending request by `state` on every
+    -- POST /login/callback; `/authorize` validates state <= 255 chars,
+    -- so a 255-char prefix index serves the equality lookup (and stays
+    -- inside InnoDB's 3072-byte key limit). `expiry` drives the hourly
+    -- purge of expired requests.
+    INDEX `idx_state` (`state`(255)) USING BTREE,
+    INDEX `idx_expiry` (`expiry`) USING BTREE
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = 'self-OP auth_request info';
 
--- 12.2 auth_code: single-use authorization codes minted by the
+-- 11.2 auth_code: single-use authorization codes minted by the
 --   /callback finalizer and consumed by the authorization_code grant.
 --   `client_id` is the same self provider id as the parent
 --   auth_request.
@@ -363,10 +353,12 @@ CREATE TABLE `auth_code` (
     `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT 'create time',
     `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT 'update time',
     `deleted_at` DATETIME(3) NULL DEFAULT NULL COMMENT 'delete time',
-    PRIMARY KEY (`id`)
+    PRIMARY KEY (`id`),
+    -- Drives the hourly purge of expired (never redeemed) codes.
+    INDEX `idx_expiry` (`expiry`) USING BTREE
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = 'self-OP auth_code info';
 
--- 12.3 refresh_token: rotating refresh credentials. `revoked_at`
+-- 11.3 refresh_token: rotating refresh credentials. `revoked_at`
 --   non-NULL means the session was revoked (RFC 7009 /revoke or the
 --   session admin DELETE) — the refresh grant rejects such rows.
 --   `client_id` is the self provider id, matching the offline session
@@ -386,10 +378,14 @@ CREATE TABLE `refresh_token` (
     `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT 'update time',
     `deleted_at` DATETIME(3) NULL DEFAULT NULL COMMENT 'delete time',
     PRIMARY KEY (`id`),
+    -- Session admin lists refresh sessions per relying party
+    -- (`client_id`, `deleted`); the CAS rotate/revoke/get all key on
+    -- the id primary key, so only the list needs this.
+    INDEX `idx_client_deleted` (`client_id`, `deleted`) USING BTREE,
     INDEX `idx_deleted` (`deleted`) USING BTREE
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = 'self-OP refresh_token info';
 
--- 12.4 key: the OP signing keys. The active signing key is read from
+-- 11.4 key: the OP signing keys. The active signing key is read from
 --   this row on every issuance; cim-ops owns the writes (rotation),
 --   the server only reads.
 CREATE TABLE `key` (
@@ -405,3 +401,20 @@ CREATE TABLE `key` (
     PRIMARY KEY (`id`),
     INDEX `idx_deleted` (`deleted`) USING BTREE
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = 'self-OP signing keys';
+
+-- 12. Replica-safe login rate limiter (HA hardening) ----------------
+--   One row per (rate-limit subject, fixed window). The `(subject,
+--   window_start)` primary key makes the counter update atomic under
+--   the InnoDB row lock, so every replica shares one aggregate
+--   allowance (an in-process counter would multiply the budget by the
+--   replica count). Windows are bounded by the server's
+--   `login_rate_window_secs` config; the server's cleanup loop purges
+--   stale windows.
+CREATE TABLE `login_attempt` (
+    `subject` VARCHAR(255) NOT NULL COMMENT 'rate-limit key: normalized username + client ip',
+    `window_start` BIGINT(20) NOT NULL COMMENT 'fixed window start (unix seconds)',
+    `count` BIGINT(20) UNSIGNED NOT NULL DEFAULT '0' COMMENT 'attempts recorded in this window',
+    `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT 'create time',
+    `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT 'update time',
+    PRIMARY KEY (`subject`, `window_start`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = 'replica-safe fixed-window login rate limiter';

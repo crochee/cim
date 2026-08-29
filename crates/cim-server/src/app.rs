@@ -10,7 +10,7 @@ use tracing::info;
 
 use cim_pim::{Pim, Regexp};
 
-use crate::{cache::TtlCache, oidc::token::AccessToken, AppConfig};
+use crate::{cache::TtlCache, oidc::tokenx::AccessToken, AppConfig};
 
 /// How long the self provider id stays cached in-process before a
 /// re-read. The OIDC mint and verify paths both resolve it from the
@@ -26,7 +26,7 @@ pub struct App {
     /// hold their own clones; this one answers readiness queries.
     pub pool: MySqlPool,
     /// Signs and verifies access tokens from the shared `Keys` row,
-    /// through a TTL cache (see [`crate::oidc::token::tokenx`]) with an
+    /// through a TTL cache (see [`crate::oidc::tokenx`]) with an
     /// unknown-`kid` reload fallback, so a rotation by any replica is
     /// visible within one cache TTL (see
     /// [`crate::services::key::spawn_key_rotation`]).
@@ -113,9 +113,8 @@ pub struct Store {
     pub role: cim_storage::RoleImpl,
     pub role_assignment: cim_storage::RoleAssignmentImpl,
 
-    // sts / audit
+    // federation / audit
     pub oidc_provider: cim_storage::OidcProviderImpl,
-    pub sts_session: cim_storage::StsSessionImpl,
     pub audit: cim_storage::AuditEventImpl,
     /// Replica-shared login rate limiter (fixed window, MariaDB
     /// rows). Every replica enforces the same aggregate allowance.
@@ -159,7 +158,6 @@ impl Store {
         );
 
         let oidc_provider = cim_storage::OidcProviderImpl::new(pool.clone());
-        let sts_session = cim_storage::StsSessionImpl::new(pool.clone());
         let audit = cim_storage::AuditEventImpl::with_replica(pool.clone(), ro);
         let login_attempt = cim_storage::LoginAttemptImpl::new(pool.clone());
 
@@ -178,7 +176,6 @@ impl Store {
             role,
             role_assignment,
             oidc_provider,
-            sts_session,
             audit,
             login_attempt,
             key,

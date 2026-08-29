@@ -1,6 +1,5 @@
 use async_trait::async_trait;
-use sqlx::mysql::MySqlRow;
-use sqlx::{types::Json, MySqlPool, Row};
+use sqlx::{MySqlPool, Row};
 
 use cim_slo::{errors, Result};
 
@@ -8,25 +7,6 @@ use crate::{
     oidc_provider::{ListParams, OidcProvider},
     Interface, List,
 };
-
-/// Decode a NULL-able column as its empty default: the discovery
-/// columns are nullable in storage while the model is non-optional, so
-/// a NULL row maps to the empty value instead of erroring.
-fn decode_str(row: &MySqlRow, column: &str) -> Result<String> {
-    Ok(row
-        .try_get::<Option<String>, _>(column)
-        .map_err(errors::any)?
-        .unwrap_or_default())
-}
-
-/// Like [`decode_str`], for the JSON-array discovery columns.
-fn decode_str_list(row: &MySqlRow, column: &str) -> Result<Vec<String>> {
-    Ok(row
-        .try_get::<Option<Json<Vec<String>>>, _>(column)
-        .map_err(errors::any)?
-        .map(|v| v.0)
-        .unwrap_or_default())
-}
 
 #[derive(Clone, Debug)]
 pub struct OidcProviderImpl {
@@ -58,30 +38,16 @@ impl Interface for OidcProviderImpl {
         };
         sqlx::query(
             r#"REPLACE INTO `oidc_provider`
-            (`id`,`account_id`,`name`,`issuer`,`jwks_uri`,`audience`,`login_callback_uri`,`client_id`,`authorization_endpoint`,`token_endpoint`,`userinfo_endpoint`,`revocation_endpoint`,`id_token_signing_alg_values_supported`,`grant_types_supported`,`subject_types_supported`,`response_types_supported`,`scopes_supported`,`token_endpoint_auth_methods_supported`,`code_challenge_methods_supported`,`claims_supported`,`attrs`)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);"#,
+            (`id`,`account_id`,`name`,`issuer`,`audience`,`client_id`,`client_secret`)
+            VALUES(?,?,?,?,?,?,?);"#,
         )
         .bind(id)
         .bind(account_id)
         .bind(&input.name)
         .bind(&input.issuer)
-        .bind(&input.jwks_uri)
         .bind(&input.audience)
-        .bind(&input.login_callback_uri)
         .bind(&input.client_id)
-        .bind(&input.authorization_endpoint)
-        .bind(&input.token_endpoint)
-        .bind(&input.userinfo_endpoint)
-        .bind(&input.revocation_endpoint)
-        .bind(Json(&input.id_token_signing_alg_values_supported))
-        .bind(Json(&input.grant_types_supported))
-        .bind(Json(&input.subject_types_supported))
-        .bind(Json(&input.response_types_supported))
-        .bind(Json(&input.scopes_supported))
-        .bind(Json(&input.token_endpoint_auth_methods_supported))
-        .bind(Json(&input.code_challenge_methods_supported))
-        .bind(Json(&input.claims_supported))
-        .bind(input.attrs.as_ref().map(Json))
+        .bind(&input.client_secret)
         .execute(&self.pool)
         .await
         .map_err(errors::any)?;
@@ -114,7 +80,7 @@ impl Interface for OidcProviderImpl {
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
         let row = match sqlx::query(
-            r#"SELECT `id`,`account_id`,`name`,`issuer`,`jwks_uri`,`audience`,`login_callback_uri`,`client_id`,`authorization_endpoint`,`token_endpoint`,`userinfo_endpoint`,`revocation_endpoint`,`id_token_signing_alg_values_supported`,`grant_types_supported`,`subject_types_supported`,`response_types_supported`,`scopes_supported`,`token_endpoint_auth_methods_supported`,`code_challenge_methods_supported`,`claims_supported`,`attrs`,`created_at`,`updated_at`
+            r#"SELECT `id`,`account_id`,`name`,`issuer`,`audience`,`client_id`,`client_secret`,`created_at`,`updated_at`
                 FROM `oidc_provider`
                 WHERE id = ? AND `deleted` = 0;"#,
         )
@@ -139,34 +105,10 @@ impl Interface for OidcProviderImpl {
             .map(|v| v.to_string());
         output.name = row.try_get("name").map_err(errors::any)?;
         output.issuer = row.try_get("issuer").map_err(errors::any)?;
-        output.jwks_uri = decode_str(&row, "jwks_uri")?;
         output.audience = row.try_get("audience").map_err(errors::any)?;
-        output.login_callback_uri =
-            row.try_get("login_callback_uri").map_err(errors::any)?;
         output.client_id = row.try_get("client_id").map_err(errors::any)?;
-        output.authorization_endpoint =
-            decode_str(&row, "authorization_endpoint")?;
-        output.token_endpoint = decode_str(&row, "token_endpoint")?;
-        output.userinfo_endpoint = decode_str(&row, "userinfo_endpoint")?;
-        output.revocation_endpoint = decode_str(&row, "revocation_endpoint")?;
-        output.id_token_signing_alg_values_supported =
-            decode_str_list(&row, "id_token_signing_alg_values_supported")?;
-        output.grant_types_supported =
-            decode_str_list(&row, "grant_types_supported")?;
-        output.subject_types_supported =
-            decode_str_list(&row, "subject_types_supported")?;
-        output.response_types_supported =
-            decode_str_list(&row, "response_types_supported")?;
-        output.scopes_supported = decode_str_list(&row, "scopes_supported")?;
-        output.token_endpoint_auth_methods_supported =
-            decode_str_list(&row, "token_endpoint_auth_methods_supported")?;
-        output.code_challenge_methods_supported =
-            decode_str_list(&row, "code_challenge_methods_supported")?;
-        output.claims_supported = decode_str_list(&row, "claims_supported")?;
-        output.attrs = row
-            .try_get::<Option<Json<serde_json::Value>>, _>("attrs")
-            .map_err(errors::any)?
-            .map(|v| v.0);
+        output.client_secret =
+            row.try_get("client_secret").map_err(errors::any)?;
         output.created_at = row.try_get("created_at").map_err(errors::any)?;
         output.updated_at = row.try_get("updated_at").map_err(errors::any)?;
         Ok(())
@@ -206,7 +148,7 @@ impl Interface for OidcProviderImpl {
         output.offset = opts.pagination.offset;
 
         let rows = sqlx::query(sqlx::AssertSqlSafe( format!(
-                r#"SELECT `id`,`account_id`,`name`,`issuer`,`jwks_uri`,`audience`,`login_callback_uri`,`client_id`,`authorization_endpoint`,`token_endpoint`,`userinfo_endpoint`,`revocation_endpoint`,`id_token_signing_alg_values_supported`,`grant_types_supported`,`subject_types_supported`,`response_types_supported`,`scopes_supported`,`token_endpoint_auth_methods_supported`,`code_challenge_methods_supported`,`claims_supported`,`attrs`,`created_at`,`updated_at`
+                r#"SELECT `id`,`account_id`,`name`,`issuer`,`audience`,`client_id`,`client_secret`,`created_at`,`updated_at`
                 FROM `oidc_provider`
                 WHERE {};"#,
                 wheres,
@@ -226,54 +168,210 @@ impl Interface for OidcProviderImpl {
                     .map(|v| v.to_string()),
                 name: row.try_get("name").map_err(errors::any)?,
                 issuer: row.try_get("issuer").map_err(errors::any)?,
-                jwks_uri: decode_str(row, "jwks_uri")?,
                 audience: row.try_get("audience").map_err(errors::any)?,
-                login_callback_uri: row
-                    .try_get("login_callback_uri")
-                    .map_err(errors::any)?,
                 client_id: row.try_get("client_id").map_err(errors::any)?,
-                authorization_endpoint: decode_str(
-                    row,
-                    "authorization_endpoint",
-                )?,
-                token_endpoint: decode_str(row, "token_endpoint")?,
-                userinfo_endpoint: decode_str(row, "userinfo_endpoint")?,
-                revocation_endpoint: decode_str(row, "revocation_endpoint")?,
-                id_token_signing_alg_values_supported: decode_str_list(
-                    row,
-                    "id_token_signing_alg_values_supported",
-                )?,
-                grant_types_supported: decode_str_list(
-                    row,
-                    "grant_types_supported",
-                )?,
-                subject_types_supported: decode_str_list(
-                    row,
-                    "subject_types_supported",
-                )?,
-                response_types_supported: decode_str_list(
-                    row,
-                    "response_types_supported",
-                )?,
-                scopes_supported: decode_str_list(row, "scopes_supported")?,
-                token_endpoint_auth_methods_supported: decode_str_list(
-                    row,
-                    "token_endpoint_auth_methods_supported",
-                )?,
-                code_challenge_methods_supported: decode_str_list(
-                    row,
-                    "code_challenge_methods_supported",
-                )?,
-                claims_supported: decode_str_list(row, "claims_supported")?,
-                attrs: row
-                    .try_get::<Option<Json<serde_json::Value>>, _>("attrs")
-                    .map_err(errors::any)?
-                    .map(|v| v.0),
+                client_secret: row
+                    .try_get("client_secret")
+                    .map_err(errors::any)?,
                 created_at: row.try_get("created_at").map_err(errors::any)?,
                 updated_at: row.try_get("updated_at").map_err(errors::any)?,
             });
         }
 
+        Ok(())
+    }
+}
+
+/// The provider↔role↔policy graph, kept in storage so the admin
+/// handlers and the federation service share one SQL surface.
+impl OidcProviderImpl {
+    /// The `role_id` the provider is bound to via
+    /// `role_assignment(principal_type=OidcProvider)`.
+    pub async fn role_id_for(
+        &self,
+        provider_id: &str,
+    ) -> Result<Option<String>> {
+        let row = sqlx::query(
+            r#"SELECT `role_id` FROM `role_assignment`
+                WHERE `principal_type` = 5 AND `principal_id` = ? AND `deleted` = 0
+                LIMIT 1"#,
+        )
+        .bind(provider_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(errors::any)?;
+        Ok(match row {
+            Some(v) => Some(
+                v.try_get::<u64, _>("role_id")
+                    .map_err(errors::any)?
+                    .to_string(),
+            ),
+            None => None,
+        })
+    }
+
+    /// The federation `policy.id` bound to the same role the provider
+    /// assumes — the `policy` row whose `role_policy_binding.role_id`
+    /// shares `role_id` with the provider's
+    /// `role_assignment(principal_type=OidcProvider)` row.
+    ///
+    /// `Ok(None)` when no provider→role binding exists yet, or when
+    /// the role has no policy attached yet; `Err(bad_request)` when
+    /// more than one policy shares that role (the contract is one
+    /// federation policy per provider).
+    pub async fn policy_id_for(
+        &self,
+        provider_id: &str,
+    ) -> Result<Option<String>> {
+        let rows = sqlx::query(
+            r#"SELECT p.id
+                 FROM `policy` p
+                 INNER JOIN `role_policy_binding` rpb
+                     ON rpb.`policy_id` = p.id
+                    AND rpb.`deleted` = 0
+                 INNER JOIN `role_assignment` ra_o
+                     ON ra_o.`principal_type` = 5
+                    AND ra_o.`principal_id` = ?
+                    AND ra_o.`role_id` = rpb.`role_id`
+                    AND ra_o.`deleted` = 0
+                WHERE p.`deleted` = 0"#,
+        )
+        .bind(provider_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(errors::any)?;
+        match rows.len() {
+            0 => Ok(None),
+            1 => Ok(Some(
+                rows[0]
+                    .try_get::<u64, _>("id")
+                    .map_err(errors::any)?
+                    .to_string(),
+            )),
+            n => Err(errors::bad_request(&format!(
+                "expected at most one policy bound to oidc_provider {provider_id}, found {n}"
+            ))),
+        }
+    }
+
+    /// Atomically replace the provider's role edges: soft-delete every
+    /// existing `role_assignment(principal_type=OidcProvider)` row for
+    /// the provider and every `role_policy_binding` row for its
+    /// policy, then write the new edges. `account_id` on both edges is
+    /// derived from the `role` row (the stores' authoritative
+    /// convention); a missing role rolls the whole transaction back.
+    pub async fn rebind(
+        &self,
+        provider_id: &str,
+        role_id: &str,
+        policy_id: &str,
+        assignment_id: &str,
+        binding_id: &str,
+    ) -> Result<()> {
+        let role_id_u = role_id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        let policy_id_u = policy_id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        let assignment_id_u = assignment_id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        let binding_id_u = binding_id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+
+        let mut tx = self.pool.begin().await.map_err(errors::any)?;
+        sqlx::query(
+            r#"UPDATE `role_assignment`
+                  SET `deleted` = `id`, `deleted_at` = now()
+                WHERE `principal_type` = 5 AND `principal_id` = ?
+                  AND `deleted` = 0"#,
+        )
+        .bind(provider_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(errors::any)?;
+        sqlx::query(
+            r#"UPDATE `role_policy_binding`
+                  SET `deleted` = `id`, `deleted_at` = now()
+                WHERE `policy_id` = ? AND `deleted` = 0"#,
+        )
+        .bind(policy_id_u)
+        .execute(&mut *tx)
+        .await
+        .map_err(errors::any)?;
+
+        let assigned = sqlx::query(
+            r#"REPLACE INTO `role_assignment`
+                (`id`,`account_id`,`role_id`,`principal_type`,`principal_id`,`condition`)
+                SELECT ?, r.`account_id`, ?, 5, ?, NULL
+                FROM `role` r WHERE r.`id` = ? AND r.`deleted` = 0"#,
+        )
+        .bind(assignment_id_u)
+        .bind(role_id_u)
+        .bind(provider_id)
+        .bind(role_id_u)
+        .execute(&mut *tx)
+        .await
+        .map_err(errors::any)?;
+        let bound = sqlx::query(
+            r#"REPLACE INTO `role_policy_binding`
+                (`id`,`account_id`,`role_id`,`policy_id`,`condition`)
+                SELECT ?, r.`account_id`, ?, ?, NULL
+                FROM `role` r WHERE r.`id` = ? AND r.`deleted` = 0"#,
+        )
+        .bind(binding_id_u)
+        .bind(role_id_u)
+        .bind(policy_id_u)
+        .bind(role_id_u)
+        .execute(&mut *tx)
+        .await
+        .map_err(errors::any)?;
+        if assigned.rows_affected() == 0 || bound.rows_affected() == 0 {
+            tx.rollback().await.map_err(errors::any)?;
+            return Err(errors::not_found("role not found"));
+        }
+        tx.commit().await.map_err(errors::any)?;
+        Ok(())
+    }
+
+    /// Soft-delete the provider's role edges in one transaction:
+    /// every `role_assignment(principal_type=OidcProvider)` row for
+    /// the provider and — when a policy id is known — every
+    /// `role_policy_binding` row for it. The caller separately
+    /// removes the policy and provider rows themselves.
+    pub async fn unbind(
+        &self,
+        provider_id: &str,
+        policy_id: Option<&str>,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await.map_err(errors::any)?;
+        sqlx::query(
+            r#"UPDATE `role_assignment`
+                  SET `deleted` = `id`, `deleted_at` = now()
+                WHERE `principal_type` = 5 AND `principal_id` = ?
+                  AND `deleted` = 0"#,
+        )
+        .bind(provider_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(errors::any)?;
+        if let Some(policy_id) = policy_id {
+            let policy_id_u = policy_id
+                .parse::<u64>()
+                .map_err(|err| errors::bad_request(&err))?;
+            sqlx::query(
+                r#"UPDATE `role_policy_binding`
+                      SET `deleted` = `id`, `deleted_at` = now()
+                    WHERE `policy_id` = ? AND `deleted` = 0"#,
+            )
+            .bind(policy_id_u)
+            .execute(&mut *tx)
+            .await
+            .map_err(errors::any)?;
+        }
+        tx.commit().await.map_err(errors::any)?;
         Ok(())
     }
 }

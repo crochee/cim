@@ -1,10 +1,10 @@
 //! RFC 6749 §3.2 `/token` endpoint.
 //!
 //! The endpoint accepts `application/x-www-form-urlencoded` for every
-//! grant and dispatches to a [`GrantRegistry`](crate::oidc::token::grant::GrantRegistry)
+//! grant and dispatches to a [`GrantRegistry`](crate::oidc::authorize::GrantRegistry)
 //! keyed by `grant_type`. The transport layer is now a single
 //! `dispatch` call; new grants register an impl in
-//! `oidc::token::grant::GrantRegistry::standard`, not a `match` arm
+//! `oidc::authorize::GrantRegistry::standard`, not a `match` arm
 //! here.
 //!
 //! Both the in-process RP (the cim console going through `/authorize`)
@@ -18,7 +18,7 @@ use axum::{extract::RawForm, Json};
 use http::{header, HeaderMap, HeaderValue};
 
 use crate::error::Result;
-use crate::oidc::token::grant::{GrantOutcome, GrantRegistry};
+use crate::oidc::authorize::GrantRegistry;
 use crate::AppState;
 use cim_slo::errors;
 
@@ -32,14 +32,10 @@ pub(crate) async fn token_handler(
 ) -> Result<(HeaderMap, Json<serde_json::Value>)> {
     let registry = GrantRegistry::standard();
     let grant_type = extract_grant_type(&bytes)?;
-    let outcome = registry
+    let response = registry
         .dispatch(grant_type.as_str(), &app, &bytes, &headers)
         .await?;
-    let body = match outcome {
-        GrantOutcome::Token(resp) => serde_json::to_value(resp),
-        GrantOutcome::Federation(creds) => serde_json::to_value(creds),
-    }
-    .map_err(errors::any)?;
+    let body = serde_json::to_value(response).map_err(errors::any)?;
     let mut response_headers = HeaderMap::new();
     response_headers.insert(header::CACHE_CONTROL, NO_STORE);
     response_headers.insert(header::PRAGMA, NO_CACHE);

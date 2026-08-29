@@ -97,7 +97,7 @@ impl OIDCStore for OIDCStoreImpl {
 
     /// The self provider id, served from the process-local TTL cache
     /// ([`crate::app::SELF_PROVIDER_ID_CACHE_TTL`]). Grant minting
-    /// (`token::code`, `token::refresh`) and verification
+    /// (`authorize::code`, `authorize::refresh`) and verification
     /// (`provider::userinfo`) all resolve it through the same cache,
     /// so within one replica they always agree on the audience; a
     /// provider-id change converges across replicas within one TTL.

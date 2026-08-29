@@ -32,6 +32,40 @@ impl PolicyImpl {
     fn list_pool(&self) -> &MySqlPool {
         self.ro.as_ref().unwrap_or(&self.pool)
     }
+
+    /// Every statement of the policies bound to `role_id` via
+    /// `role_policy_binding` — the statement set the federation gate
+    /// evaluates over an assertion's claims. The PDP resolves the
+    /// same tables by subject; this is the role-scoped variant the
+    /// federation path needs.
+    pub async fn statements_for_role(
+        &self,
+        role_id: &str,
+    ) -> Result<Vec<Statement>> {
+        let role_id_u = role_id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        let rows = sqlx::query(
+            r#"SELECT p.`statement`
+                 FROM `policy` p
+                 INNER JOIN `role_policy_binding` rpb
+                     ON rpb.`policy_id` = p.id
+                    AND rpb.`role_id` = ?
+                    AND rpb.`deleted` = 0
+                WHERE p.`deleted` = 0"#,
+        )
+        .bind(role_id_u)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(errors::any)?;
+        let mut statements: Vec<Statement> = Vec::new();
+        for row in rows {
+            let stmt: sqlx::types::Json<Vec<Statement>> =
+                row.try_get("statement").map_err(errors::any)?;
+            statements.extend(stmt.0);
+        }
+        Ok(statements)
+    }
 }
 
 #[async_trait]

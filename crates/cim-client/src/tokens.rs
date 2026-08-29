@@ -1,7 +1,7 @@
 //! OAuth 2.0 / OIDC token endpoint grants (RFC 6749 §3.2) + discovery.
 
 use crate::client::CimClient;
-use crate::types::{DiscoveryDocument, FederationCredentials, TokenResponse};
+use crate::types::{DiscoveryDocument, TokenResponse};
 use crate::Error;
 use crate::Result;
 
@@ -85,11 +85,10 @@ impl<'a> Tokens<'a> {
     }
 
     /// RFC 7523 jwt-bearer federation (AssumeRoleWithOIDC): exchange an
-    /// external IdP assertion for a session token + temporary AK/SK.
-    pub async fn jwt_bearer(
-        &self,
-        assertion: &str,
-    ) -> Result<FederationCredentials> {
+    /// external IdP assertion for a session token. The grant mints on
+    /// the same `/token` envelope as every other grant — the response
+    /// is a plain [`TokenResponse`].
+    pub async fn jwt_bearer(&self, assertion: &str) -> Result<TokenResponse> {
         let response = self
             .client
             .post_form(&[
@@ -97,31 +96,6 @@ impl<'a> Tokens<'a> {
                 ("assertion", assertion),
             ])
             .await?;
-        let text = response.text().await?;
-        serde_json::from_str(&text).map_err(Error::from)
-    }
-
-    /// Service-account machine token: `POST /v1/internal/token`.
-    pub async fn internal(
-        &self,
-        client_id: &str,
-        client_secret: &str,
-    ) -> Result<TokenResponse> {
-        let url = self.client.join("/v1/internal/token", None)?;
-        let response = self
-            .client
-            .http()
-            .post(url)
-            .form(&[
-                ("grant_type", "client_credentials"),
-                ("client_id", client_id),
-                ("client_secret", client_secret),
-            ])
-            .send()
-            .await?;
-        if !response.status().is_success() {
-            return Err(crate::client::lift_error_response(response).await);
-        }
         let text = response.text().await?;
         serde_json::from_str(&text).map_err(Error::from)
     }

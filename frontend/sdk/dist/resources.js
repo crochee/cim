@@ -117,22 +117,6 @@ export class RefreshTokensResource {
         return this.http.delete(`/apis/v1/refresh_tokens/${id}`);
     }
 }
-/** Federation STS sessions — list/get/revoke only. */
-export class StsSessionsResource {
-    http;
-    constructor(http) {
-        this.http = http;
-    }
-    list(params) {
-        return this.http.get('/apis/v1/sts_sessions', toQuery(params));
-    }
-    get(id) {
-        return this.http.get(`/apis/v1/sts_sessions/${id}`);
-    }
-    remove(id) {
-        return this.http.delete(`/apis/v1/sts_sessions/${id}`);
-    }
-}
 function toQuery(params) {
     if (params === undefined)
         return undefined;

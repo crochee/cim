@@ -35,8 +35,6 @@ import type {
   ServiceAccount,
   ServiceAccountContent,
   ServiceAccountListParams,
-  StsSession,
-  StsSessionListParams,
   User,
   UserContent,
   UserListParams,
@@ -204,26 +202,6 @@ export class RefreshTokensResource {
 
   remove(id: string): Promise<void> {
     return this.http.delete(`/apis/v1/refresh_tokens/${id}`);
-  }
-}
-
-/** Federation STS sessions — list/get/revoke only. */
-export class StsSessionsResource {
-  constructor(private readonly http: Http) {}
-
-  list(params?: StsSessionListParams): Promise<ListResult<StsSession>> {
-    return this.http.get<ListResult<StsSession>>(
-      '/apis/v1/sts_sessions',
-      toQuery(params),
-    );
-  }
-
-  get(id: string): Promise<StsSession> {
-    return this.http.get<StsSession>(`/apis/v1/sts_sessions/${id}`);
-  }
-
-  remove(id: string): Promise<void> {
-    return this.http.delete(`/apis/v1/sts_sessions/${id}`);
   }
 }
 
