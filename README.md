@@ -152,39 +152,38 @@ curl -X POST :30050/token -d 'grant_type=urn:ietf:params:oauth:grant-type:jwt-be
 ## Clients: SDKs and CLI
 
 **`frontend/sdk/` — `@cim/sdk` (TypeScript)** powers the console and any TS/JS
-service: typed entities for every resource, the full token-grant set
-(password, refresh, client-credentials, RFC 8693 exchange, RFC 7523
-jwt-bearer, internal service tokens), and a `SessionManager` with
-single-flight refresh and a 401 → refresh → replay transport hook.
-Both `clientId` and `clientSecret` are required constructor args
-because every grant this SDK wraps is confidential-client-only.
+service: typed entities for every resource, the token-grant set
+(refresh, client-credentials, RFC 7523 jwt-bearer, internal service
+tokens), and a `SessionManager` with single-flight refresh and a
+401 → refresh → replay transport hook. Sessions come from the browser
+login (authorization_code, PKCE) or a service-account credential.
 
 ```ts
 import { CimClient, SessionManager } from '@cim/sdk';
 
-const session = new SessionManager({ baseUrl: '', clientId, clientSecret });
+const session = new SessionManager({ baseUrl: '' });
 const client = new CimClient({ baseUrl: '', session });
-await session.loginPassword(userId, password);
+// Establish a session via the browser login (authorization_code) or
+// client_credentials, then call the API.
 const users = await client.users.list({ limit: 100 });
 ```
 
 **`crates/cim-client` — Rust SDK** is the same surface for Rust
 consumers: `CimClient::new(base)?.with_session(session)`,
-`client.users().list(params)`, `client.tokens().exchange(...)`.
+`client.users().list(params)`, `client.tokens().client_credentials(...)`.
 
 **`crates/cim-cli` — the `cim` CLI** drives the Rust SDK from the
 terminal. Sessions persist in `~/.cim/config.toml` (0600); env vars
 `CIM_SERVER`, `CIM_CLIENT_ID`, `CIM_CLIENT_SECRET` override.
 
 ```sh
-cim login -s http://localhost:30050 -u <user-id> [-p <password>] --client-id ID --client-secret SECRET
+cim token internal --client-id ID --client-secret SECRET  # machine session
 cim accounts create --data '{"name":"acme","desc":"Acme","admin":{...}}'
 cim users ls --filter account_id=42        # tables, or --json
 cim attach <policy-id> <role-id>           # policy → role
 cim assign <role-id> <principal-id> --type User
 cim rotate <sa-id> --data @sa.json         # new secret printed once
 cim authz check crn:iam:user:42 get
-cim token internal --client-id ID --client-secret SECRET
 cim audit ls --filter category=authz
 ```
 

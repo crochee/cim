@@ -32,8 +32,10 @@ export interface SessionOptions {
 }
 /**
  * Owns the access/refresh token pair for one principal. The OAuth
- * client registry is retired: the password grant authenticates the
- * user alone, so the manager carries no client credentials.
+ * client registry is retired: sessions are obtained through the
+ * browser login (authorization_code, PKCE) or adopted from an
+ * external [`TokenResponse`], so the manager carries no client
+ * credentials.
  */
 export declare class SessionManager {
     private readonly http;
@@ -49,9 +51,7 @@ export declare class SessionManager {
     getAccessToken(): Promise<string | undefined>;
     /** Single-flight refresh; throws when the refresh token is dead. */
     forceRefresh(): Promise<SessionState>;
-    /** Password-grant login (the console flow). Stores the new session. */
-    loginPassword(username: string, password: string): Promise<SessionState>;
-    /** Adopt any externally obtained TokenResponse (exchange, federation…). */
+    /** Adopt any externally obtained TokenResponse (federation, …). */
     adopt(response: TokenResponse, subject?: string): Promise<SessionState>;
     /**
      * Best-effort RFC 7009 revocation: POST the refresh token to /revoke

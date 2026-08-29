@@ -8,7 +8,8 @@ import { AccountsResource, AuditEventsResource, GroupUsersResource, GroupsResour
  *
  * ```ts
  * const client = new CimClient({ baseUrl, session });
- * await client.session.loginPassword('admin', '…');
+ * // Establish a session first — e.g. adopt the authorization_code
+ * // TokenResponse from the browser flow.
  * const users = await client.users.list({ limit: 50 });
  * ```
  */

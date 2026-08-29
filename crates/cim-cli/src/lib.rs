@@ -9,7 +9,7 @@ use std::io::Read;
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
-use cim_client::{AuthzCheck, CimClient, ExchangeNarrowing, SessionManager};
+use cim_client::{AuthzCheck, CimClient, SessionManager};
 use clap::{Arg, ArgAction, Command};
 
 pub fn cli() -> Command {
@@ -51,32 +51,6 @@ pub fn cli() -> Command {
         .about("cim — cloud identity & access management CLI")
         .subcommand_required(true)
         .arg_required_else_help(true)
-        .subcommand(
-            Command::new("login")
-                .about("Password-grant login; stores the session in ~/.cim/config.toml")
-                .arg(
-                    Arg::new("server")
-                        .short('s')
-                        .long("server")
-                        .value_name("URL")
-                        .help("Server origin, e.g. http://localhost:30050"),
-                )
-                .arg(
-                    Arg::new("username")
-                        .short('u')
-                        .long("username")
-                        .value_name("USER")
-                        .env("CIM_USERNAME"),
-                )
-                .arg(
-                    Arg::new("password")
-                        .short('p')
-                        .long("password")
-                        .value_name("PASS")
-                        .env("CIM_PASSWORD")
-                        .help("Omit to be prompted (hidden input)"),
-                ),
-        )
         .subcommand(Command::new("logout").about("Drop the stored session"))
         .subcommand(
             Command::new("whoami")
@@ -134,34 +108,6 @@ pub fn cli() -> Command {
                                 .long("client-secret")
                                 .required(true)
                                 .env("CIM_SA_SECRET"),
-                        ),
-                )
-                .subcommand(
-                    Command::new("exchange")
-                        .about("RFC 8693 token exchange (narrow an existing token)")
-                        .arg(
-                            Arg::new("subject_token")
-                                .long("subject-token")
-                                .required(true),
-                        )
-                        .arg(Arg::new("audience").long("audience"))
-                        .arg(
-                            Arg::new("account")
-                                .long("account")
-                                .action(ArgAction::Append)
-                                .value_name("ID")
-                                .help("Restrict to these account ids (repeatable)"),
-                        )
-                        .arg(
-                            Arg::new("permission")
-                                .long("permission")
-                                .action(ArgAction::Append)
-                                .help("Restrict to these resource:action patterns (repeatable)"),
-                        )
-                        .arg(
-                            Arg::new("duration")
-                                .long("duration")
-                                .value_name("SECONDS"),
                         ),
                 )
                 .subcommand(
@@ -258,7 +204,6 @@ async fn run_async(matches: &clap::ArgMatches) -> Result<()> {
     };
 
     match command {
-        "login" => login(matches.subcommand_matches("login").unwrap()).await,
         "logout" => logout(),
         "completion" => {
             println!("source: cim --help | completions via clap_complete in your shell setup");
@@ -381,41 +326,6 @@ async fn dispatch_command(
                     output::print_json(&serde_json::to_value(&response)?);
                     Ok(())
                 }
-                "exchange" => {
-                    let exchange = sub.subcommand_matches("exchange").unwrap();
-                    let accounts: Vec<String> = exchange
-                        .get_many::<String>("account")
-                        .map(|values| values.cloned().collect())
-                        .unwrap_or_default();
-                    let permissions: Vec<String> = exchange
-                        .get_many::<String>("permission")
-                        .map(|values| values.cloned().collect())
-                        .unwrap_or_default();
-                    let duration = exchange
-                        .get_one::<String>("duration")
-                        .and_then(|value| value.parse::<u64>().ok());
-                    let response = client
-                        .tokens()
-                        .exchange(
-                            exchange
-                                .get_one::<String>("subject_token")
-                                .unwrap(),
-                            ExchangeNarrowing {
-                                audience: exchange
-                                    .get_one::<String>("audience")
-                                    .cloned(),
-                                account: (!accounts.is_empty())
-                                    .then_some(accounts),
-                                permission: (!permissions.is_empty())
-                                    .then_some(permissions),
-                                duration_seconds: duration,
-                            },
-                        )
-                        .await
-                        .map_err(|err| anyhow::anyhow!("{err}"))?;
-                    output::print_json(&serde_json::to_value(&response)?);
-                    Ok(())
-                }
                 "federate" => {
                     let federate = sub.subcommand_matches("federate").unwrap();
                     let assertion =
@@ -506,46 +416,6 @@ async fn dispatch_command(
     }
 }
 
-async fn login(matches: &clap::ArgMatches) -> Result<()> {
-    let mut config = config::load()?;
-    if let Some(server) = matches.get_one::<String>("server") {
-        config.server = server.trim_end_matches('/').to_string();
-    }
-    let server = config.effective_server();
-
-    let username = matches
-        .get_one::<String>("username")
-        .map(String::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| prompt("username: "));
-    let password = match matches.get_one::<String>("password") {
-        Some(value) => value.clone(),
-        None => rpassword::prompt_password("password: ")?,
-    };
-
-    // The OAuth client registry is retired: the password grant
-    // authenticates the user alone, so no client pair is needed.
-    let session =
-        SessionManager::new(&server).map_err(|err| anyhow::anyhow!("{err}"))?;
-    let state = session
-        .login_password(&username, &password)
-        .await
-        .map_err(|err| anyhow::anyhow!("login failed: {err}"))?;
-
-    config.server = server;
-    config.client_id = None;
-    config.client_secret = None;
-    config.session = Some(stored_session(state));
-    config::save(&config)?;
-
-    println!(
-        "logged in as {} (expires {})",
-        username,
-        expires_human(&config.session)
-    );
-    Ok(())
-}
-
 use cim_client::SessionState;
 use config::StoredSession;
 
@@ -556,16 +426,6 @@ fn stored_session(state: SessionState) -> StoredSession {
         expires_at: state.expires_at.timestamp(),
         subject: state.subject,
     }
-}
-
-fn expires_human(session: &Option<StoredSession>) -> String {
-    session
-        .as_ref()
-        .and_then(|stored| {
-            chrono::DateTime::from_timestamp(stored.expires_at, 0)
-        })
-        .map(|time| time.to_rfc3339())
-        .unwrap_or_else(|| "unknown".to_string())
 }
 
 fn logout() -> Result<()> {
@@ -591,21 +451,12 @@ async fn connected_client(
         session.restore(state).await;
     } else {
         bail!(
-            "not logged in — run `cim login --server {server} -u <user>` first"
+            "not logged in — authenticate first and store the session \
+             (e.g. `cim token internal` for a service account)"
         );
     }
     let client = CimClient::new(&server)
         .map_err(|err| anyhow::anyhow!("{err}"))?
         .with_session(session.clone());
     Ok((client, session, config))
-}
-
-fn prompt(question: &str) -> String {
-    use std::io::Write;
-    let mut stdout = std::io::stdout();
-    let _ = write!(stdout, "{question}");
-    let _ = stdout.flush();
-    let mut answer = String::new();
-    let _ = std::io::stdin().read_line(&mut answer);
-    answer.trim().to_string()
 }

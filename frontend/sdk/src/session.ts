@@ -45,8 +45,10 @@ export interface SessionOptions {
 
 /**
  * Owns the access/refresh token pair for one principal. The OAuth
- * client registry is retired: the password grant authenticates the
- * user alone, so the manager carries no client credentials.
+ * client registry is retired: sessions are obtained through the
+ * browser login (authorization_code, PKCE) or adopted from an
+ * external [`TokenResponse`], so the manager carries no client
+ * credentials.
  */
 export class SessionManager {
   private readonly http: Http;
@@ -105,20 +107,7 @@ export class SessionManager {
     return this.refreshing;
   }
 
-  /** Password-grant login (the console flow). Stores the new session. */
-  async loginPassword(username: string, password: string): Promise<SessionState> {
-    const form: Record<string, string> = {
-      grant_type: 'password',
-      username,
-      password,
-      scope: 'openid profile email offline_access',
-      nonce: randomUuid(),
-    };
-    const response = await this.http.postForm<TokenResponse>('/token', form);
-    return this.adopt(response, username);
-  }
-
-  /** Adopt any externally obtained TokenResponse (exchange, federation…). */
+  /** Adopt any externally obtained TokenResponse (federation, …). */
   async adopt(response: TokenResponse, subject?: string): Promise<SessionState> {
     const next: SessionState = {
       accessToken: response.access_token,
@@ -181,16 +170,4 @@ export class SessionManager {
     this.onStateChange?.(next);
     return next;
   }
-}
-
-function randomUuid(): string {
-  const globalCrypto = globalThis.crypto;
-  if (globalCrypto?.randomUUID) return globalCrypto.randomUUID();
-  // Node >= 19 exposes WebCrypto on globalThis; older runtimes fall back
-  // to Math.random, which is fine for a nonce (it never gates security).
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-    const r = (Math.random() * 16) | 0;
-    const v = c === 'x' ? r : (r & 0x3) | 0x8;
-    return v.toString(16);
-  });
 }

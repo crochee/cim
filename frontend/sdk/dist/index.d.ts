@@ -7,7 +7,7 @@ export type { ErrorBody } from './error.js';
 export { SessionManager, MemorySessionStore } from './session.js';
 export type { SessionState, SessionStore, SessionOptions } from './session.js';
 export { TokenEndpoint, UserInfoEndpoint } from './tokens.js';
-export type { ClientCredentials, PasswordGrantInput, AuthorizationCodeGrantInput, RefreshGrantInput, } from './tokens.js';
+export type { ClientCredentials, AuthorizationCodeGrantInput, RefreshGrantInput, } from './tokens.js';
 export { watchCollection } from './watch.js';
 export type { WatchEvent, WatchHandlers, WatchOptions } from './watch.js';
 export { UsersResource, AccountsResource, GroupsResource, GroupUsersResource, ServiceAccountsResource, RolesResource, PoliciesResource, RolePolicyBindingsResource, RoleAssignmentsResource, OidcProvidersResource, RefreshTokensResource, StsSessionsResource, } from './resources.js';

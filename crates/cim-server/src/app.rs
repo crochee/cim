@@ -103,7 +103,6 @@ pub struct Store {
     pub auth_request: cim_storage::AuthRequestImpl,
     pub auth_code: cim_storage::AuthCodeImpl,
     pub refresh: cim_storage::RefreshTokenImpl,
-    pub offline_session: cim_storage::OfflineSessionImpl,
 }
 impl Store {
     pub fn new(pool: MySqlPool) -> Self {
@@ -144,7 +143,6 @@ impl Store {
         let auth_request = cim_storage::AuthRequestImpl::new(pool.clone());
         let auth_code = cim_storage::AuthCodeImpl::new(pool.clone());
         let refresh = cim_storage::RefreshTokenImpl::new(pool.clone());
-        let offline_session = cim_storage::OfflineSessionImpl::new(pool);
         Self {
             user,
             group,
@@ -164,7 +162,6 @@ impl Store {
             auth_request,
             auth_code,
             refresh,
-            offline_session,
         }
     }
 }

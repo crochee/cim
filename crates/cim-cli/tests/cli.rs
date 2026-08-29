@@ -146,7 +146,7 @@ fn run_cli(args: &[&str]) -> anyhow::Result<()> {
 }
 
 #[test]
-fn login_list_logout_roundtrip() {
+fn session_list_logout_roundtrip() {
     let valid: ValidTokens = Arc::new(Mutex::new(vec![]));
     let addr = spawn_mock(valid.clone());
     let server = format!("http://{addr}");
@@ -154,28 +154,29 @@ fn login_list_logout_roundtrip() {
 
     assert!(run_cli(&["users", "ls", "--json"]).is_err());
 
-    // The password grant authenticates the user alone — no client
-    // pair rides the login (the client registry is retired).
-    run_cli(&[
-        "login",
-        "-s",
-        &server,
-        "-u",
-        "admin",
-        "-p",
-        "AdminPassword12345",
-    ])
-    .expect("login should succeed");
+    // Seed a session directly (the password grant is retired): the CLI
+    // reads it back from ~/.cim/config.toml. No client pair rides the
+    // config (the client registry is retired).
+    let expires = chrono::Utc::now().timestamp() + 3600;
+    let home_dir = home.path.join(".cim");
+    std::fs::create_dir_all(&home_dir).unwrap();
+    std::fs::write(
+        home_dir.join("config.toml"),
+        format!(
+            "server = \"{server}\"\n\n[session]\naccess_token = \"t1\"\n\
+             refresh_token = \"r1\"\nexpires_at = {expires}\nsubject = \"admin\"\n"
+        ),
+    )
+    .unwrap();
     let config = home.config();
-    assert!(config.contains("access_token = \"t1\""), "config: {config}");
-    assert!(config.contains(&format!("server = \"{server}\"")));
     assert!(
         !config.contains("client_id = \"7\""),
         "no client pair should persist: {config}"
     );
 
     *valid.lock() = vec!["t1".into()];
-    run_cli(&["users", "ls", "--json"]).expect("ls should succeed after login");
+    run_cli(&["users", "ls", "--json"])
+        .expect("ls should succeed with a session");
     run_cli(&["users", "ls"]).expect("table output should succeed");
     run_cli(&["users", "get", "1"]).expect("get should succeed");
 

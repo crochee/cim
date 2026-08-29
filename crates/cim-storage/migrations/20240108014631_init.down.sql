@@ -11,7 +11,6 @@ DROP TABLE IF EXISTS `service_account`;
 DROP TABLE IF EXISTS `group_user`;
 DROP TABLE IF EXISTS `group`;
 DROP TABLE IF EXISTS `user`;
-DROP TABLE IF EXISTS `offline_session`;
 DROP TABLE IF EXISTS `key`;
 DROP TABLE IF EXISTS `refresh_token`;
 DROP TABLE IF EXISTS `auth_code`;

@@ -199,9 +199,10 @@ kubectl port-forward -n cim-system svc/cim-web    30002:80   &
 curl -sS http://localhost:30050/livez    # {"status":"ok"}
 curl -sS http://localhost:30050/readyz   # {"status":"ok"} 200
 curl -sS -I http://localhost:30002/     # HTTP/1.1 200 nginx/1.27.5 (SPA)
-curl -sS -X POST http://localhost:30002/token \
-  -u '<client_id>:<client_secret>' \
-  -d 'grant_type=password&username=<user_id>&password=<password>&nonce=xyz&scope=openid+profile+email'
+# Human login goes through the browser (authorization_code, PKCE);
+# machine access uses the service-account credential.
+curl -sS -X POST http://localhost:30050/v1/internal/token \
+  -u '<sa_id>:<sa_secret>' -d grant_type=client_credentials
 ```
 
 The SPA's `@cim/sdk` does the exact same call (see

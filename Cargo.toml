@@ -112,6 +112,7 @@ schemars = { version = "1.2", default-features = false, features = ["derive", "c
 constant_time_eq = "0.5"
 openssl = { version = "0.10", default-features = false, features = ["vendored"] }
 base64 = "0.23"
+cookie = "0.18"
 [profile.release]
 codegen-units = 16
 debug = false

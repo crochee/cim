@@ -17,10 +17,6 @@ pub struct ClientCredentialsGrantOpts {
     pub client_id: Option<String>,
     #[serde(default)]
     pub client_secret: Option<String>,
-    /// Accepted for OAuth2 compatibility; this server is claims/ABAC
-    /// driven, so scopes carry no authorization meaning here.
-    #[serde(default)]
-    pub _scope: Option<String>,
 }
 
 /// OAuth2 client-credentials grant: mints a service-principal JWT for a
@@ -63,6 +59,7 @@ where
                 ..Default::default()
             },
             client_id: Some(account.id.clone()),
+            aud: account.id.clone(),
             ..Default::default()
         };
         let (access_token, expires_in) =
@@ -77,6 +74,73 @@ where
             scopes: None,
             issued_token_type: None,
         })
+    }
+}
+
+/// [`Grant`](crate::oidc::token::grant::Grant) adapter for the
+/// client-credentials grant. Audit is wired here so the operator
+/// log keeps the same shape it had when the dispatch was a `match`
+/// arm in the transport layer.
+pub struct ClientCredentialsGrantHandler;
+
+#[async_trait::async_trait]
+impl crate::oidc::token::grant::Grant for ClientCredentialsGrantHandler {
+    fn grant_type(&self) -> &'static str {
+        crate::oidc::protocol::GRANT_TYPE_CLIENT_CREDENTIALS
+    }
+
+    async fn handle(
+        &self,
+        app: &crate::AppState,
+        _store: &dyn crate::oidc::store::OIDCStore,
+        form: &[u8],
+        headers: &http::HeaderMap,
+    ) -> Result<crate::oidc::token::grant::GrantOutcome> {
+        use crate::oidc::token::grant::decode;
+        let opts: ClientCredentialsGrantOpts = decode(form)?;
+        let grant = ClientCredentialsGrant {
+            token_creator: &app.access_token,
+            service_account_store: &app.store.service_account,
+        };
+        let result = grant.grant(headers, &opts).await;
+
+        // Audit: capture the presented client id (form field, or
+        // the Basic header) and the resolved service-account id when
+        // the id resolves. Best-effort; never fails the caller.
+        let client_id = opts.client_id.clone().or_else(|| {
+            headers
+                .typed_get::<axum_extra::headers::authorization::Authorization<
+                    axum_extra::headers::authorization::Basic,
+                >>()
+                .map(|ab| ab.username().to_string())
+        });
+        let account_id = match client_id.as_ref() {
+            Some(id) => {
+                let mut account = ServiceAccount {
+                    id: id.clone(),
+                    ..Default::default()
+                };
+                match app.store.service_account.get(&mut account).await.ok() {
+                    Some(_) if !account.account_id.is_empty() => {
+                        Some(account.account_id)
+                    }
+                    _ => None,
+                }
+            }
+            None => None,
+        };
+        crate::services::audit::record(
+            app,
+            "token",
+            "client_credentials",
+            client_id.as_deref().unwrap_or("unknown"),
+            None,
+            account_id.as_deref(),
+            Some(serde_json::json!({ "ok": result.is_ok() })),
+        )
+        .await;
+        let resp = result?;
+        Ok(crate::oidc::token::grant::GrantOutcome::Token(resp))
     }
 }
 

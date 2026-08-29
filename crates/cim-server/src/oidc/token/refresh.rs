@@ -2,11 +2,11 @@ use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
 
 use cim_slo::{errors, Result};
-use cim_storage::{
-    offlinesession, refresh_token, user, Interface, List, WatchInterface,
-};
+use cim_storage::{refresh_token, Interface};
 
-use crate::oidc::{token, valid_scope};
+use crate::oidc::provider::valid_scope;
+use crate::oidc::store::OIDCStore;
+use crate::oidc::token;
 
 #[derive(Debug, Deserialize)]
 pub struct RefreshGrantOptions {
@@ -17,61 +17,58 @@ pub struct RefreshGrantOptions {
     pub scope: Option<String>,
 }
 
-pub struct RefreshGrant<'a, R, T, O, U> {
+pub struct RefreshGrant<'a, R, T> {
     pub refresh_store: &'a R,
     pub token_creator: &'a T,
-    pub offline_session_store: &'a O,
-    pub user_store: &'a U,
     pub absolute_lifetime: Duration,
     pub valid_if_not_used_for: Duration,
     pub reuse_interval: Duration,
     pub rotate_refresh_tokens: bool,
 }
 
-impl<R, T, O, U> RefreshGrant<'_, R, T, O, U>
+impl<R, T> RefreshGrant<'_, R, T>
 where
     R: Interface<T = refresh_token::RefreshToken>,
     T: token::Token,
-    O: Interface<
-        T = offlinesession::OfflineSession,
-        L = offlinesession::ListParams,
-    >,
-    U: WatchInterface<T = user::User> + Send + Sync + Clone + 'static,
 {
     pub fn now(&self) -> DateTime<Utc> {
         Utc::now()
     }
 
-    pub fn completely_expired(&self, created_at: DateTime<Utc>) -> bool {
-        if self.absolute_lifetime.is_zero() {
+    fn check_lifetime(
+        now: DateTime<Utc>,
+        anchor: DateTime<Utc>,
+        lifetime: Duration,
+    ) -> bool {
+        if lifetime.is_zero() {
             return false;
         }
-        self.now() > (created_at + self.absolute_lifetime)
+        now > anchor + lifetime
     }
-    pub fn expired_because_unused(&self, last_used: DateTime<Utc>) -> bool {
-        if self.valid_if_not_used_for.is_zero() {
-            return false;
-        }
-        self.now() > (last_used + self.valid_if_not_used_for)
+
+    fn completely_expired(&self, created_at: DateTime<Utc>) -> bool {
+        Self::check_lifetime(self.now(), created_at, self.absolute_lifetime)
     }
-    pub fn allow_reused(&self, last_used: DateTime<Utc>) -> bool {
+
+    fn expired_because_unused(&self, last_used: DateTime<Utc>) -> bool {
+        Self::check_lifetime(self.now(), last_used, self.valid_if_not_used_for)
+    }
+
+    fn allow_reused(&self, last_used: DateTime<Utc>) -> bool {
         if self.reuse_interval.is_zero() {
             return false;
         }
         self.now() < (last_used + self.reuse_interval)
     }
-    /// Reuse of an already-consumed or obsolete token means the
-    /// rotation family is compromised: revoke it (stamp `revoked_at`
-    /// on the stored row, the same effect as the store's `revoke`)
-    /// before failing the grant. Best effort — a failed revoke is
-    /// logged and never masks the reuse error.
-    async fn revoke_family(&self, row: &refresh_token::RefreshToken) {
-        let mut revoked = row.clone();
-        revoked.revoked_at = Some(self.now().naive_utc());
-        if let Err(err) = self.refresh_store.put(&revoked).await {
+
+    /// Revoke the entire rotation family on a reuse-detect. Best
+    /// effort — a failed revoke is logged and never masks the reuse
+    /// error.
+    async fn revoke_family(&self, store: &dyn OIDCStore, id: &str) {
+        if let Err(err) = store.revoke_refresh(id).await {
             tracing::warn!(
                 %err,
-                id = %revoked.id,
+                id,
                 "failed to revoke reused refresh token family"
             );
         }
@@ -79,16 +76,14 @@ where
 
     pub async fn grant(
         &self,
+        store: &dyn OIDCStore,
         opts: &RefreshGrantOptions,
     ) -> Result<token::TokenResponse> {
         let mut claim_refresh_token: token::ClaimRefreshToken =
             serde_json::from_str(&opts.refresh_token).map_err(errors::any)?;
-        let mut refresh_token = refresh_token::RefreshToken {
-            id: claim_refresh_token.refresh_id.clone(),
-            ..Default::default()
-        };
-        self.refresh_store.get(&mut refresh_token).await?;
-        if !refresh_token.token.eq(&claim_refresh_token.token) {
+        let mut refresh_token =
+            store.get_refresh(&claim_refresh_token.refresh_id).await?;
+        if refresh_token.token != claim_refresh_token.token {
             return Err(errors::bad_request("invalid refresh token"));
         }
         // Revocation is a column now: a non-NULL `revoked_at` (RFC 7009
@@ -106,24 +101,6 @@ where
             ));
         }
 
-        let mut sessions = List::default();
-        self.offline_session_store
-            .list(
-                &offlinesession::ListParams {
-                    user_id: Some(refresh_token.claim.sub.clone()),
-                    pagination: cim_storage::Pagination {
-                        count_disable: true,
-                        ..Default::default()
-                    },
-                },
-                &mut sessions,
-            )
-            .await?;
-        if sessions.data.is_empty() {
-            return Err(errors::not_found("Offline session not found"));
-        }
-        let mut session = sessions.data.remove(0);
-
         let scopes: Vec<String> = match opts.scope.as_deref() {
             Some(s) if !s.trim().is_empty() => {
                 s.split_whitespace().map(|x| x.to_owned()).collect()
@@ -132,50 +109,48 @@ where
             // granted ones.
             _ => refresh_token.scopes.clone(),
         };
-        let mut unauthorized_scopes = Vec::new();
-        for scope in &scopes {
-            if !refresh_token.scopes.contains(&scope.to_string()) {
-                unauthorized_scopes.push(scope.to_string());
-            }
-        }
-        if !unauthorized_scopes.is_empty() {
-            return Err(errors::bad_request(
-                format!(
-                    "Requested scopes contain unauthorized scope(s): {:?}",
-                    unauthorized_scopes,
-                )
-                .as_str(),
-            ));
+        let unauthorized: Vec<String> = scopes
+            .iter()
+            .filter(|s| !refresh_token.scopes.contains(s))
+            .cloned()
+            .collect();
+        if !unauthorized.is_empty() {
+            return Err(errors::bad_request(&format!(
+                "Requested scopes contain unauthorized scope(s): {unauthorized:?}",
+            )));
         }
 
-        // The relying-party label on the row is the audience; the
-        // refresh path validates scope names only (registry-free).
-        let audience = valid_scope(&refresh_token.client_id, &scopes).await?;
-        let aud = match audience.len() {
-            0 => "".to_string(),
-            1 => audience[0].clone(),
-            _ => serde_json::to_string(&audience).map_err(errors::any)?,
-        };
+        valid_scope(&scopes).await?;
+
+        let audience =
+            crate::oidc::provider::audience_for(&refresh_token.client_id);
+        let aud = audience.first().cloned().unwrap_or_default();
+        let claim = refresh_token.claim.clone();
         let identity = self
             .update_refresh_token(
+                store,
                 &mut claim_refresh_token,
                 &mut refresh_token,
-                &mut session,
-                &scopes,
             )
             .await?;
         let refresh_token_value =
             serde_json::to_string(&claim_refresh_token).map_err(errors::any)?;
 
-        let mut claims = token::Claims {
+        let mut base_claims = token::Claims {
             claim: identity.claim,
-            nonce: refresh_token.nonce.clone(),
+            nonce: Some(refresh_token.nonce.clone()),
             aud,
             ..Default::default()
         };
-        let (access_token, _) = self.token_creator.token(&claims).await?;
-        claims.access_token = Some(access_token.clone());
-        let (id_token, expires_in) = self.token_creator.token(&claims).await?;
+        // Mint the access token first so we can compute `at_hash` for
+        // the id_token per OIDC Core §3.1.3.7 / RFC 7519 §3.1.6.
+        let (access_token, _) = self.token_creator.token(&base_claims).await?;
+        let at_hash = super::code::at_hash_for(&access_token);
+        base_claims.at_hash = Some(at_hash);
+        let (id_token, expires_in) =
+            self.token_creator.token(&base_claims).await?;
+
+        let _ = claim;
 
         Ok(token::TokenResponse {
             access_token,
@@ -190,36 +165,39 @@ where
 
     async fn update_refresh_token(
         &self,
+        store: &dyn OIDCStore,
         claim_refresh_token: &mut token::ClaimRefreshToken,
         refresh_token: &mut refresh_token::RefreshToken,
-        offline_session: &mut offlinesession::OfflineSession,
-        _scopes: &[String],
     ) -> Result<token::Claims> {
         let claim = refresh_token.claim.clone();
-        let mut last_used = self.now();
+        let now = self.now();
         let reused_allow =
             self.allow_reused(refresh_token.last_used_at.and_utc());
         let rotates = self.rotate_refresh_tokens;
+        let mut last_used = now;
         if rotates && reused_allow {
-            if !refresh_token.token.eq(&claim_refresh_token.token)
-                && !refresh_token.obsolete_token.eq(&claim_refresh_token.token)
-            {
-                self.revoke_family(refresh_token).await;
+            let matches = refresh_token.token == claim_refresh_token.token
+                || refresh_token.obsolete_token == claim_refresh_token.token;
+            if !matches {
+                self.revoke_family(store, &refresh_token.id).await;
                 return Err(errors::bad_request(
                     "refresh token has already been used",
                 ));
             }
-            if refresh_token.obsolete_token.eq(&claim_refresh_token.token) {
+            if refresh_token.obsolete_token == claim_refresh_token.token {
                 claim_refresh_token.token = refresh_token.token.clone();
             }
             last_used = refresh_token.last_used_at.and_utc();
         } else if rotates {
-            if !refresh_token.token.eq(&claim_refresh_token.token) {
-                self.revoke_family(refresh_token).await;
+            if refresh_token.token != claim_refresh_token.token {
+                self.revoke_family(store, &refresh_token.id).await;
                 return Err(errors::bad_request(
                     "refresh token has already been used",
                 ));
             }
+            // Stamp `obsolete_token` only AFTER the compare passes —
+            // otherwise a benign double-submit mutates the column
+            // before the rotation logic sees it.
             refresh_token.obsolete_token = refresh_token.token.clone();
             claim_refresh_token.token = uuid::Uuid::new_v4().to_string();
         }
@@ -228,19 +206,49 @@ where
         refresh_token.claim = claim.clone();
         self.refresh_store.put(refresh_token).await?;
 
-        if let Some(offline_session_value) =
-            offline_session.refresh.get_mut(&refresh_token.client_id)
-        {
-            if !offline_session_value.id.eq(&refresh_token.id) {
-                return Err(errors::bad_request("refresh token invalid"));
-            }
-            offline_session_value.last_used_at = last_used.naive_utc();
-        }
-
-        self.offline_session_store.put(offline_session).await?;
         Ok(token::Claims {
             claim,
             ..Default::default()
         })
+    }
+}
+
+/// [`Grant`](crate::oidc::token::grant::Grant) adapter for the
+/// refresh-token grant. The legacy `match` arm in
+/// `provider::token_handler` is gone; this adapter is what the
+/// [`GrantRegistry`](crate::oidc::token::grant::GrantRegistry) calls.
+pub struct RefreshGrantHandler;
+
+#[async_trait::async_trait]
+impl crate::oidc::token::grant::Grant for RefreshGrantHandler {
+    fn grant_type(&self) -> &'static str {
+        crate::oidc::protocol::GRANT_TYPE_REFRESH_TOKEN
+    }
+
+    async fn handle(
+        &self,
+        app: &crate::AppState,
+        store: &dyn OIDCStore,
+        form: &[u8],
+        _headers: &http::HeaderMap,
+    ) -> Result<crate::oidc::token::grant::GrantOutcome> {
+        let opts: RefreshGrantOptions =
+            crate::oidc::token::grant::decode(form)?;
+        let grant = RefreshGrant {
+            refresh_store: &app.store.refresh,
+            token_creator: &app.access_token,
+            absolute_lifetime: chrono::Duration::seconds(
+                app.config.absolute_lifetime,
+            ),
+            valid_if_not_used_for: chrono::Duration::seconds(
+                app.config.valid_if_not_used_for,
+            ),
+            reuse_interval: chrono::Duration::seconds(
+                app.config.reuse_interval,
+            ),
+            rotate_refresh_tokens: app.config.rotate_refresh_tokens,
+        };
+        let resp = grant.grant(store, &opts).await?;
+        Ok(crate::oidc::token::grant::GrantOutcome::Token(resp))
     }
 }

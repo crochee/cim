@@ -9,7 +9,6 @@ pub mod key;
 #[cfg(feature = "mariadb")]
 mod mariadb;
 mod model;
-pub mod offlinesession;
 pub mod oidc_provider;
 pub mod policy;
 #[cfg(feature = "mariadb")]

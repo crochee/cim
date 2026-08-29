@@ -1,9 +1,7 @@
 //! OAuth 2.0 / OIDC token endpoint grants (RFC 6749 §3.2) + discovery.
 
 use crate::client::CimClient;
-use crate::types::{
-    DiscoveryDocument, ExchangeNarrowing, FederationCredentials, TokenResponse,
-};
+use crate::types::{DiscoveryDocument, FederationCredentials, TokenResponse};
 use crate::Error;
 use crate::Result;
 
@@ -23,32 +21,6 @@ impl<'a> Tokens<'a> {
         self.client
             .get_json::<_, ()>("/.well-known/openid-configuration", None)
             .await
-    }
-
-    /// Resource-owner password grant — the console/CLI login path.
-    /// Pass credentials when the deployment requires them.
-    pub async fn password(
-        &self,
-        username: &str,
-        password: &str,
-        client_id: Option<&str>,
-        client_secret: Option<&str>,
-    ) -> Result<TokenResponse> {
-        let nonce = uuid::Uuid::new_v4().to_string();
-        let mut form = vec![
-            ("grant_type", "password"),
-            ("username", username),
-            ("password", password),
-            ("scope", "openid profile email offline_access"),
-            ("nonce", nonce.as_str()),
-        ];
-        if let (Some(id), secret) = (client_id, client_secret) {
-            form.push(("client_id", id));
-            if let Some(secret) = secret {
-                form.push(("client_secret", secret));
-            }
-        }
-        self.post(form).await
     }
 
     /// Refresh grant with rotation.
@@ -72,41 +44,6 @@ impl<'a> Tokens<'a> {
             ("client_secret", client_secret),
         ])
         .await
-    }
-
-    /// RFC 8693 token exchange: narrow an existing JWT's
-    /// accounts/permissions and mint a fresh one.
-    pub async fn exchange(
-        &self,
-        subject_token: &str,
-        narrowing: ExchangeNarrowing,
-    ) -> Result<TokenResponse> {
-        let accounts = narrowing.account.as_ref().map(|list| list.join(" "));
-        let permissions =
-            narrowing.permission.as_ref().map(|list| list.join(" "));
-        let duration =
-            narrowing.duration_seconds.map(|value| value.to_string());
-        let mut form = vec![
-            (
-                "grant_type",
-                "urn:ietf:params:oauth:grant-type:token-exchange",
-            ),
-            ("subject_token", subject_token),
-            ("subject_token_type", "urn:ietf:params:oauth:token-type:jwt"),
-        ];
-        if let Some(audience) = narrowing.audience.as_deref() {
-            form.push(("audience", audience));
-        }
-        if let Some(joined) = accounts.as_deref() {
-            form.push(("account", joined));
-        }
-        if let Some(joined) = permissions.as_deref() {
-            form.push(("permission", joined));
-        }
-        if let Some(value) = duration.as_deref() {
-            form.push(("duration_seconds", value));
-        }
-        self.post(form).await
     }
 
     /// RFC 7523 jwt-bearer federation (AssumeRoleWithOIDC): exchange an

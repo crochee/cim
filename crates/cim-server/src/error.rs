@@ -77,6 +77,12 @@ pub struct AppError {
     pub context: HashMap<String, String>,
 }
 
+impl std::fmt::Display for AppError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 impl AppError {
     /// Wrap an error source at a specific HTTP status. The wire
     /// code defaults to `1010001` (`AppCode::Internal`) — refine

@@ -20,7 +20,7 @@
 --     by `client` rows is now the self `oidc_provider` row
 --     (name = 'cim') registered by the server at startup; the
 --     protocol storage that backs cim acting as an OP — `auth_request`,
---     `auth_code`, `refresh_token`, `key`, `offline_session` — is
+--     `auth_code`, `refresh_token`, `key` — is
 --     grouped in the final section below. Token revocation lives on
 --     the refresh token itself (`revoked_at`), not a jti deny list:
 --     access tokens die at their own short expiry.
@@ -233,12 +233,22 @@ CREATE TABLE `role_policy_binding` (
 --   here (assertions verified against the provider's JWKS, then the
 --   mapped role's policy decides). The registry also carries cim's
 --   OWN provider row — name = 'cim' — registered by the server at
---   startup (see `services::bootstrap::register_self_provider`). Its
---   `issuer`/`jwks_uri` mirror the OP discovery document served at
---   `/.well-known/openid-configuration` and its `attrs` column holds
---   the full discovery JSON; the end-user login page (end_user.rs)
---   reads this row when rendering. The self row is never bound to a
---   role, so federation resolution skips it by name.
+--   startup (see `services::bootstrap::register_self_provider`).
+--   `name` is a global unique key.
+--
+--   The self row's OP discovery metadata (endpoints + supported
+--   capability lists, mirroring `OpenIDConfiguration` in
+--   `oidc/provider/discovery.rs`) is stored first-class so the
+--   `/.well-known/openid-configuration` endpoint serves it straight
+--   from the record; `attrs` keeps the full discovery JSON alongside.
+--   `login_callback_uri` / `client_id` let an external row act as the
+--   browser-login EU: when the user picks the row on the in-process
+--   `/login` page, the form's POST handler 302s the browser to
+--   `login_callback_uri` (the IdP's authorize / callback endpoint)
+--   instead of running the in-process password grant.
+--   The end-user login page (end_user.rs) reads this row when
+--   rendering. The self row is never bound to a role, so federation
+--   resolution skips it by name.
 CREATE TABLE `oidc_provider` (
     `id` BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'oidc provider id',
     `account_id` BIGINT(20) UNSIGNED NULL COMMENT 'owning account (NULL = platform)',
@@ -246,13 +256,27 @@ CREATE TABLE `oidc_provider` (
     `issuer` VARCHAR(255) NOT NULL COMMENT 'issuer (iss); for the self row this is the OP discovery issuer',
     `jwks_uri` VARCHAR(255) NULL DEFAULT NULL COMMENT 'override; default from discovery',
     `audience` VARCHAR(255) NULL DEFAULT NULL COMMENT 'expected aud of assertions',
+    `login_callback_uri` VARCHAR(2048) NOT NULL DEFAULT '' COMMENT 'login callback URI for the browser-login EU; the `/login` POST handler 302s the browser here when the user picks this row',
+    `client_id` VARCHAR(255) NULL DEFAULT NULL COMMENT 'cim relying-party client id registered at the external IdP',
+    `authorization_endpoint` VARCHAR(2048) NULL DEFAULT NULL COMMENT 'OP authorization endpoint (self row)',
+    `token_endpoint` VARCHAR(2048) NULL DEFAULT NULL COMMENT 'OP token endpoint (self row)',
+    `userinfo_endpoint` VARCHAR(2048) NULL DEFAULT NULL COMMENT 'OP userinfo endpoint (self row)',
+    `revocation_endpoint` VARCHAR(2048) NULL DEFAULT NULL COMMENT 'OP revocation endpoint (self row)',
+    `id_token_signing_alg_values_supported` LONGTEXT NULL CHECK (`id_token_signing_alg_values_supported` IS NULL OR json_valid(`id_token_signing_alg_values_supported`)) COMMENT 'supported id token signing algs (JSON array)',
+    `grant_types_supported` LONGTEXT NULL CHECK (`grant_types_supported` IS NULL OR json_valid(`grant_types_supported`)) COMMENT 'supported grant types (JSON array)',
+    `subject_types_supported` LONGTEXT NULL CHECK (`subject_types_supported` IS NULL OR json_valid(`subject_types_supported`)) COMMENT 'supported subject types (JSON array)',
+    `response_types_supported` LONGTEXT NULL CHECK (`response_types_supported` IS NULL OR json_valid(`response_types_supported`)) COMMENT 'supported response types (JSON array)',
+    `scopes_supported` LONGTEXT NULL CHECK (`scopes_supported` IS NULL OR json_valid(`scopes_supported`)) COMMENT 'supported scopes (JSON array)',
+    `token_endpoint_auth_methods_supported` LONGTEXT NULL CHECK (`token_endpoint_auth_methods_supported` IS NULL OR json_valid(`token_endpoint_auth_methods_supported`)) COMMENT 'supported token endpoint auth methods (JSON array)',
+    `code_challenge_methods_supported` LONGTEXT NULL CHECK (`code_challenge_methods_supported` IS NULL OR json_valid(`code_challenge_methods_supported`)) COMMENT 'supported PKCE code challenge methods (JSON array)',
+    `claims_supported` LONGTEXT NULL CHECK (`claims_supported` IS NULL OR json_valid(`claims_supported`)) COMMENT 'supported claims (JSON array)',
     `attrs` LONGTEXT NULL COMMENT 'extra attributes (JSON)' CHECK (`attrs` IS NULL OR json_valid(`attrs`)),
     `deleted` BIGINT(20) UNSIGNED NOT NULL DEFAULT '0' COMMENT 'soft delete flag',
     `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT 'create time',
     `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT 'update time',
     `deleted_at` DATETIME(3) NULL DEFAULT NULL COMMENT 'delete time',
     PRIMARY KEY (`id`),
-    UNIQUE `idx_name_deleted` (`name`, `deleted`) USING BTREE,
+    UNIQUE KEY `idx_name` (`name`) USING BTREE,
     INDEX `idx_deleted` (`deleted`) USING BTREE
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = 'trusted external OIDC provider + self provider';
 
@@ -381,20 +405,3 @@ CREATE TABLE `key` (
     PRIMARY KEY (`id`),
     INDEX `idx_deleted` (`deleted`) USING BTREE
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = 'self-OP signing keys';
-
--- 12.5 offline_session: one row per user holding the map of live
---   refresh tokens keyed by the issuing provider id (self 'cim').
---   `refresh` holds the map as JSON; the refresh grant validates the
---   session before minting the next pair.
-CREATE TABLE `offline_session` (
-    `id` BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'offline_session ID',
-    `user_id` VARCHAR(255) NOT NULL,
-    `refresh` LONGTEXT NULL COMMENT 'refresh token refs by provider id (JSON)' CHECK (`refresh` IS NULL OR json_valid(`refresh`)),
-    `deleted` BIGINT(20) UNSIGNED NOT NULL DEFAULT '0' COMMENT 'soft delete flag',
-    `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT 'create time',
-    `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT 'update time',
-    `deleted_at` DATETIME(3) NULL DEFAULT NULL COMMENT 'delete time',
-    PRIMARY KEY (`id`),
-    INDEX `idx_user_id` (`user_id`) USING BTREE,
-    INDEX `idx_deleted` (`deleted`) USING BTREE
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_general_ci COMMENT = 'self-OP offline session info';

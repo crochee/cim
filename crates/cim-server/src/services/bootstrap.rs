@@ -6,6 +6,7 @@ use cim_storage::{
 };
 use tracing::info;
 
+use crate::oidc::end_user::CALLBACK_PATH;
 use crate::oidc::provider::openid_configuration;
 use crate::oidc::SELF_PROVIDER_NAME;
 use crate::services::key;
@@ -64,14 +65,15 @@ where
 /// Register cim's own provider row (name = 'cim') at server startup,
 /// and ensure the OIDC signing key exists.
 ///
-/// cim is itself an OIDC provider: its `issuer`/`jwks_uri` mirror the
-/// discovery document and `attrs` holds the full well-known JSON
-/// (built by [`openid_configuration`], the same function the
-/// `/.well-known/openid-configuration` endpoint serves) — so the
-/// discovery endpoint, the end-user login page (`oidc/end_user.rs`)
-/// and the stored record can never drift. Idempotent: an existing row
-/// is left untouched, so restarts are no-ops and a pre-provisioned row
-/// survives.
+/// cim is itself an OIDC provider: its discovery metadata (every
+/// `OpenIDConfiguration` field — endpoints and supported capability
+/// lists) is stored as first-class columns and `attrs` holds the full
+/// well-known JSON (built by [`openid_configuration`], the same
+/// function the `/.well-known/openid-configuration` endpoint serves) —
+/// so the discovery endpoint, the end-user login page
+/// (`oidc/end_user.rs`) and the stored record can never drift.
+/// Idempotent: an existing row is left untouched, so restarts are
+/// no-ops and a pre-provisioned row survives.
 ///
 /// The signing key is provisioned alongside the provider row so the
 /// OIDC provider can mint tokens from the very first boot, without a
@@ -106,8 +108,38 @@ pub async fn register_self_provider(app: &AppState) -> Result<()> {
                 account_id: None,
                 name: SELF_PROVIDER_NAME.to_string(),
                 issuer: config.issuer.clone(),
-                jwks_uri: Some(config.jwks_uri.clone()),
+                jwks_uri: config.jwks_uri.clone(),
                 audience: None,
+                // The self 'cim' row's `login_callback_uri` is the
+                // in-process login callback — the same endpoint the
+                // login form posts to when the user picks this row.
+                // External provider rows carry their IdP-side
+                // authorize / callback URL in the same column, so
+                // the column has a single, uniform meaning: "the
+                // URL the login flow hands the browser to when this
+                // row is picked".
+                login_callback_uri: CALLBACK_PATH.to_string(),
+                client_id: None,
+                authorization_endpoint: config.authorization_endpoint.clone(),
+                token_endpoint: config.token_endpoint.clone(),
+                userinfo_endpoint: config.userinfo_endpoint.clone(),
+                revocation_endpoint: config.revocation_endpoint.clone(),
+                id_token_signing_alg_values_supported: config
+                    .id_token_signing_alg_values_supported
+                    .clone(),
+                grant_types_supported: config.grant_types_supported.clone(),
+                subject_types_supported: config.subject_types_supported.clone(),
+                response_types_supported: config
+                    .response_types_supported
+                    .clone(),
+                scopes_supported: config.scopes_supported.clone(),
+                token_endpoint_auth_methods_supported: config
+                    .token_endpoint_auth_methods_supported
+                    .clone(),
+                code_challenge_methods_supported: config
+                    .code_challenge_methods_supported
+                    .clone(),
+                claims_supported: config.claims_supported.clone(),
                 attrs: Some(serde_json::to_value(config).map_err(errors::any)?),
                 ..Default::default()
             })

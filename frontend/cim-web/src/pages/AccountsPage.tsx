@@ -274,8 +274,8 @@ export function AccountsPage() {
             />
           </label>
           <span className="cim-form__hint">
-            Log in at POST /token (grant_type=password) with
-            username = admin user id, password = the value above.
+            Log in through the browser flow with username = admin user
+            id, password = the value above.
           </span>
         </div>
       </Modal>

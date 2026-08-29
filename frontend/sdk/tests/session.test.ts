@@ -45,23 +45,6 @@ describe('TokenEndpoint', () => {
     fetch: fetchMock as unknown as typeof fetch,
   });
 
-  it('sends the password grant with scope', async () => {
-    enqueue(200, tokenResponse());
-    await client.tokens.password({
-      username: 'admin',
-      password: 'pw',
-    });
-
-    const body = new URLSearchParams(String(calls[0]!.init.body));
-    expect(body.get('grant_type')).toBe('password');
-    expect(body.get('username')).toBe('admin');
-    expect(body.get('scope')).toContain('offline_access');
-    expect(body.get('nonce')).toMatch(/^[0-9a-f-]{36}$/);
-    // The client registry is retired: no client fields on the wire.
-    expect(body.get('client_id')).toBeNull();
-    expect(body.get('client_secret')).toBeNull();
-  });
-
   it('sends the refresh grant without client credentials', async () => {
     enqueue(200, tokenResponse());
     await client.tokens.refresh({
@@ -75,21 +58,22 @@ describe('TokenEndpoint', () => {
     expect(body.get('client_secret')).toBeNull();
   });
 
-  it('sends the exchange grant with narrowing fields', async () => {
+  it('sends the authorization-code grant with PKCE', async () => {
     enqueue(200, tokenResponse());
-    await client.tokens.exchange('jwt', {
-      account: ['a1', 'a2'],
-      permission: 'crn:iam:user:get',
-      duration_seconds: 900,
+    await client.tokens.authorizationCode({
+      code: 'c1',
+      redirect_uri: 'http://localhost:3000/callback',
+      code_verifier: 'v1',
     });
 
     const body = new URLSearchParams(String(calls[0]!.init.body));
-    expect(body.get('grant_type')).toBe(
-      'urn:ietf:params:oauth:grant-type:token-exchange',
-    );
-    expect(body.get('account')).toBe('a1 a2');
-    expect(body.get('permission')).toBe('crn:iam:user:get');
-    expect(body.get('duration_seconds')).toBe('900');
+    expect(body.get('grant_type')).toBe('authorization_code');
+    expect(body.get('code')).toBe('c1');
+    expect(body.get('redirect_uri')).toBe('http://localhost:3000/callback');
+    expect(body.get('code_verifier')).toBe('v1');
+    // The client registry is retired: no client fields on the wire.
+    expect(body.get('client_id')).toBeNull();
+    expect(body.get('client_secret')).toBeNull();
   });
 
   it('sends jwt-bearer assertions for federation', async () => {
@@ -118,7 +102,7 @@ describe('TokenEndpoint', () => {
 });
 
 describe('SessionManager', () => {
-  it('stores the session after password login and rotates on refresh', async () => {
+  it('stores the adopted session and rotates on refresh', async () => {
     const store = new MemorySessionStore();
     const session = new SessionManager({
       baseUrl: 'http://x',
@@ -126,8 +110,7 @@ describe('SessionManager', () => {
       store,
     });
 
-    enqueue(200, tokenResponse());
-    await session.loginPassword('admin', 'pw');
+    await session.adopt(tokenResponse(), 'admin');
     expect(store.load()?.accessToken).toBe('at');
     expect(store.load()?.refreshToken).toBe('rt');
 
@@ -142,7 +125,7 @@ describe('SessionManager', () => {
     expect(token).toBe('at2');
     expect(store.load()?.refreshToken).toBe('rt2');
 
-    const body = new URLSearchParams(String(calls[1]!.init.body));
+    const body = new URLSearchParams(String(calls[0]!.init.body));
     expect(body.get('grant_type')).toBe('refresh_token');
     expect(body.get('refresh_token')).toBe('rt');
     expect(body.get('client_id')).toBeNull();
@@ -154,8 +137,7 @@ describe('SessionManager', () => {
       baseUrl: 'http://x',
       fetch: fetchMock as unknown as typeof fetch,
     });
-    enqueue(200, tokenResponse());
-    await session.loginPassword('u', 'p');
+    await session.adopt(tokenResponse(), 'u');
 
     const state = session.state_snapshot()!;
     state.expiresAt = Date.now() - 1000;
@@ -167,8 +149,8 @@ describe('SessionManager', () => {
     ]);
     expect(a.accessToken).toBe('at3');
     expect(b.accessToken).toBe('at3');
-    // login + exactly one refresh
-    expect(calls.length).toBe(2);
+    // adopt performs no network call — exactly one refresh request.
+    expect(calls.length).toBe(1);
   });
 
   it('clears state on logout', async () => {
@@ -178,8 +160,7 @@ describe('SessionManager', () => {
       fetch: fetchMock as unknown as typeof fetch,
       store,
     });
-    enqueue(200, tokenResponse());
-    await session.loginPassword('u', 'p');
+    await session.adopt(tokenResponse(), 'u');
 
     await session.logout();
     expect(store.load()).toBeUndefined();
@@ -197,8 +178,7 @@ describe('SessionManager', () => {
       session,
     });
 
-    enqueue(200, tokenResponse({ access_token: 'dead' }));
-    await session.loginPassword('u', 'p');
+    await session.adopt(tokenResponse({ access_token: 'dead' }), 'u');
     // Simulate server-side revocation of the access token.
     const state = session.state_snapshot()!;
     state.expiresAt = Date.now() + 600_000;
@@ -210,8 +190,8 @@ describe('SessionManager', () => {
     const roles = await wired.roles.list();
     expect(roles.data[0]?.id).toBe('r1');
     // stale call, refresh, retry
-    expect(calls.length).toBe(4);
-    const retryAuth = new Headers(calls[3]!.init.headers).get('Authorization');
+    expect(calls.length).toBe(3);
+    const retryAuth = new Headers(calls[2]!.init.headers).get('Authorization');
     expect(retryAuth).toBe('Bearer alive');
   });
 });

@@ -9,7 +9,6 @@ export type { SessionState, SessionStore, SessionOptions } from './session.js';
 export { TokenEndpoint, UserInfoEndpoint } from './tokens.js';
 export type {
   ClientCredentials,
-  PasswordGrantInput,
   AuthorizationCodeGrantInput,
   RefreshGrantInput,
 } from './tokens.js';

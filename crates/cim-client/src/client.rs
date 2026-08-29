@@ -20,7 +20,9 @@ use crate::{AuthzCheck, Error, Result, SessionManager, Tokens};
 ///
 /// let session = Arc::new(SessionManager::new("http://localhost:30050")?);
 /// let client = CimClient::new("http://localhost:30050")?.with_session(session);
-/// client.session().unwrap().login_password("admin", "pw").await?;
+/// // Establish a session first (e.g. adopt the authorization_code
+/// // TokenResponse from the browser flow).
+/// // client.session().unwrap().adopt(response, Some("admin")).await?;
 /// let users = client.users().list(Default::default()).await?;
 /// # Ok(())
 /// # }

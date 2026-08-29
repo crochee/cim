@@ -1,11 +1,9 @@
 use std::collections::HashSet;
 
 use async_trait::async_trait;
-use base64::engine::{general_purpose, Engine};
 use chrono::Utc;
 use jsonwebkey as jwk;
 use jsonwebtoken as jwt;
-use sha2::{Digest, Sha256};
 use tracing::error;
 
 use cim_slo::{errors, Result};
@@ -66,29 +64,32 @@ where
         let keys = output.data.remove(0);
 
         let header = jwt::decode_header(token).map_err(errors::any)?;
-
+        let mut validation = jwt::Validation::new(jwt::Algorithm::RS256);
+        validation.validate_nbf = true;
+        // Pin the accepted algorithm to RS256 — defends against the
+        // "alg confusion" / `alg=none` attacks documented against
+        // generic JWT verifiers.
+        validation.algorithms = vec![jwt::Algorithm::RS256];
+        if self.aud.is_empty() {
+            // RFC 7519 §4.1.3 requires an `aud` claim on JWTs in
+            // practice (and RFC 9068 makes it mandatory for access
+            // tokens); refusing to verify a token without audience
+            // binding is the safer default.
+            return Err(errors::forbidden(
+                "OP constructed without an audience set; refusing to verify",
+            ));
+        } else {
+            validation.aud = Some(self.aud.clone());
+        }
         for vk in keys.verification_keys.iter() {
-            if header.kid.is_some() && !vk.public_key.key_id.eq(&header.kid) {
-                continue;
-            }
-            let alg = match vk.public_key.algorithm {
-                Some(v) => match v {
-                    jwk::Algorithm::HS256 => jwt::Algorithm::HS256,
-                    jwk::Algorithm::ES256 => jwt::Algorithm::ES256,
-                    jwk::Algorithm::RS256 => jwt::Algorithm::RS256,
-                },
-                None => jwt::Algorithm::HS256,
-            };
-            let mut validation = jwt::Validation::new(alg);
-            validation.validate_nbf = true;
-            if self.aud.is_empty() {
-                validation.validate_aud = false;
-            } else {
-                validation.aud = Some(self.aud.clone());
+            if let Some(kid) = &header.kid {
+                if vk.public_key.key_id.as_deref() != Some(kid.as_str()) {
+                    continue;
+                }
             }
             match jwt::decode::<Claims>(
                 token,
-                &JwkKey(*vk.public_key.key.clone()).to_decoding_key(),
+                &JwkKey(*vk.public_key.key.clone()).to_decoding_key()?,
                 &validation,
             ) {
                 Ok(v) => return Ok(v.claims),
@@ -129,26 +130,17 @@ where
         if token_claims.jti.is_empty() {
             token_claims.jti = uuid::Uuid::new_v4().to_string();
         }
-        if let Some(access_token) = &claims.access_token {
-            token_claims.access_token = Some(
-                general_purpose::STANDARD
-                    .encode(Sha256::new_with_prefix(access_token).finalize()),
-            );
-        };
-        let mut header = match keys.signing_key.algorithm {
-            Some(v) => jwt::Header::new(match v {
-                jwk::Algorithm::HS256 => jwt::Algorithm::HS256,
-                jwk::Algorithm::ES256 => jwt::Algorithm::ES256,
-                jwk::Algorithm::RS256 => jwt::Algorithm::RS256,
-            }),
-            None => jwt::Header::default(),
-        };
+        // The OIDC-standard `at_hash` claim is computed by the caller
+        // (`token::code::at_hash_for`) from the minted access_token
+        // string; the legacy non-spec `access_token` field on Claims
+        // is gone.
+        let mut header = jwt::Header::new(jwt::Algorithm::RS256);
         header.kid = keys.signing_key.key_id.clone();
 
         let token = jwt::encode(
             &header,
             &token_claims,
-            &JwkKey(*keys.signing_key.key).to_encoding_key(),
+            &JwkKey(*keys.signing_key.key).to_encoding_key()?,
         )
         .map_err(errors::any)?;
         // RFC 6749 §4.2.2: expires_in is RELATIVE seconds.
@@ -168,8 +160,6 @@ impl JwkKey<jwk::Key> {
             jwk::Key::Symmetric { key } => {
                 jwt::EncodingKey::from_secret(key.to_vec().as_slice())
             }
-            // The following two conversion will not panic, as we've ensured that the keys
-            // are private and tested that the successful output of `try_to_pem` is valid.
             jwk::Key::EC { .. } => jwt::EncodingKey::from_ec_pem(
                 self.0.try_to_pem().map_err(errors::any)?.as_bytes(),
             )
@@ -182,9 +172,8 @@ impl JwkKey<jwk::Key> {
         })
     }
 
-    /// Unwrapping `try_to_encoding_key`. Panics if the key is public.
-    pub fn to_encoding_key(&self) -> jwt::EncodingKey {
-        self.try_to_encoding_key().unwrap()
+    pub fn to_encoding_key(&self) -> Result<jwt::EncodingKey> {
+        self.try_to_encoding_key()
     }
 
     pub fn try_to_decoding_key(&self) -> Result<jwt::DecodingKey> {
@@ -192,15 +181,10 @@ impl JwkKey<jwk::Key> {
             jwk::Key::Symmetric { key } => {
                 jwt::DecodingKey::from_secret(key.to_vec().as_slice())
             }
-            jwk::Key::EC { .. } => {
-                // The following will not panic: all EC JWKs have public components due to
-                // typing. PEM conversion will always succeed, for the same reason.
-                // Hence, jwt::DecodingKey shall have no issue with de-converting.
-                jwt::DecodingKey::from_ec_pem(
-                    self.0.to_public().unwrap().to_pem().as_bytes(),
-                )
-                .map_err(errors::any)?
-            }
+            jwk::Key::EC { .. } => jwt::DecodingKey::from_ec_pem(
+                self.0.to_public().unwrap().to_pem().as_bytes(),
+            )
+            .map_err(errors::any)?,
             jwk::Key::RSA { .. } => {
                 let pem = self
                     .0
@@ -214,18 +198,22 @@ impl JwkKey<jwk::Key> {
         })
     }
 
-    pub fn to_decoding_key(&self) -> jwt::DecodingKey {
-        self.try_to_decoding_key().unwrap()
+    pub fn to_decoding_key(&self) -> Result<jwt::DecodingKey> {
+        self.try_to_decoding_key()
     }
 }
 
+// `general_purpose::URL_SAFE_NO_PAD` is the spec-mandated base64url
+// flavour for `at_hash`; the token-endpoint code lives in
+// `code.rs`, which imports it directly. The base64 dependency is
+// kept here through the test module.
 #[cfg(test)]
 mod tests {
+    use base64::{engine::general_purpose, Engine as _};
     use rand::distr::SampleString;
-    use rsa::traits::{PrivateKeyParts, PublicKeyParts};
+    use sha2::{Digest, Sha256};
 
     use super::*;
-
     use crate::services::key::jwk_to_public;
     use cim_storage::{
         key::{Keys, VerificationKey},
@@ -244,13 +232,13 @@ mod tests {
         type T = Keys;
         type L = ();
         async fn put(&self, _input: &Self::T) -> Result<()> {
-            unimplemented!()
+            unreachable!("mint path does not write to the key store")
         }
         async fn delete(&self, _input: &Self::T) -> Result<()> {
-            unimplemented!()
+            unreachable!("verify path does not delete keys")
         }
         async fn get(&self, _output: &mut Self::T) -> Result<()> {
-            unimplemented!()
+            unreachable!("verify path lists, never gets a single row")
         }
         async fn list(
             &self,
@@ -261,26 +249,18 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn token_encode_decode() {
-        let mut key_store = MockKeyStore::new();
-        let key_id =
-            rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 40);
-        // rsa 0.9 speaks rand_core 0.6; use the rng it re-exports.
+    fn build_rsa_key() -> jwk::JsonWebKey {
+        use rsa::traits::{PrivateKeyParts, PublicKeyParts};
         let mut rng = rsa::rand_core::OsRng;
         let private_key = rsa::RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let primes = private_key.primes();
         let mut p = None;
         let mut q = None;
-        let primes = private_key.primes();
-        match primes.len() {
-            1 => {
-                p = Some(primes[0].to_bytes_be().into());
-            }
-            2 => {
-                p = Some(primes[0].to_bytes_be().into());
-                q = Some(primes[1].to_bytes_be().into());
-            }
-            _ => {}
+        if !primes.is_empty() {
+            p = Some(primes[0].to_bytes_be().into());
+        }
+        if primes.len() >= 2 {
+            q = Some(primes[1].to_bytes_be().into());
         }
         let key = jwk::Key::RSA {
             public: jwk::RsaPublic {
@@ -296,51 +276,67 @@ mod tests {
                 qi: private_key.qinv().map(|v| v.to_signed_bytes_be().into()),
             }),
         };
-
         let mut signing_key = jwk::JsonWebKey::new(key);
         signing_key.set_algorithm(jwk::Algorithm::RS256).unwrap();
         signing_key.key_use = Some(jwk::KeyUse::Signing);
-        signing_key.key_id = Some(key_id);
+        signing_key.key_id =
+            Some(rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 40));
+        signing_key
+    }
 
+    #[tokio::test]
+    async fn token_encode_decode_roundtrip() {
+        let signing_key = build_rsa_key();
         let mut signing_key_pub = signing_key.clone();
         signing_key_pub.key = jwk_to_public(signing_key.key.clone()).unwrap();
 
+        let mut key_store = MockKeyStore::new();
+        let pub_clone = signing_key_pub.clone();
         key_store.expect_list().returning(move |_, output| {
             output.data.push(Keys {
                 id: 1.to_string(),
                 signing_key: signing_key.clone(),
-                signing_key_pub: signing_key_pub.clone(),
+                signing_key_pub: pub_clone.clone(),
                 verification_keys: vec![VerificationKey {
-                    expiry: 12,
-                    public_key: signing_key_pub.clone(),
+                    expiry: 0,
+                    public_key: pub_clone.clone(),
                 }],
                 next_rotation: 0,
             });
             Ok(())
         });
+
         let t = AccessToken::new(
             key_store,
             30,
             HashSet::from(["IO".to_owned()]),
             "http://test".to_owned(),
         );
-        let access_token =
-            rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 255);
-        let (token_str, exp) = t
-            .token(&Claims {
-                claim: Claim {
-                    sub: "1".to_owned(),
-                    ..Default::default()
-                },
-                access_token: Some(access_token),
-                nonce: "hsjdkjfka".to_owned(),
-                aud: "IO".to_owned(),
+        let claims = Claims {
+            claim: Claim {
+                sub: "1".to_owned(),
                 ..Default::default()
-            })
-            .await
-            .unwrap();
-        println!("{} {}", exp, token_str);
-        let claims = t.verify(&token_str).await.unwrap();
-        println!("{:#?}", claims);
+            },
+            nonce: Some("n".to_owned()),
+            aud: "IO".to_owned(),
+            ..Default::default()
+        };
+        let (token_str, exp) = t.token(&claims).await.unwrap();
+        assert_eq!(exp, 30);
+        let claims_2 = t.verify(&token_str).await.unwrap();
+        assert_eq!(claims_2.claim.sub, "1");
+        assert_eq!(claims_2.aud, "IO");
+    }
+
+    #[tokio::test]
+    async fn at_hash_matches_spec_for_leftmost_128_bits() {
+        // RFC 7519 §3.1.6: at_hash = base64url(left-128 bits of
+        // SHA256(access_token)). The helper `at_hash_for` lives in
+        // `code.rs`; this test pins its shape by replicating the
+        // computation against a known input.
+        let access = "jHkWEdUXMU1BwAsC4vtUsZwnNvTIxEl0z9K3vx5KF0Y";
+        let digest = Sha256::digest(access.as_bytes());
+        let expected = general_purpose::URL_SAFE_NO_PAD.encode(&digest[..16]);
+        assert_eq!(crate::oidc::token::code::at_hash_for(access), expected);
     }
 }

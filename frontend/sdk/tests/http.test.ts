@@ -102,13 +102,13 @@ describe('Http', () => {
     const http = new Http({ baseUrl: 'http://x', fetch: fetchMock as unknown as typeof fetch });
     enqueue(200, { access_token: 'a', token_type: 'bearer', expires_in: 60 });
 
-    await http.postForm('/token', { grant_type: 'password', username: 'u' });
+    await http.postForm('/token', { grant_type: 'refresh_token', refresh_token: 'rt' });
 
     const { init } = calls[0]!;
     expect(new Headers(init.headers).get('Content-Type')).toBe(
       'application/x-www-form-urlencoded',
     );
-    expect(String(init.body)).toBe('grant_type=password&username=u');
+    expect(String(init.body)).toBe('grant_type=refresh_token&refresh_token=rt');
   });
 });
 

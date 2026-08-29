@@ -36,8 +36,9 @@ pub struct SessionState {
 ///   token must be recoverable).
 /// - Concurrent refreshes share one in-flight guard.
 ///
-/// The OAuth client registry is retired: human grants authenticate
-/// with the user's own username/password (password grant) or refresh
+/// The OAuth client registry is retired: human sessions are obtained
+/// through the browser login (authorization_code, PKCE) or adopted
+/// from an external [`TokenResponse`], then refreshed with refresh
 /// token possession, so the manager needs no client credentials.
 #[derive(Debug)]
 pub struct SessionManager {
@@ -80,24 +81,6 @@ impl SessionManager {
             let mut current = self.state.write().await;
             *current = None;
         }
-    }
-
-    /// Password-grant login (the console/CLI flow). Stores the session.
-    pub async fn login_password(
-        &self,
-        username: &str,
-        password: &str,
-    ) -> Result<SessionState> {
-        let nonce = uuid::Uuid::new_v4().to_string();
-        let form = vec![
-            ("grant_type", "password"),
-            ("username", username),
-            ("password", password),
-            ("scope", "openid profile email offline_access"),
-            ("nonce", nonce.as_str()),
-        ];
-        let response = self.token_request(&form).await?;
-        self.adopt(response, Some(username)).await
     }
 
     /// Adopt any externally obtained [`TokenResponse`].

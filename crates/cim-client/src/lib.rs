@@ -12,7 +12,9 @@
 //!
 //! let session = Arc::new(SessionManager::new("http://localhost:30050")?);
 //! let client = CimClient::new("http://localhost:30050")?.with_session(session);
-//! client.session().unwrap().login_password("admin", "AdminPassword12345").await?;
+//! // Establish a session before calling the API — e.g. adopt the
+//! // TokenResponse from the authorization_code (browser) flow.
+//! // client.session().unwrap().adopt(response, Some("admin")).await?;
 //!
 //! for account in client.accounts().list(Default::default()).await?.data {
 //!     println!("{} {}", account.id, account.name);

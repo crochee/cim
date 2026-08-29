@@ -71,9 +71,10 @@ async fn provider_keys(
         }
     }
 
-    let jwks_uri = match &provider.jwks_uri {
-        Some(uri) => uri.clone(),
-        None => discover_jwks_uri(&provider.issuer).await?,
+    let jwks_uri = if provider.jwks_uri.is_empty() {
+        discover_jwks_uri(&provider.issuer).await?
+    } else {
+        provider.jwks_uri.clone()
     };
     let response = reqwest::get(&jwks_uri).await.map_err(errors::any)?;
     let response = response.error_for_status().map_err(errors::any)?;
@@ -173,7 +174,7 @@ fn verify_assertion(
         }
         match jwt::decode::<serde_json::Map<String, serde_json::Value>>(
             assertion,
-            &JwkKey(*key.key.clone()).to_decoding_key(),
+            &JwkKey(*key.key.clone()).to_decoding_key()?,
             &validation,
         ) {
             Ok(data) => return Ok(data.claims),

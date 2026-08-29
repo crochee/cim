@@ -29,6 +29,14 @@ use cim_telemetry::metrics::{
     HTTP_REQUESTS_DURATION_SECONDS, HTTP_REQUESTS_TOTAL,
 };
 
+#[allow(unused_imports)]
+use crate::oidc::protocol::{
+    AUTHORIZE_PATH as _, JWKS_PATH as _, REVOKE_PATH as _, TOKEN_PATH as _,
+    USERINFO_PATH as _,
+};
+use crate::oidc::provider::{
+    AUTHORIZE_PATH, JWKS_PATH, REVOKE_PATH, TOKEN_PATH, USERINFO_PATH,
+};
 use crate::{
     api::{authz, identity, sts},
     health, oidc, trace, AppState,
@@ -196,17 +204,17 @@ impl AppRouter {
             || path.starts_with("/static/")
             || matches!(
                 path.as_str(),
-                "/token"
+                TOKEN_PATH
                     | "/authz"
-                    | "/userinfo"
-                    | "/jwks"
-                    | "/revoke"
-                    | "/authorize"
+                    | USERINFO_PATH
+                    | JWKS_PATH
+                    | REVOKE_PATH
+                    | AUTHORIZE_PATH
                     | "/metrics"
                     | "/livez"
                     | "/readyz"
                     | "/login"
-                    | "/callback"
+                    | "/login/callback"
             )
         {
             return AppError::from(errors::not_found(&format!(

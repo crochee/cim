@@ -14,7 +14,7 @@ use parking_lot::Mutex;
 use serde_json::json;
 use tokio::net::TcpListener;
 
-use cim_client::{CimClient, SessionManager};
+use cim_client::{CimClient, SessionManager, TokenResponse};
 use cim_slo::errors::Error;
 
 /// Tokens accepted by /apis/v1/**. Empty ⇒ everything 401s.
@@ -106,13 +106,6 @@ async fn spawn_mock_with_capture(
                 .map(|(_, value)| value)
                 .unwrap_or_default();
             match grant.as_str() {
-                "password" => Json(json!({
-                    "access_token": "t1",
-                    "token_type": "bearer",
-                    "expires_in": 3600,
-                    "refresh_token": "r1",
-                }))
-                .into_response(),
                 "refresh_token" => Json(json!({
                     "access_token": "t2",
                     "token_type": "bearer",
@@ -155,12 +148,6 @@ fn urlencoded_pairs(body: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn urlencoded_contains(body: &str, key: &str, value: &str) -> bool {
-    urlencoded_pairs(body)
-        .iter()
-        .any(|(k, v)| k == key && v == value)
-}
-
 async fn logged_in_client(
     valid: &ValidTokens,
 ) -> (CimClient, Arc<SessionManager>) {
@@ -168,8 +155,20 @@ async fn logged_in_client(
     let base = format!("http://{addr}");
     let session = Arc::new(SessionManager::new(&base).unwrap());
     let client = CimClient::new(&base).unwrap().with_session(session.clone());
+    // Establish a session directly (the password grant is retired): the
+    // mock would only serve refresh_token grants over /token.
     session
-        .login_password("admin", "AdminPassword12345")
+        .adopt(
+            TokenResponse {
+                access_token: "t1".to_owned(),
+                token_type: "bearer".to_owned(),
+                expires_in: 3600,
+                refresh_token: Some("r1".to_owned()),
+                id_token: None,
+                scopes: None,
+            },
+            Some("admin"),
+        )
         .await
         .unwrap();
     (client, session)
@@ -268,36 +267,4 @@ async fn authz_check_maps_status_to_bool() {
 
     *valid.lock() = vec!["t1".into()];
     assert!(client.check(check).await.unwrap());
-}
-
-#[tokio::test]
-async fn password_grant_sends_required_form_fields() {
-    let valid: ValidTokens = Arc::new(Mutex::new(vec![]));
-    let captured: TokenBodies = Arc::new(Mutex::new(vec![]));
-    let addr = spawn_mock_with_capture(valid, captured.clone()).await;
-    let base = format!("http://{addr}");
-
-    let session = SessionManager::new(&base).unwrap();
-    session
-        .login_password("admin", "AdminPassword12345")
-        .await
-        .unwrap();
-
-    let body = captured
-        .lock()
-        .first()
-        .cloned()
-        .expect("password grant body");
-    assert!(urlencoded_contains(&body, "grant_type", "password"));
-    assert!(urlencoded_contains(&body, "username", "admin"));
-    assert!(urlencoded_contains(&body, "password", "AdminPassword12345"));
-    assert!(urlencoded_contains(
-        &body,
-        "scope",
-        "openid+profile+email+offline_access"
-    ));
-    assert!(body.contains("nonce="));
-    // The client registry is retired: no client fields ride the form.
-    assert!(!urlencoded_contains(&body, "client_id", "7"));
-    assert!(!urlencoded_contains(&body, "client_secret", "s3cret"));
 }

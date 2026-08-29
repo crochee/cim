@@ -144,6 +144,16 @@ async fn create_provider(
             issuer: input.issuer,
             jwks_uri: input.jwks_uri,
             audience: input.audience,
+            // `login_callback_uri` is the callback URI the login
+            // flow hands the browser to. Operators must set it
+            // explicitly: the self 'cim' row uses `CALLBACK_PATH`
+            // (its own form handler); external rows point at their
+            // IdP-side authorize / callback URL. We do not
+            // auto-fill here — a missing `login_callback_uri` would
+            // either dead-end the user or silently re-route them to
+            // the built-in page.
+            login_callback_uri: input.login_callback_uri,
+            client_id: input.client_id,
             ..Default::default()
         })
         .await?;
@@ -326,6 +336,8 @@ async fn put_provider(
     result.issuer = content.issuer;
     result.jwks_uri = content.jwks_uri;
     result.audience = content.audience;
+    result.login_callback_uri = content.login_callback_uri;
+    result.client_id = content.client_id;
     app.store.oidc_provider.put(&result).await?;
 
     // The provider row itself carries no role_id / statement; both

@@ -351,7 +351,7 @@ export interface OidcProvider {
   account_id: string | null;
   name: string;
   issuer: string;
-  jwks_uri: string | null;
+  jwks_uri: string;
   audience: string | null;
   /** Extra attributes (JSON); the self 'cim' row carries the discovery document. */
   attrs?: unknown;
@@ -473,14 +473,6 @@ export interface AuthzCheck {
   action: string;
   account_id?: string;
   context?: Record<string, string>;
-}
-
-/** Exchange-grant narrowing parameters. */
-export interface ExchangeNarrowing {
-  audience?: string;
-  account?: string | string[];
-  permission?: string | string[];
-  duration_seconds?: number;
 }
 
 export interface DiscoveryDocument {

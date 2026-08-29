@@ -478,7 +478,7 @@ pub struct OidcProvider {
     pub account_id: Option<String>,
     pub name: String,
     pub issuer: String,
-    pub jwks_uri: Option<String>,
+    pub jwks_uri: String,
     pub audience: Option<String>,
     pub attrs: Option<serde_json::Value>,
     pub created_at: NaiveDateTime,
@@ -558,19 +558,6 @@ pub struct AuthzCheck {
     pub account_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<BTreeMap<String, String>>,
-}
-
-/// RFC 8693 exchange narrowing.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct ExchangeNarrowing {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub audience: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub account: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub permission: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub duration_seconds: Option<u64>,
 }
 
 /// `GET /.well-known/openid-configuration` body.
