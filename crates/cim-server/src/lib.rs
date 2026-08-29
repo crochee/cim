@@ -4,6 +4,7 @@ pub mod auth;
 mod config;
 pub mod error;
 mod health;
+mod metrics;
 pub mod oidc;
 mod routes;
 pub mod services;

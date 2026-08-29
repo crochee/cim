@@ -25,7 +25,7 @@ use crate::AppState;
 pub fn openid_configuration(
     config: &AppConfig,
 ) -> oidc_provider::OpenIDConfiguration {
-    let issuer = format!("http://{}:{}", config.issuer, config.port);
+    let issuer = config.base_url();
     oidc_provider::OpenIDConfiguration {
         issuer: issuer.clone(),
         authorization_endpoint: format!("{issuer}{AUTHORIZE_PATH}"),

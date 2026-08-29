@@ -5,17 +5,16 @@ use crate::error::Result;
 use cim_slo::{errors, next_id};
 use cim_storage::{
     policy::{Content, ListParams, Policy},
-    Interface, WatchInterface, ID,
+    Interface, ID,
 };
 
 use crate::{
+    api::list,
     auth::Info,
     services::authorization::account_context,
-    valid::{ListWatch, Valid, ValidPath},
+    valid::{Valid, ValidPath},
     AppState,
 };
-
-use crate::api::list_watch;
 
 pub fn new_router(state: AppState) -> Router {
     Router::new()
@@ -37,7 +36,7 @@ async fn create_policy(
     let id = next_id().map_err(errors::any)?;
     app.store
         .policy
-        .create(&Policy {
+        .put(&Policy {
             id: id.to_string(),
             account_id: Some(target),
             desc: content.desc,
@@ -52,30 +51,15 @@ async fn create_policy(
 async fn list_policy(
     mut info: Info,
     app: AppState,
-    mut list_params: ListWatch<ListParams>,
+    Valid(mut opts): Valid<ListParams>,
 ) -> Result<Response> {
-    let target = list_params
-        .param()
-        .and_then(|p| p.account_id.clone())
+    let target = opts
+        .account_id
+        .clone()
         .unwrap_or_else(|| info.default_account());
-    if let Some(params) = list_params.param_mut() {
-        params.account_id = Some(target.clone());
-    }
+    opts.account_id = Some(target.clone());
     info.is_allow(&app, account_context(&target)).await?;
-    list_watch(app.store.policy.clone(), list_params, |value, opts| {
-        if let Some(ref v) = opts.id {
-            if value.id.ne(v) {
-                return true;
-            }
-        }
-        if let (Some(v), Some(a)) = (&opts.account_id, &value.account_id) {
-            if a.ne(v) {
-                return true;
-            }
-        }
-        false
-    })
-    .await
+    list(app.store.policy.clone(), opts).await
 }
 
 async fn get_policy(

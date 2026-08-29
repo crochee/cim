@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use chrono::Utc;
 use jsonwebkey as jwk;
 use rand::distr::SampleString;
@@ -5,6 +7,23 @@ use rsa::traits::{PrivateKeyParts, PublicKeyParts};
 use serde::Serialize;
 
 use cim_slo::{errors, Result};
+use cim_storage::key::{Keys, VerificationKey};
+use cim_storage::List;
+use tracing::warn;
+
+use crate::AppState;
+
+/// Signing-key cadence: how long a key signs
+/// ([`ROTATION_FREQUENCY_SECS`]) and how long its public half stays
+/// in `verification_keys` after retirement ([`KEEP_SECS`]). Shared
+/// by bootstrap (the initial row) and the in-process rotator so
+/// every writer of the row agrees.
+pub const ROTATION_FREQUENCY_SECS: i64 = 86_400;
+pub const KEEP_SECS: i64 = 604_800;
+
+/// How often each replica's rotation loop wakes. Every wake costs
+/// one tiny read of the `key` row; only a due rotation writes.
+const CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Serialize)]
 pub struct JsonWebKeySet {
@@ -83,4 +102,276 @@ pub fn create_key() -> Result<(jwk::JsonWebKey, jwk::JsonWebKey)> {
     signing_key_pub.key =
         jwk_to_public(signing_key.key.clone()).map_err(errors::any)?;
     Ok((signing_key, signing_key_pub))
+}
+
+/// Rotate the signing material of one `Keys` row in place: mint a
+/// fresh key, retire the current one into `verification_keys` (with
+/// a [`KEEP_SECS`] grace), and drop verification keys whose grace
+/// has elapsed. Pure transformation — no I/O — so the caller owns
+/// the read/guard/write ordering.
+pub(crate) fn rotate_row(row: &mut Keys) -> Result<()> {
+    let now_time = time_now();
+    let (signing_key, signing_key_pub) = create_key()?;
+
+    row.verification_keys.retain(|vk| vk.expiry > now_time);
+    let fresh = VerificationKey {
+        expiry: now_time + KEEP_SECS,
+        public_key: signing_key_pub.clone(),
+    };
+    let mut rotated = vec![fresh];
+    rotated.append(&mut row.verification_keys);
+    row.verification_keys = rotated;
+
+    row.signing_key = signing_key;
+    row.signing_key_pub = signing_key_pub;
+    row.next_rotation = now_time + ROTATION_FREQUENCY_SECS;
+    Ok(())
+}
+
+/// The storage surface the rotation loop needs. Kept as a small local
+/// trait so the loop is unit-testable without a database; the CAS is
+/// the multi-replica write guard.
+#[async_trait::async_trait]
+trait RotationGuard: Send + Sync {
+    async fn list(&self) -> Result<List<Keys>>;
+    /// Write `row` only when the stored `next_rotation` still equals
+    /// `expected`. `true` = this writer's write landed.
+    async fn rotate_cas(&self, row: &Keys, expected: i64) -> Result<bool>;
+}
+
+#[async_trait::async_trait]
+impl RotationGuard for cim_storage::KeysImpl {
+    async fn list(&self) -> Result<List<Keys>> {
+        let mut output = List::default();
+        cim_storage::Interface::list(self, &(), &mut output).await?;
+        Ok(output)
+    }
+
+    async fn rotate_cas(&self, row: &Keys, expected: i64) -> Result<bool> {
+        self.rotate_if_next_rotation(row, expected).await
+    }
+}
+
+/// Rotate when the stored row says so.
+///
+/// Returns `(wrote, next_rotation)`:
+/// - `wrote = true` — this call's CAS write landed.
+/// - `wrote = false` — the row was not due, another replica won the
+///   CAS race, or no row existed; `next_rotation` is the value this
+///   call observed (or computed) so the caller can detect staleness
+///   against its local cache and converge.
+async fn rotate_if_due<S>(store: &S) -> Result<(bool, i64)>
+where
+    S: RotationGuard,
+{
+    let output = store.list().await?;
+    let mut row = output
+        .data
+        .into_iter()
+        .next()
+        .ok_or_else(|| errors::not_found("signing key row missing"))?;
+    if row.next_rotation > time_now() {
+        return Ok((false, row.next_rotation));
+    }
+    let expected = row.next_rotation;
+    rotate_row(&mut row)?;
+    let wrote = store.rotate_cas(&row, expected).await?;
+    Ok((wrote, row.next_rotation))
+}
+
+/// One rotation-loop wake: rotate when due (CAS-guarded, only one
+/// replica can win) and keep this replica's JWKS cache converged with
+/// the shared `key` row.
+///
+/// Every replica runs this loop every [`CHECK_INTERVAL`] with one tiny
+/// read of the `key` row. Convergence, not coordination, keeps the
+/// caches coherent:
+/// - the CAS winner refreshes its cache immediately (signing switches
+///   to the new key with no TTL window);
+/// - a loser or an observer whose cached `next_rotation` differs from
+///   the stored row refreshes too — so a rotation performed by any
+///   replica propagates to every other replica within one check
+///   interval, well under the 10-minute JWKS TTL;
+/// - the unknown-`kid` path in [`crate::oidc::token::tokenx`] remains
+///   the zero-latency fallback for the rare race between a rotation
+///   and an in-flight token minted with the retired key.
+async fn sync_keys(state: &AppState) -> Result<()> {
+    let (wrote, next_rotation) = rotate_if_due(&state.store.key).await?;
+    crate::metrics::set_key_next_rotation((next_rotation - time_now()) as f64);
+    if wrote {
+        state.access_token.refresh_cache().await?;
+        return Ok(());
+    }
+    if state.access_token.cached_next_rotation().await != Some(next_rotation) {
+        state.access_token.refresh_cache().await?;
+    }
+    Ok(())
+}
+
+/// Background signing-key rotation, owned by the server process.
+///
+/// Every replica runs this loop: every [`CHECK_INTERVAL`] it re-reads
+/// the `key` row directly from the store (one tiny read per minute,
+/// negligible next to the hot token path) and rotates when
+/// `next_rotation` is due. The due-decision deliberately bypasses the
+/// JWKS cache — the cache can be up to a TTL stale, and a due
+/// rotation must not wait on it. Concurrent replicas race under the
+/// `next_rotation` compare-and-swap guard (see
+/// [`cim_storage::KeysImpl::rotate_if_next_rotation`]); the loser
+/// simply skips. After a successful rotation the writer refreshes its
+/// JWKS cache immediately and the rest converge on the next wake (see
+/// [`sync_keys`]) — no TTL window, no unknown-`kid` retries on the hot
+/// path.
+pub fn spawn_key_rotation(state: AppState) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(CHECK_INTERVAL).await;
+            match sync_keys(&state).await {
+                Ok(()) => {}
+                Err(err) => warn!("key rotation failed: {err}"),
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod rotation_tests {
+    use super::*;
+
+    fn row(due: bool, grace_expired: bool) -> Keys {
+        let (signing_key, signing_key_pub) = create_key().unwrap();
+        let now = time_now();
+        Keys {
+            id: "1".to_owned(),
+            signing_key,
+            signing_key_pub: signing_key_pub.clone(),
+            verification_keys: vec![VerificationKey {
+                // Either long-expired or comfortably inside the grace
+                // window, per the test.
+                expiry: if grace_expired { now - 1 } else { now + 3600 },
+                public_key: signing_key_pub,
+            }],
+            next_rotation: if due { now - 1 } else { now + 3600 },
+        }
+    }
+
+    #[test]
+    fn rotate_row_swaps_signing_key_and_keeps_grace() {
+        let mut before = row(true, false);
+        let old_kid = before.signing_key.key_id.clone();
+        let old_pub = before.signing_key_pub.clone();
+        let old_next = before.next_rotation;
+
+        rotate_row(&mut before).unwrap();
+
+        let new_kid = before.signing_key.key_id.clone();
+        assert_ne!(new_kid, old_kid, "rotation must mint a new key");
+        assert_eq!(
+            before.signing_key_pub.key_id, new_kid,
+            "row's public half tracks the new signing key"
+        );
+        assert_eq!(
+            before.verification_keys.len(),
+            2,
+            "retired key joins the fresh one in verification_keys"
+        );
+        assert_eq!(
+            before.verification_keys[1].public_key.key_id, old_pub.key_id,
+            "retired signing key is kept for its grace window"
+        );
+        assert!(before.next_rotation > old_next);
+    }
+
+    #[test]
+    fn rotate_row_drops_expired_verification_keys() {
+        let mut before = row(true, true);
+        rotate_row(&mut before).unwrap();
+        assert_eq!(
+            before.verification_keys.len(),
+            1,
+            "grace-expired keys are pruned on rotation"
+        );
+    }
+
+    #[tokio::test]
+    async fn rotate_if_due_skips_when_guard_says_not_due() {
+        let mock = GuardMock::with_row(row(false, false));
+        let (wrote, next_rotation) = rotate_if_due(&mock).await.unwrap();
+        assert!(!wrote, "a future next_rotation must not rotate");
+        assert_eq!(
+            next_rotation, mock.row.next_rotation,
+            "a skipped rotation reports the observed row value"
+        );
+        assert!(
+            mock.written().is_none(),
+            "a future next_rotation must leave the row untouched"
+        );
+    }
+
+    #[tokio::test]
+    async fn rotate_if_due_rotates_and_writes_when_due() {
+        let mock = GuardMock::with_row(row(true, false));
+        let (wrote, next_rotation) = rotate_if_due(&mock).await.unwrap();
+        assert!(wrote, "a due row must be rotated by the CAS winner");
+        let written = mock.written().expect("row was written");
+        assert_eq!(written.id, "1");
+        assert_eq!(written.next_rotation, next_rotation);
+        assert!(written.next_rotation > time_now());
+    }
+
+    #[tokio::test]
+    async fn rotate_if_due_loses_the_race_without_writing() {
+        // A concurrent replica rotated between our read and our write:
+        // the CAS must reject the stale write (rows_affected = 0).
+        let mock = GuardMock::with_cas_ok(false);
+        let (wrote, _) = rotate_if_due(&mock).await.unwrap();
+        assert!(!wrote, "a lost CAS race must not claim the write");
+    }
+
+    use std::sync::Mutex;
+
+    struct GuardMock {
+        row: Keys,
+        cas_ok: bool,
+        written: Mutex<Option<Keys>>,
+    }
+
+    impl GuardMock {
+        fn with_row(row: Keys) -> Self {
+            Self {
+                row,
+                cas_ok: true,
+                written: Mutex::new(None),
+            }
+        }
+
+        fn with_cas_ok(cas_ok: bool) -> Self {
+            Self {
+                row: row(true, false),
+                cas_ok,
+                written: Mutex::new(None),
+            }
+        }
+
+        fn written(&self) -> Option<Keys> {
+            self.written.lock().expect("mock lock").clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl RotationGuard for GuardMock {
+        async fn list(&self) -> Result<List<Keys>> {
+            let mut output = List::default();
+            output.data.push(self.row.clone());
+            Ok(output)
+        }
+
+        async fn rotate_cas(&self, row: &Keys, expected: i64) -> Result<bool> {
+            if self.cas_ok && self.row.next_rotation == expected {
+                *self.written.lock().expect("mock lock") = Some(row.clone());
+                return Ok(true);
+            }
+            Ok(false)
+        }
+    }
 }

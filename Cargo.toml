@@ -6,11 +6,9 @@ members = [
   "crates/cim-pim",
   "crates/cim-storage",
   "crates/cim-slo",
-  "crates/cim-watch",
   "crates/cim-client",
   "crates/cim-cli",
   "crates/cim-operator",
-  "crates/cim-ops",
 ]
 default-members = ["crates/cim-server"]
 
@@ -23,7 +21,6 @@ edition = "2021"
 cim-pim = { path = "crates/cim-pim" }
 cim-storage = { path = "crates/cim-storage" }
 cim-slo = { path = "crates/cim-slo" }
-cim-watch = { path = "crates/cim-watch" }
 cim-client = { path = "crates/cim-client" }
 cim-telemetry = { path = "crates/cim-telemetry" }
 cim-server = { path = "crates/cim-server" }
@@ -113,6 +110,8 @@ constant_time_eq = "0.5"
 openssl = { version = "0.10", default-features = false, features = ["vendored"] }
 base64 = "0.23"
 cookie = "0.18"
+jsonwebtoken = { version = "11.0", features = ["rust_crypto"] }
+sha2 = "0.11"
 [profile.release]
 codegen-units = 16
 debug = false

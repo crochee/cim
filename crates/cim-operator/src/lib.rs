@@ -35,7 +35,6 @@ pub mod events;
 pub mod finalizer;
 pub mod manager;
 pub mod metrics;
-pub mod migrations;
 pub mod reconcile;
 pub mod reflector_builder;
 pub mod resources;

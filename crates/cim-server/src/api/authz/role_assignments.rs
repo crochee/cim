@@ -19,14 +19,14 @@ use cim_slo::{errors, next_id};
 use cim_storage::{
     group, role,
     role_assignment::{Content, ListParams, PrincipalType, RoleAssignment},
-    service_account, user, Interface, WatchInterface, ID,
+    service_account, user, Interface, ID,
 };
 
 use crate::{
-    api::list_watch,
+    api::list,
     auth::Info,
     services::authorization::{account_context, is_platform_chain},
-    valid::{ListWatch, Valid, ValidPath},
+    valid::{Valid, ValidPath},
     AppState,
 };
 
@@ -157,7 +157,7 @@ async fn create_role_assignment(
     let id = next_id().map_err(errors::any)?;
     app.store
         .role_assignment
-        .create(&RoleAssignment {
+        .put(&RoleAssignment {
             id: id.to_string(),
             role_id: input.role_id,
             principal_type: input.principal_type,
@@ -182,7 +182,7 @@ async fn create_role_assignment(
 async fn list_role_assignment(
     mut info: Info,
     app: AppState,
-    list_params: ListWatch<ListParams>,
+    Valid(mut opts): Valid<ListParams>,
 ) -> Result<Response> {
     let target = info.default_account();
     info.is_allow(&app, account_context(&target)).await?;
@@ -190,47 +190,14 @@ async fn list_role_assignment(
     // Tenant scoping: non-platform callers only see assignments whose
     // roles belong to their own chain (SQL-side subquery filter).
     let chain = app.store.account_impl.chain(&target).await?;
-    let list_params = if is_platform_chain(&app, &chain).await {
-        list_params
-    } else {
+    if !is_platform_chain(&app, &chain).await {
         let Some(scope) = chain.first().cloned() else {
             return Err(errors::forbidden("unknown account").into());
         };
-        match list_params {
-            ListWatch::List(mut opts) => {
-                opts.account_id = Some(scope);
-                ListWatch::List(opts)
-            }
-            ListWatch::Watch(mut opts) => {
-                opts.account_id = Some(scope);
-                ListWatch::Watch(opts)
-            }
-        }
-    };
+        opts.account_id = Some(scope);
+    }
 
-    list_watch(
-        app.store.role_assignment.clone(),
-        list_params,
-        |value, opts| {
-            if let Some(v) = &opts.id {
-                if value.id.ne(v) {
-                    return true;
-                }
-            }
-            if let Some(v) = &opts.role_id {
-                if value.role_id.ne(v) {
-                    return true;
-                }
-            }
-            if let Some(v) = &opts.principal_id {
-                if value.principal_id.ne(v) {
-                    return true;
-                }
-            }
-            false
-        },
-    )
-    .await
+    list(app.store.role_assignment.clone(), opts).await
 }
 
 /// Load-then-check: fetch the row, resolve its role's account and

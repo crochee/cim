@@ -109,12 +109,6 @@ impl DatabaseController {
             state,
             ready_replicas,
             pvc_names,
-            migrate_version: String::new(),
-            migrated_version: String::new(),
-            migration_in_progress: false,
-            previous_replicas: 0,
-            rollback_attempts: 0,
-            last_migration_error: None,
             backup_pvc: Some(format!("{db_name}-backup")),
         })
     }
@@ -290,7 +284,6 @@ mod tests {
                 name: "root".to_string(),
                 key: "password".to_string(),
             },
-            migration: None,
         }
     }
 

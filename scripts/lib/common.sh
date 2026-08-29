@@ -29,16 +29,14 @@ ROOT_DEFAULT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 : "${ROOT:=${ROOT_DEFAULT}}"
 : "${LOG_DIR:=${ROOT}/.dev}"
 
-# 四个本地镜像的 name + Dockerfile 映射。dev/{03,04} 显式引用 cim-operator /
-# cim-server / cim-web; cim-ops 不在 CR spec 里直接出现, 但 operator 的
-# migration / key-rotation Job 会从 cim-server 派生 cim-ops (共享 tag),
-# 因此也要 build + load, 否则 operator 会卡在 ImagePullBackOff。
+# 三个本地镜像的 name + Dockerfile 映射。dev/{03,04} 显式引用 cim-operator /
+# cim-server / cim-web; 迁移与备份 Job 复用 cim-server / mariadb 官方镜像,
+# 无需额外 build。
 # 格式: "name:Dockerfile" — 镜像名不带 registry 前缀。
 CIM_IMAGES=(
     "cim-operator:Dockerfile.operator"
     "cim-server:Dockerfile.server"
     "cim-web:Dockerfile.web"
-    "cim-ops:Dockerfile.ops"
 )
 
 # 后台 port-forward 的 pid 由调用方在 EXIT 时清理; 全局数组便于聚合。

@@ -103,9 +103,9 @@ pub async fn run(cfg: OperatorConfig) -> Result<()> {
 
     // The operator exposes liveness / readiness / Prometheus on the
     // configured bind address. JWKS publication is no longer our
-    // concern — `cim-ops keys rotate` is the sole writer of the
-    // `key` table and `cim-server` reads that table on every token
-    // request, so no operator webhook is required for rotation.
+    // concern — `cim-server` owns key rotation in-process (a periodic
+    // task rotates the `key` row and refreshes its JWKS cache), so no
+    // operator webhook is required for rotation.
     let webhook_handle = manager.spawn_webhook();
     let manager_handle = tokio::spawn(async move {
         if let Err(e) = manager.run_until_shutdown().await {

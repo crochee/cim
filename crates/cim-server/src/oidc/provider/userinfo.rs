@@ -6,7 +6,7 @@ use axum_extra::{
 use serde::Serialize;
 
 use crate::error::Result;
-use crate::oidc::token::{Claims, Token};
+use crate::oidc::token::Claims;
 use crate::AppState;
 
 /// Whitelisted userinfo payload. Returning the full [`Claims`] shape
@@ -49,7 +49,13 @@ pub(crate) async fn userinfo(
     app: AppState,
     TypedHeader(info): TypedHeader<Authorization<Bearer>>,
 ) -> Result<Json<UserInfo>> {
-    let claims = app.access_token.verify(info.token()).await?;
+    // The shared `AccessToken` is constructed before bootstrap runs,
+    // so its audience set is empty; resolve the self provider id
+    // through the process-lifetime cache (`App::oidc_token_audience`)
+    // — one database read per process on first hit, zero afterwards.
+    let store = crate::oidc::store::OIDCStoreImpl::new(app.clone());
+    let aud = app.oidc_token_audience(&store).await?;
+    let claims = app.access_token.verify_aud(info.token(), aud).await?;
     Ok(Json(claims.into()))
 }
 

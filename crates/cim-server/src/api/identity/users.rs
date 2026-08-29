@@ -5,11 +5,11 @@ use crate::error::Result;
 use cim_slo::errors;
 use cim_storage::{user, user::User, Interface};
 
-use crate::api::list_watch;
 use crate::{
+    api::list,
     auth::{Info, OptionalInfo},
     services::{self, authorization::account_context},
-    valid::{ListWatch, Valid, ValidPath},
+    valid::{Valid, ValidPath},
     AppState,
 };
 
@@ -48,32 +48,17 @@ async fn create_user(
 async fn list_user(
     mut info: Info,
     app: AppState,
-    mut list_params: ListWatch<user::ListParams>,
+    Valid(mut opts): Valid<user::ListParams>,
 ) -> Result<Response> {
     // Default the scope to the caller's (or restricted) account so tenant
     // listings never leak across accounts.
-    let target = list_params
-        .param()
-        .and_then(|p| p.account_id.clone())
+    let target = opts
+        .account_id
+        .clone()
         .unwrap_or_else(|| info.default_account());
-    if let Some(params) = list_params.param_mut() {
-        params.account_id = Some(target.clone());
-    }
+    opts.account_id = Some(target.clone());
     info.is_allow(&app, account_context(&target)).await?;
-    list_watch(app.store.user.clone(), list_params, |value, opts| {
-        if let Some(v) = &opts.id {
-            if value.id.ne(v) {
-                return true;
-            }
-        }
-        if let Some(v) = &opts.account_id {
-            if value.account_id.ne(v) {
-                return true;
-            }
-        }
-        false
-    })
-    .await
+    list(app.store.user.clone(), opts).await
 }
 
 async fn get_user(

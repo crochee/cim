@@ -11,14 +11,14 @@ use crate::error::Result;
 use cim_slo::{errors, next_id};
 use cim_storage::{
     service_account::{Content, ListParams, ServiceAccount},
-    Interface, WatchInterface,
+    Interface,
 };
 
 use crate::{
-    api::list_watch,
+    api::list,
     auth::Info,
     services::authorization::account_context,
-    valid::{ListWatch, Valid, ValidPath},
+    valid::{Valid, ValidPath},
     AppState,
 };
 
@@ -60,7 +60,7 @@ async fn create_service_account(
     let secret = new_secret();
     app.store
         .service_account
-        .create(&ServiceAccount {
+        .put(&ServiceAccount {
             id: id.to_string(),
             account_id: input.account_id,
             name: input.name,
@@ -83,39 +83,15 @@ async fn create_service_account(
 async fn list_service_account(
     mut info: Info,
     app: AppState,
-    mut list_params: ListWatch<ListParams>,
+    Valid(mut opts): Valid<ListParams>,
 ) -> Result<Response> {
-    let target = list_params
-        .param()
-        .and_then(|p| p.account_id.clone())
+    let target = opts
+        .account_id
+        .clone()
         .unwrap_or_else(|| info.default_account());
-    if let Some(params) = list_params.param_mut() {
-        params.account_id = Some(target.clone());
-    }
+    opts.account_id = Some(target.clone());
     info.is_allow(&app, account_context(&target)).await?;
-    list_watch(
-        app.store.service_account.clone(),
-        list_params,
-        |value, opts| {
-            if let Some(v) = &opts.id {
-                if value.id.ne(v) {
-                    return true;
-                }
-            }
-            if let Some(v) = &opts.account_id {
-                if value.account_id.ne(v) {
-                    return true;
-                }
-            }
-            if let Some(v) = &opts.name {
-                if value.name.ne(v) {
-                    return true;
-                }
-            }
-            false
-        },
-    )
-    .await
+    list(app.store.service_account.clone(), opts).await
 }
 
 async fn get_service_account(

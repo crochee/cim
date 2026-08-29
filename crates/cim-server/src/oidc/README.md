@@ -117,6 +117,11 @@ POST /token  grant_type=authorization_code
   [`provider/authorize.rs`](../cim-server/src/oidc/provider/authorize.rs#L230-L237)。
 - **`redirect_uri` 必须与 OP issuer 同源**(或 dev 模式 `localhost*`)。见
   [`provider/authorize.rs`](../cim-server/src/oidc/provider/authorize.rs#L264-L287)。
+- **登录状态无副本亲和**:pending `/authorize` 落 `auth_request` 表(而非
+  进程内存),`cim_oidc_state` cookie 里的 `state` 就是 lookup key——
+  `GET /login` 打到 replica A、`POST /login/callback` 打到 replica B
+  也能完成流程。`cim-server` 因此是水平可扩展的无状态工作负载(轮转
+  与 JWKS 缓存均按副本收敛,见 `docs/operator/reconcile.md` §4.2)。
 - **CSRF 双闸**:`state` 同时走 cookie(`cim_oidc_state`,`HttpOnly + Secure
   + SameSite=Lax + path=/login`)和表单隐藏域;任何一边对不上就在
   `login_callback` 里 400 + 清理 cookie。见

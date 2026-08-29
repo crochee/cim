@@ -59,7 +59,7 @@ impl Interface for OidcProviderImpl {
         sqlx::query(
             r#"REPLACE INTO `oidc_provider`
             (`id`,`account_id`,`name`,`issuer`,`jwks_uri`,`audience`,`login_callback_uri`,`client_id`,`authorization_endpoint`,`token_endpoint`,`userinfo_endpoint`,`revocation_endpoint`,`id_token_signing_alg_values_supported`,`grant_types_supported`,`subject_types_supported`,`response_types_supported`,`scopes_supported`,`token_endpoint_auth_methods_supported`,`code_challenge_methods_supported`,`claims_supported`,`attrs`)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);"#,
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);"#,
         )
         .bind(id)
         .bind(account_id)

@@ -20,6 +20,7 @@ cim-telemetry = { workspace = true }
 
 clap = { workspace = true }
 anyhow = { workspace = true }
+thiserror = { workspace = true }
 tracing = { workspace = true }
 serde_json = { workspace = true }
 serde = { workspace = true }
@@ -47,12 +48,13 @@ dotenvy = { workspace = true }
 uuid = { workspace = true }
 prometheus = { workspace = true }
 base64 = "0.23"
-jsonwebtoken = { version = "11.0", features = ["rust_crypto"] }
-sha2 = "0.11"
+jsonwebtoken = { workspace = true }
+sha2 = { workspace = true }
 rsa = { version = "0.9" }
 constant_time_eq = { workspace = true }
 serde_urlencoded = { workspace = true }
 async-stream = { version = "0.3" }
+lazy_static = { workspace = true }
 
 [dev-dependencies]
 mockall = { workspace = true }

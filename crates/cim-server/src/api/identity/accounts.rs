@@ -1,15 +1,18 @@
-use axum::{response::Response, routing::get, Json, Router};
+use axum::{
+    response::{IntoResponse, Response},
+    routing::get,
+    Json, Router,
+};
 use http::StatusCode;
 
 use crate::error::Result;
 use cim_slo::errors;
 use cim_storage::{account, account::Account, Interface};
 
-use crate::api::list_watch;
 use crate::{
     auth::Info,
     services::{self, identity::Created},
-    valid::{ListWatch, Valid, ValidPath},
+    valid::{Valid, ValidPath},
     AppState,
 };
 
@@ -59,16 +62,15 @@ async fn create_account(
 async fn list_account(
     mut info: Info,
     app: AppState,
-    list_params: ListWatch<account::ListParams>,
+    Valid(opts): Valid<account::ListParams>,
 ) -> Result<Response> {
-    let target = list_params
-        .param()
-        .and_then(|p| p.id.clone())
-        .unwrap_or_else(|| info.default_account());
+    let target = opts.id.clone().unwrap_or_else(|| info.default_account());
     info.is_allow(&app, account_context(&target)).await?;
 
     // Restricted tokens only see their own subtrees: precompute the
-    // allowed account ids (accounts are few; chains are tiny).
+    // allowed account ids and post-filter the response (accounts are
+    // few; chains are tiny). Previously this guard only shaped the SSE
+    // watch stream; it now applies to the plain REST list as well.
     let restricted = info
         .claims
         .restriction
@@ -102,15 +104,14 @@ async fn list_account(
         }
         allowed_ids = Some(allowed);
     }
-    list_watch(
-        app.store.account.clone(),
-        list_params,
-        move |value, _opts| match &allowed_ids {
-            Some(allowed) => !allowed.contains(&value.id),
-            None => false,
-        },
-    )
-    .await
+
+    let mut list = cim_storage::List::default();
+    app.store.account.list(&opts, &mut list).await?;
+    if let Some(allowed) = allowed_ids {
+        list.data.retain(|account| allowed.contains(&account.id));
+        list.total = list.data.len() as i64;
+    }
+    Ok(Json(list).into_response())
 }
 async fn get_account(
     mut info: Info,

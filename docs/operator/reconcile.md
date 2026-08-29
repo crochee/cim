@@ -11,15 +11,22 @@ spec:
 1. **Deployment** for `cim-server` (not a hand-rolled pod pool).
 2. **conditions[]-driven** status model (no explicit 5-state
    `RollingState` enum).
-3. **mariadb-dump / restore** for migration rollback (not
+3. **mariadb-dump / restore** for schema recovery (not
    `Migrator::undo`).
 4. **Root CA private key never leaves the operator** (root + intermediate
    separated).
-5. **Architecture 2**: a single `cim-ops` CLI image handles `migrate`,
-   `keys rotate`, `keys publish`, `db dump`, `db restore`. Migration
-   runs as a `Job` invoking `cim-ops`; key rotation is driven by a
-   `CronJob` invoking `cim-ops` and the operator's `/v1/keys`
-   webhook. `cim-server` carries zero rotation/migrate code.
+5. **Architecture 3 (revised)**: migrations are **owned entirely by
+   `cim-server`** — the `.sql` set is baked into the server image
+   and every replica applies `sqlx::migrate` at startup before
+   binding listeners (`RUN_MIGRATIONS` defaults on). There is no
+   `migrate up` subcommand, no one-shot migrate Job, and no
+   migration ConfigMap; the operator renders no migration child.
+   Database backup / restore runs the **official `mariadb` image**
+   (`mariadb-dump` / `mariadb`) against the `<cr>-db-backup` PVC;
+   signing-key rotation runs **in-process**
+   inside `cim-server` (a periodic task that rotates the `Keys` row
+   and refreshes the JWKS cache) and has no CLI form. The operator
+   owns no rotation code and no `/v1/keys` webhook.
 
 The companion spec at
 `docs/superpowers/specs/2026-08-23-cim-operator-design.md` describes
@@ -32,11 +39,11 @@ key rotation lifecycle, and TLS lifecycle.
 | Decision | Resolution | Rationale |
 | --- | --- | --- |
 | TLS issuance | Operator-built **EC P-256** root CA + intermediate, stored in `<cr.name>-web-root-ca` (root) and `<cr.name>-web-tls` (intermediate) | Mirrors `kubeadm` and `etcd-operator`. Root key never leaves the operator. |
-| Pod rolling | Use **Deployment** with `cim.crochee.io/role=server` label; intermediate migrate pods use a different label so the Service selector naturally excludes them | Re-enables `autoscaling`, `PodDisruptionBudget`, `kubectl rollout`. The original `RollingState` machine became the price of bypassing these for no real benefit. |
-| Status model | Use **`conditions[]`** (`DatabaseReady`, `ServerReady`, `WebReady`, `KeyRotationConfigured`, `MigrationReady`, `CertificateReady`, `CAInitialized`) plus `phase` | Aligns with cert-manager, Crossplane, Knative. A 5-state `RollingState` was too implementation-specific. |
-| Migration rollback | **forward-only migrations + mariadb-dump / restore** when `autoRollback: true` AND `destructive: true` | `Migrator::undo` cannot reliably reverse partial DDL in InnoDB; `mariadb-dump` is a battle-tested restore path. Both flags are off by default. |
-| Migrate pre-check | `cim-ops migrate up` validates `_cim_migrations` table existence, version monotonicity, and dir/file completeness **before** running `Migrator::run` | Catches dirty state, mismatched dir, and missing files at the CLI boundary rather than half-applied DDL in InnoDB. Pre-check failure exits non-zero without touching the schema. |
-| Key rotation driver | K8s `CronJob` runs a one-shot `cim-ops` Pod: `cim-ops keys rotate` (DB write) → `cim-ops keys publish` (HTTP to operator `/v1/keys`); the two stages are decoupled and a publish failure does **not** roll back the DB. | `cim-server` carries zero rotation code. The CronJob is the only driver; `cim-ops` is a single-image CLI for migrate + rotate. `KeyRotator::rotate()` is a business-domain operation on the `Keys` table — its atomicity boundary is the DB transaction, not a two-phase commit with k8s. |
+| Pod rolling | Use **Deployment** with `cim.crochee.io/role=server` label; a single template serves both the migration and steady-state phases (migrations run at startup) | Re-enables `autoscaling`, `PodDisruptionBudget`, `kubectl rollout`. The original `RollingState` machine became the price of bypassing these for no real benefit. |
+| Status model | Use **`conditions[]`** (`DatabaseReady`, `ServerReady`, `WebReady`, `CertificateReady`, `CAInitialized`) plus `phase` | Aligns with cert-manager, Crossplane, Knative. A 5-state `RollingState` was too implementation-specific. |
+| Schema recovery | **forward-only migrations + manual `mariadb-dump` restore** from the `<cr>-db-backup` PVC | `Migrator::undo` cannot reliably reverse partial DDL in InnoDB; `mariadb-dump` is a battle-tested restore path. The operator does not orchestrate the restore in-process. |
+| Migrate driver | **`cim-server` startup** — the `.sql` set is baked into the server image and every replica applies `sqlx::migrate` before binding listeners (`RUN_MIGRATIONS` defaults on) | One code path for local dev and the cluster; a pod is only Ready after its migrations finished, so Deployment readiness doubles as the migration signal. sqlx's checksum validation in `_cim_migrations` guards against dirty/diverged history. No operator migration child exists. |
+| Key rotation driver | In-process periodic task inside `cim-server` (`spawn_key_rotation`), running on **every replica**: every 60s it re-reads `Keys.next_rotation` directly from the store and, when due, rotates the row and immediately refreshes that replica's JWKS cache. There is no CLI and no CronJob; to rotate immediately, set `key.next_rotation` in the past and any replica's loop picks it up within 60s. | `cim-server` owns both the `Keys` writes and the JWKS cache, so a rotation propagates to signing/verification with no TTL window and no operator webhook. The `next_rotation` re-read guard makes the per-replica loops safe: only the first replica to observe a due row writes. |
 
 ## 2. CR additions
 
@@ -53,12 +60,8 @@ spec:
       commonName: ""                            # empty = ingress.host
       sans: []                                  # additional SANs
   database:
-    migration:
-      autoRollback: false            # default false (avoids accidental destructive ops)
-      destructive: false             # second-stage guard; required for restore
-      attemptsBeforeFailing: 1       # Job's backoffLimit; pre-check skips retries
-      timeoutSeconds: 300            # Job's activeDeadlineSeconds
-      schedulingWindowSeconds: 0     # 0 = any time
+    # No `migration` spec: migrations are owned by the cim-server
+    # image (baked `.sql` set applied at startup).
   server:
     podManagementPolicy: OrderedReady  # OrderedReady | Parallel
 ```
@@ -76,21 +79,12 @@ status:
       status: "True"
       reason: IntermediateIssued
       message: "renews at 2026-11-21T00:00:00Z"
-    - type: MigrationReady
-      status: "True"
-      reason: UpToDate
-      message: "migratedVersion=20260824000001"
-    # DatabaseReady / ServerReady / WebReady / KeyRotationConfigured unchanged
+    # DatabaseReady / ServerReady / WebReady unchanged. There is no
+    # MigrationReady condition — migrations are a startup phase of
+    # the cim-server Deployment, so ServerReady already implies the
+    # schema is migrated.
   database:
-    migrateVersion: "20260824000001"     # currently-mounted CM annotation
-    migratedVersion: "20260824000001"   # last successful migration
-    migrationInProgress: false
-    lastMigrationError:                 # populated on failure
-      code: ""
-      message: ""
-      attemptPod: ""
-      timestamp: ""
-    backupPVC: cim-db-backup            # referenced by rollback path
+    backupPVC: cim-db-backup            # provisioned for mariadb-dump backup
 ```
 
 The previously proposed `status.server.rollingState` is **removed**.
@@ -109,13 +103,12 @@ async fn reconcile_cim(cim: Arc<Cim>, ctx: Arc<Ctx>) -> Result<Action> {
     reconcile_db_sts(cim).await?;                 // §6
     reconcile_db_service(cim).await?;
     reconcile_db_pvc(cim).await?;
-    reconcile_db_backup_pvc(cim).await?;          // §7
+    reconcile_db_backup_pvc(cim).await?;          // §6 (mariadb-dump target)
     reconcile_db_bootstrap_job(cim).await?;       // spec §5.2
-    reconcile_migrate_cm(cim).await?;             // §8
 
-    // Phase 2: server (Deployment, see §4)
-    let migration = reconcile_migration(cim).await?;   // §9
-    reconcile_server_deployment(cim, &migration).await?;  // §10
+    // Phase 2: server (Deployment, see §4). Migrations are NOT a
+    // child: the server image applies sqlx::migrate at startup.
+    reconcile_server_deployment(cim).await?;      // §4 / §10
     reconcile_server_service(cim).await?;
     reconcile_server_config(cim).await?;          // toml
     reconcile_server_secret(cim).await?;
@@ -128,62 +121,67 @@ async fn reconcile_cim(cim: Arc<Cim>, ctx: Arc<Ctx>) -> Result<Action> {
     reconcile_web_service(cim).await?;
     reconcile_web_ingress(cim).await?;
 
-    // Phase 4: key rotation
-    reconcile_key_rotation_cron(cim).await?;
-
-    refresh_status(cim, &migration).await;
+    refresh_status(cim).await;
     Ok(Action::requeue(Duration::from_secs(30)))
 }
 ```
 
-Phase 1 is sequential. Phases 2–4 may `tokio::try_join!` against each
+Phase 1 is sequential. Phases 2–3 may `tokio::try_join!` against each
 other; each sub-reconciler writes its own conditions and a final
 `refresh_status` aggregates the overall `phase`.
 
+> **Key rotation is not reconciled by the operator.** Signing-key
+> rotation runs in-process inside `cim-server` (see §9.8) — the
+> operator renders no CronJob, no `/v1/keys` webhook, and no
+> `KeyRotationConfigured` condition.
+
 ## 4. Server Deployment model (not a hand-rolled pod pool)
 
-The Operator reconciles a `Deployment` for `cim-server`. There are two
-flavors of pod template that the Operator toggles by writing the
-**same** Deployment with different pod-template fields:
+The Operator reconciles a `Deployment` for `cim-server`. There is a
+single pod-template flavor — migrations are part of startup, not a
+special mode:
 
-| Variant | When | `RUN_MIGRATIONS` env | `migrations` volume | pod label `cim.crochee.io/role` |
-| --- | --- | --- | --- | --- |
-| idle | default (no migration in flight) | `false` | not mounted | `server` |
-| migrate | a CM `migrate-version` change is detected | `true` | `cim-migrate-files` mounted at `/etc/cim/migrations` | `server-migrate` |
+| Aspect | Value |
+| --- | --- |
+| `RUN_MIGRATIONS` env | **not set** — the binary default is on; the image also sets `CIM_MIGRATIONS_DIR` to the baked-in `.sql` dir |
+| `migrations` volume | none — the `.sql` set is baked into the server image at `/usr/local/share/cim/migrations` (see Dockerfile.server) |
+| pod label `cim.crochee.io/role` | always `server` — the Service selector never matches anything else |
 
-The Service selector is fixed at `cim.crochee.io/role: server` and
-**never** matches `server-migrate`. This keeps the migrating Pod from
-receiving traffic without the Operator having to delete it manually.
+The Service selector is fixed at `cim.crochee.io/role: server`; there
+is no `server-migrate` role because the migrating pod **is** a
+serving pod — it simply is not Ready until `sqlx::migrate` finished
+and the listener bound.
 
 The Deployment has:
 
 ```yaml
 spec:
-  replicas: <desired>             # 1 during migration, original value after
+  replicas: <desired>
   strategy:
     type: RollingUpdate
     rollingUpdate:
-      maxSurge: 0
-      maxUnavailable: 1
+      maxSurge: 1
+      maxUnavailable: 0
   template:
     metadata:
       labels:
         cim.crochee.io/role: server          # Service selector
-        # `server-migrate` is added by the Operator during migration; the
-        # Deployment selector matches both during the transition.
       annotations:
         cim.crochee.io/config-hash: "<sha>"  # rolling trigger
-        cim.crochee.io/migrate-version: "<v>" # currently-mounted migration
     spec:
+      initContainers:
+        - name: wait-for-db                   # mariadb:11 /dev/tcp probe of cim-db:3306
       containers:
         - name: server
           env:
-            - { name: RUN_MIGRATIONS, value: "false" }   # patched during migration
-          # `migrations` volume + volumeMount added during migration only
+            - { name: DATABASE_URL, valueFrom: ... }  # root Secret `url` key
+          # RUN_MIGRATIONS / CIM_MIGRATIONS_DIR come from the image
+          # ENV; no migrations volume — the `.sql` set is baked in.
 ```
 
-The Operator never injects initContainers; the binary handles
-`RUN_MIGRATIONS` itself at startup.
+The startup sequence inside the container is
+`wait-for-db → connect → migrate → bind axum → serve`; the binary
+handles `RUN_MIGRATIONS` itself at startup.
 
 ### 4.1 Why Deployment
 
@@ -194,6 +192,35 @@ The Operator never injects initContainers; the binary handles
 - The original spec listed `spec.server.autoscaling` and
   `spec.server.pdbMinAvailable`. A hand-rolled pod pool would have
   silently broken both. The Deployment preserves them.
+
+### 4.2 Stateless and highly available
+
+`cim-server` is a stateless, horizontally-scalable workload; every
+replica is interchangeable and the Deployment may run `replicas > 1`:
+
+- **No per-replica session state.** The OIDC login round-trip
+  (`/authorize` → `/login` → `/login/callback` → `/token`) persists
+  its pending request in the shared `auth_request` table, keyed by
+  the `state` the `cim_oidc_state` cookie carries. A browser that
+  GETs `/login` on replica A can POST `/login/callback` to replica B.
+- **Convergent in-memory caches only.** The JWKS cache
+  (`AccessToken.keys`) is short-lived (TTL + rotation-triggered
+  refresh) and the OP audience cache (`App.oidc_aud`) is a one-time
+  read of an immutable row; both re-read from the DB and replicas
+  converge without coordination.
+- **Replica-safe key rotation.** Every replica runs
+  `spawn_key_rotation`; the loop re-reads `Keys.next_rotation`
+  directly from the store and rotates under a re-read guard, so only
+  the first replica to observe a due row writes and the others skip
+  (§9.8). No leader election, no operator webhook.
+- **Migrations run before serving, per replica.** Every replica
+  applies `sqlx::migrate` at startup before binding listeners, and a
+  pod is not Ready until that finished. `maxUnavailable: 0` keeps
+  the old replicas serving while the rolled pods migrate, so DDL
+  never races a joining replica.
+- **No session affinity.** `cim-web` and the operator Service need no
+  `sessionAffinity` / sticky sessions — state lives in the shared
+  database, not in the process.
 
 ## 5. Root CA and intermediate certificate
 
@@ -272,159 +299,65 @@ PersistentVolumeClaim: <cr.name>-db-backup
   storageClassName: <spec.database.storageClassName>
 ```
 
-Used by the rollback path (§9.5).
+Used to hold `mariadb-dump` backups taken before risky migrations
+(§9); the dump/restore Jobs run the official `mariadb` image and are
+driven by an operator, not by this operator in-process.
 
-## 7. Migration ConfigMap
+## 7. Migrations (owned by cim-server, no operator child)
 
-```
-ConfigMap: <cr.name>-cim-migrate-files
-metadata:
-  annotations:
-    cim.crochee.io/migrate-version: "20260824000001"
-data:
-  20260823000001_init.up.sql: |
-    CREATE TABLE ...
-  20260824000001_add_col.up.sql: |
-    ALTER TABLE ...
-```
-
-- `cim.crochee.io/migrate-version` is a `YYYYMMDDhhmmssNN` string,
-  monotonically increasing.
-- The Operator renders data from its embedded migrations unless
-  `spec.database.migration.sourceConfigMapRef` overrides.
-- After a successful rollback (§9.5 step 6) the Operator rewrites this
-  annotation back to `status.database.migratedVersion` so the next
-  reconcile does not re-trigger the same migration.
+There is **no migration ConfigMap, no migration Job, and no
+`migrate up` subcommand.** The `.sql` set lives in the
+`cim-storage` crate and is baked into the server image at
+`/usr/local/share/cim/migrations` (Dockerfile.server); the image
+sets `CIM_MIGRATIONS_DIR` and `RUN_MIGRATIONS` defaults on.
 
 ## 8. Migration lifecycle (no `RollingState`)
 
-The migration state is described entirely by `status.conditions` and
-`status.database.*`. There is no 5-state enum.
+Migrations are a **startup phase of the cim-server Deployment**,
+not a separately-reconciled child. The operator only guarantees
+ordering (the `wait-for-db` init container) and surfaces readiness
+(the Deployment's readiness gates on the migrated schema).
 
-### 8.1 Detection
+### 8.1 What happens on deploy / upgrade
 
 ```
-cm_version := cim-migrate-files.metadata.annotations["cim.crochee.io/migrate-version"]
-migrated   := status.database.migratedVersion
-if cm_version == migrated:
-    # nothing to do; condition MigrationReady=True
-else:
-    # migration needed; render migrate pod
+wait-for-db (init container, /dev/tcp probe of cim-db:3306)
+  → connect (DATABASE_URL from the <cr.name>-db-root Secret `url` key)
+  → sqlx::migrate::run against the image-baked CIM_MIGRATIONS_DIR
+  → bind axum listeners → Ready
 ```
 
-### 8.2 Migrate Job (cim-ops)
+Because a pod only becomes Ready after its migrations finished, the
+Deployment's rollout progress **is** the migration progress:
 
-The Operator renders a one-shot `Job` running the `cim-ops` image.
-`cim-server` carries no migrate code; the migration is a pure
-side-effect via the `cim-ops` CLI:
+- a server image tag bump (new `.sql` set) rolls the Deployment
+  (`maxUnavailable: 0`, old replicas keep serving while the new
+  ones migrate);
+- sqlx's checksum validation inside `_cim_migrations` rejects any
+  dirty or diverged history — the pod exits non-zero and
+  CrashLoopBackOffs instead of half-applying DDL.
 
-```yaml
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: <cr.name>-migrate-<cm-version>
-  ownerReferences: [{ ...cim... }]
-spec:
-  backoffLimit: 0              # pre-check or DDL failure → do not retry
-  ttlSecondsAfterFinished: 600
-  template:
-    spec:
-      restartPolicy: Never
-      serviceAccountName: <cr.name>-migrate
-      automountServiceAccountToken: false
-      containers:
-        - name: migrate
-          image: cim-ops:tag
-          command:
-            - /bin/sh
-            - -c
-            - |
-              set -euo pipefail
-              cim-ops migrate up \
-                --database-url "$DATABASE_URL" \
-                --migrations-dir /etc/cim/migrations
-          env:
-            - name: DATABASE_URL
-              # Runtime / migration / key-rotation workloads all
-              # consume the `url` DSN key from the operator-
-              # generated `<cr.name>-db-root` Secret. The root
-              # account accepts TCP because the cim-db
-              # StatefulSet sets `MARIADB_ROOT_HOST=%`. The
-              # root Secret, the StatefulSet PVC, and every
-              # workload reading this DSN share one lifetime —
-              # all operator-managed and GC'd together when the
-              # `Cim` CR is removed. Override via
-              valueFrom: { secretKeyRef: { name: <cr.name>-db-root, key: url } }
-            - name: RUST_LOG
-              value: info
-          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 256Mi } }
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities: { drop: ["ALL"] }
-          volumeMounts:
-            - name: migrations
-              mountPath: /etc/cim/migrations
-              readOnly: true
-      volumes:
-        - name: migrations
-          configMap:
-            name: <cr.name>-cim-migrate-files
-```
+There is no `migrate up` subcommand, no one-shot Job, no dedicated
+migrate ServiceAccount; the operator never spawns a migrate pod
+separate from the serving Deployment.
 
-The Job is owned by the `Cim` CR (`ownerRef`), so deletion of the CR
-GCs in-flight Jobs. `backoffLimit: 0` is critical: a pre-check
-failure or a DDL failure must not silently retry — the operator
-decides whether to re-render.
+### 8.2 Completion signal
 
-The Service selector `cim.crochee.io/role=server` is unaffected;
-migrate Jobs run to completion without ever touching the
-`cim-server` Service.
+There is **no `MigrationReady` condition and no
+`status.database.migratedVersion`** — they were removed because the
+migration is indistinguishable from server readiness. The migration
+has "completed" when the server Deployment is ready
+(`ServerReady=True`): by construction, every ready pod applied the
+image-baked `sqlx::migrate` set before binding its listener.
 
-### 8.3 Completion signal
+### 8.3 Steady state
 
-The Operator considers the migration done when **all** of the following
-hold:
+After convergence the rolled pods are ordinary
+`cim.crochee.io/role=server` replicas that already applied the new
+schema before serving. Old replicas are drained by the Deployment
+controller; there is no operator-managed rollback of the template.
 
-1. The Job's `status.succeeded == 1` (the `cim-ops migrate up` process
-   exited 0; pre-check passed and `Migrator::run` finished).
-2. The Operator independently re-queries the DB:
-   `SELECT MAX(version) FROM _cim_migrations` returns `cm_version`
-   (defends against a Job that exited 0 but somehow left the table
-   inconsistent; in practice this is belt-and-suspenders but it makes
-   the success signal robust without a side-channel HTTP probe).
-3. The Job's `status.conditions[type=Complete].status == "True"`.
-
-When all three hold, the Operator:
-
-- patches `status.database.migratedVersion = cm_version`,
-- sets `MigrationReady=True, reason=MigrationCompleted`,
-- emits Event `MigrationCompleted`.
-
-The Operator does **not** rely on any HTTP probe on the `cim-server`
-Pod for migration completion — `cim-server` is a passive consumer of
-the schema; the source of truth is the `cim-migrate-files` CM
-annotation and `_cim_migrations` table.
-
-### 8.4 Rollback to steady state
-
-`cim-server` was never modified by the migration path: the migrate
-Job runs to completion and exits, leaving the `cim-server`
-Deployment untouched. There is **no** "restore Deployment template"
-step. The Operator only:
-
-1. clears `status.database.migrationInProgress = false`,
-2. leaves `status.database.migratedVersion` at the now-current
-   `cm_version`,
-3. lets `ttlSecondsAfterFinished: 600` GC the Job.
-
-The `cim-server` Deployment's pods have been serving throughout the
-migration; they have always been `cim.crochee.io/role=server`. They
-simply pick up the new schema the next time a query touches a
-changed column. There is no rolling restart triggered by migration
-success.
-
-### 8.5 Single Secret lifecycle for the database
+### 8.4 Single Secret lifecycle for the database
 
 One operator-managed Secret backs the database — the root
 credentials Secret `<cr.name>-db-root`. The Secret holds two
@@ -470,161 +403,46 @@ not own its lifecycle — your CR reconciliation story owns it.
 
 ## 9. Failure handling
 
-### 9.1 Conditions for failure
+### 9.1 What failure looks like
 
-The migration is considered failed when **any** of the following
-hold (the Job model removes the restart-count heuristic — Jobs have
-no restarts under `restartPolicy: Never`):
+With startup migrations there is no Job status to read — a failed
+migration is a pod that never converges:
 
-- the Job's `status.conditions[type=Failed].status == "True"`, OR
-- the Job exited 0 but `MAX(_cim_migrations.version) != cm_version`
-  (the post-completion DB re-query in §8.3 step 2 catches this), OR
-- the Job exceeded the per-attempt `ActiveDeadlineSeconds` (default
-  `300`, overridable via `spec.database.migration.timeoutSeconds`),
-- the pre-check inside `cim-ops migrate up` rejected the migration
-  before any DDL was issued (see §9.7).
+- the rolled pods exit non-zero during startup (connect failure, or
+  sqlx rejected a dirty / diverged `_cim_migrations` history) and
+  enter CrashLoopBackOff;
+- `ServerReady=False` (Deployment not ready) surfaces it;
+- `kubectl rollout status deployment/<cr>-server` hangs;
+  `kubectl logs` on a new pod shows the sqlx error.
 
-The threshold for the post-completion DB query comes from
-`spec.database.migration.podRestartThreshold` repurposed as
-`attemptsBeforeFailing`; `elapsedSecondsThreshold` is renamed
-`timeoutSeconds` and bound directly to the Job's
-`ActiveDeadlineSeconds`.
+### 9.2 Recovery (manual, mariadb image)
 
-### 9.2 Status writes
+The operator deliberately does **not** orchestrate a rollback —
+half-applied DDL recovery is a human decision. The recovery path
+uses the official `mariadb` image against the provisioned
+`<cr.name>-db-backup` PVC:
 
-On detection:
+1. **Backup** (before any risky migration):
 
-- `MigrationReady=False, reason=MigrationFailed`
-- `status.database.lastMigrationError.{code,message,attemptPod,timestamp}`
-- `status.database.rollbackAttempts += 1`
-- Event `MigrationFailed` on the Cim resource.
+   ```
+   kubectl -n cim-system run db-backup --rm -it --restart=Never \
+     --image=mariadb:11 --overrides='<spec mounting the -db-backup PVC>' \
+     -- bash -c 'mariadb-dump --protocol=tcp -h cim-db -u root -p"$PW" cim \
+                 > /backup/pre-migrate.sql'
+   ```
 
-### 9.3 Auto-rollback decision
+2. **Restore** (after a failed migration):
 
-```
-if not spec.database.migration.autoRollback:
-    phase=Degraded
-    event MigrationFailedManual
-    return  # wait for human
+   ```
+   kubectl ... -- bash -c 'mariadb --protocol=tcp -h cim-db -u root -p"$PW" cim \
+                            < /backup/pre-migrate.sql'
+   ```
 
-if not spec.database.migration.destructive:
-    MigrationReady=False, reason=RollbackGuarded
-    message: "autoRollback=true requires destructive=true"
-    return  # wait for human to opt in
-```
+3. Roll the server image tag back to the previous good tag (the
+   previous `.sql` set) and let the Deployment roll to it.
 
-### 9.4 Rollback step 1 — backup
-
-```
-Job: <cr.name>-db-backup-pre-migrate-<timestamp>
-  image: cim-ops:tag
-  command:
-    - cim-ops
-    - db
-    - dump
-    - --database-url
-    - "$DATABASE_URL"
-    - --out
-    - /backup/pre-migrate.sql
-  volumes:
-    - name: backup
-      persistentVolumeClaim: { claimName: <cr.name>-db-backup }
-  restartPolicy: Never
-  ttlSecondsAfterFinished: 86400
-  activeDeadlineSeconds: <spec.database.migration.timeoutSeconds>
-```
-
-`cim-ops db dump` shells out to `mysqldump` with the same flags as
-before; the binary carries the mariadb client tools in the same
-image. If the backup Job fails: `phase=Failed, reason=BackupFailed`;
-the operator stops; the user must inspect.
-
-### 9.5 Rollback step 2 — restore
-
-```
-Job: <cr.name>-db-restore-pre-migrate-<timestamp>
-  image: cim-ops:tag
-  command:
-    - cim-ops
-    - db
-    - restore
-    - --database-url
-    - "$DATABASE_URL"
-    - --in
-    - /backup/pre-migrate.sql
-  volumes:
-    - name: backup
-      persistentVolumeClaim: { claimName: <cr.name>-db-backup }
-  restartPolicy: Never
-  ttlSecondsAfterFinished: 300
-  activeDeadlineSeconds: <spec.database.migration.timeoutSeconds>
-```
-
-`cim-ops db restore` shells out to `mysql`. If the restore Job
-fails: `phase=Failed, reason=RestoreFailed`; operator stops; user
-inspects.
-
-### 9.7 Migrate pre-check (Q1)
-
-`cim-ops migrate up` performs the following checks **before** any
-DDL is issued. Each check fails fast with a non-zero exit and a
-structured error to stderr:
-
-1. **Table exists**:
-   `SELECT 1 FROM information_schema.tables WHERE table_name = '_cim_migrations' AND table_schema = DATABASE()`.
-   If the table is absent, exit 2 `PRECHECK_TABLE_MISSING`. The
-   `cim-storage` migration is the only thing that creates it, so
-   this fires only on a fresh DB whose `Migrator::new` registration
-   was skipped. Operator treats this as `MigrationFailed` and
-   re-renders after the `DatabaseReady` bootstrap Job runs.
-
-2. **Version monotonicity**:
-   `SELECT version FROM _cim_migrations ORDER BY version`.
-   Reject if the sequence is not strictly increasing by 1, or if
-   any row's `checksum` does not match the corresponding file in
-   `migrations_dir`. Exit 3 `PRECHECK_DIRTY_TABLE`. Operator treats
-   this as `Failed` and stops; manual inspection required (the
-   spec's `forward-only` invariant has been violated).
-
-3. **Dir/file completeness**:
-   For every `version` recorded in `_cim_migrations` up to and
-   including `MAX(version)`, the file
-   `<migrations_dir>/<version>_<label>.up.sql` must exist. If a file
-   is missing, exit 4 `PRECHECK_FILES_INCOMPLETE`. Operator treats
-   this as `Failed`; the user must restore the missing file (e.g.
-   by re-applying the same `sourceConfigMapRef`).
-
-4. **Pending-target sanity**: the `cm_version` announced in the
-   `cim-migrate-files` ConfigMap annotation must be **strictly
-   greater** than `MAX(version)` in `_cim_migrations`. If
-   `cm_version <= MAX(version)`, exit 5 `PRECHECK_STALE_VERSION`
-   (operator should have caught this earlier via
-   `migratedVersion == cm_version`; defensive).
-
-All pre-check exits are non-retryable: `backoffLimit: 0` in the Job
-template. The Operator reacts to the Job's failure by transitioning
-to `MigrationReady=False, reason=PrecheckFailed` and emitting the
-matching event (`PrecheckDirtyTable` etc.). The `cim-server`
-Deployment is not touched.
-
-### 9.6 Rollback step 3 — state recovery
-
-Once restore succeeds:
-
-1. `status.database.migratedVersion` stays at the previous good value
-   (it was never advanced to the failed version).
-2. `cim-migrate-files` annotation is rewritten to
-   `status.database.migratedVersion` so the next reconcile does not
-   re-trigger the failing migration.
-3. The migrate pod is allowed to terminate (`replicas: 0` then
-   `replicas: <spec.server.replicas>` with idle template).
-4. `MigrationReady=True, reason=AutoRolledBack, message="rolled back
-   to <lastGood>"`.
-5. Event `MigrationRolledBack` on the Cim resource.
-
-If `rollbackAttempts >= maxRollbackAttempts` (a future spec addition,
-default 1) the operator sets `phase=Failed,
-reason=MigrationRollbackFailed` and stops.
+The last known-good schema is implied by the last known-good server
+image tag; there is no `migratedVersion` bookkeeping to preserve.
 
 ## 10. Conditions taxonomy
 
@@ -635,81 +453,65 @@ The final `status.conditions[]` set:
 | `CAInitialized` | root CA Secret exists and is non-empty | not yet created |
 | `CertificateReady` | intermediate Secret is fresh (`now < not_after`) | expired or missing |
 | `DatabaseReady` | StatefulSet readyReplicas == replicas, bootstrap done | not ready / bootstrap pending |
-| `MigrationReady` | `migratedVersion == cm_version` and no in-flight pod | migration in progress or failed |
 | `ServerReady` | Deployment readyReplicas == replicas, `/readyz` 200 | not ready |
 | `WebReady` | Deployment readyReplicas == replicas, ingress admitted | not ready |
-| `KeyRotationConfigured` | CronJob exists, last job status acceptable | CronJob missing or last job failed |
+
+Migrations deliberately have **no condition**: they are a startup
+phase of the cim-server Deployment, so `ServerReady` already
+implies the schema is migrated. Key rotation also has **no
+condition**: it runs in-process inside `cim-server` and never
+touches the operator (§9.8).
 
 `status.phase` aggregation:
 
 - `Ready` — all conditions True
 - `Reconciling` — at least one condition is `Unknown` (in flight)
-- `Degraded` — at least one condition `False` but recoverable (e.g.
-  `MigrationReady=False, reason=AutoRolledBack`)
+- `Degraded` — at least one condition `False` but recoverable
 - `Failed` — at least one condition `False` with reason that requires
-  human action (e.g. `BackupFailed`, `RestoreFailed`)
+  human action
 
-### 9.8 Key rotation failure modes (Q2 — "业务向")
+### 9.8 Key rotation (in-process, no operator involvement)
 
-Key rotation is intentionally **not** a two-phase commit between DB
-and k8s Secret. The two stages are decoupled:
+Signing-key rotation is owned entirely by `cim-server`. A periodic
+task (`crates/cim-server/src/services/key.rs` →
+`spawn_key_rotation`) wakes every 60s and re-reads the `Keys` row
+**directly from the store** — deliberately bypassing the JWKS cache,
+so a due rotation is never delayed by a stale snapshot. When
+`Keys.next_rotation <= now` it rotates the row (mints a new RSA-2048
+signing key, prepends the fresh public key to `verification_keys`
+with a 7-day grace, prunes expired verification keys, advances
+`next_rotation` by `ROTATION_FREQUENCY_SECS` = 1 day) and then
+immediately refreshes the in-process JWKS cache — signing switches to
+the new key with no TTL window and no unknown-`kid` retry.
+
+The atomicity boundary is the **DB row write** over `Keys`. The
+`next_rotation` re-read guard makes the per-replica loops safe:
+
+| Driver | Behavior |
+| --- | --- |
+| each replica's in-process loop | races under the guard; the first to observe `next_rotation <= now` writes the rotated row and refreshes its own JWKS cache, the others skip and converge on their next cache miss |
+
+An immediate (out-of-schedule) rotation is forced by aging the row —
+no CLI, no operator involvement:
 
 ```
-CronJob Pod
-  ├── cim-ops keys rotate     # business-domain write to `Keys` table
-  └── cim-ops keys publish    # HTTP POST operator /v1/keys  (patch Secret)
+kubectl -n cim-system exec sts/cim-db -- \
+  mariadb -u... -p... cim -e "UPDATE \`key\` SET next_rotation=1"
+# any replica's loop rotates within 60s; verify the JWKS kid changed
 ```
-
-The atomicity boundary of `KeyRotator::rotate()` is the **DB
-transaction** over the `Keys` row. The `cim_server::oidc::key`
-module treats this as a business operation on a business table —
-not as a k8s-aware "rotate the deployment's keys" gesture. The
-operator and Secret are downstream consumers.
 
 Failure modes:
 
-| Stage | Failure | Outcome | CronJob exit | Auto-retry |
-| --- | --- | --- | --- | --- |
-| `keys rotate` | DB write fails (connection, lock) | DB unchanged; `Keys.next_rotation` still in the past; next run will retry | 1 (Job `Failed`) | `backoffLimit: 3` (transient) |
-| `keys rotate` succeeds, `keys publish` fails (operator down, network, TokenReview rejection) | **DB is updated, Secret is not** | Running `cim-server` Pods continue to serve with the old JWKS file mounted from Secret. The `Keys` table already carries the new signing key. | non-zero | next scheduled run will retry publish; the new `keys rotate` call will see `next_rotation > now` and **skip** (idempotency guard inside `KeyRotator::rotate()`) |
-| `keys rotate` succeeds, `keys publish` succeeds | DB and Secret in sync | `cim-server` Pods will pick up the new JWKS on the next inotify reload (or Pod restart if inotify missed it) | 0 | n/a |
+| Failure | Outcome | Auto-retry |
+| --- | --- | --- |
+| DB read fails (connection) | loop logs a warning and continues; no rotation | next 60s tick |
+| DB write fails (connection, lock) | `next_rotation` unchanged (still in the past); cache untouched — signing continues with the current key | next 60s tick |
+| rotation written, cache refresh fails | DB carries the new key; the process keeps serving from the old cache entry until its TTL — old key remains valid and retained in `verification_keys` | next 60s tick |
 
-Critical consequence of decoupling: **a publish failure does not
-roll back the DB**. The next rotation is gated by
-`Keys.next_rotation`, so a failed publish does not cause a re-rotate
-— the JWKS is published as soon as `cim-ops keys publish` succeeds
-on a subsequent run, possibly with a separate one-shot Job:
-
-```
-kubectl create job --from=cronjob/<cr.name>-key-rotate -n cim-system \
-  manual-$(date +%s) -- /bin/sh -c \
-  'JWKS=$(cim-ops keys rotate --database-url "$DATABASE_URL") \
-   && cim-ops keys publish --operator-url "$OPERATOR_URL" --sa-token "$SA_TOKEN"'
-```
-
-The CronJob's own template is reusable for ad-hoc re-publishes; no
-separate "publish" Job is required.
-
-Status writes on the `Cim` CR:
-
-- `cim-ops keys rotate` succeeded, `cim-ops keys publish` succeeded →
-  `KeyRotationConfigured=True, reason=RotationPublished`,
-  `status.keyRotation.lastSucceededTime = now`,
-  `status.keyRotation.lastJobName = <cronjob-pod-name>`,
-  `status.keyRotation.lastError = ""`.
-- `cim-ops keys rotate` succeeded, `cim-ops keys publish` failed →
-  `KeyRotationConfigured=False, reason=PublishFailed`,
-  `status.keyRotation.lastError = <stderr from cim-ops keys publish>`,
-  Event `KeyRotationPublishFailed`. The DB is intentionally left
-  consistent; the operator does **not** re-trigger rotation.
-- `cim-ops keys rotate` failed (DB write) → `KeyRotationConfigured=False,
-  reason=RotateFailed`, `status.keyRotation.lastError = <stderr>`,
-  Event `KeyRotationDBFailed`. The next scheduled run will retry.
-
-The CronJob's `concurrencyPolicy: Forbid` plus the
-`KeyRotator::rotate()` idempotency guard together prevent
-double-rotation if a manual `kubectl create job` happens to coincide
-with a scheduled run.
+Rotation propagates to the outside world via the **JWKS endpoint**,
+which advertises every verification key still inside its grace
+window — RPs can verify tokens minted before and after the rotation.
+No k8s Secret, no operator webhook, no status writes on the `Cim` CR.
 
 ## 11. OwnerReferences and GC
 
@@ -721,7 +523,6 @@ with a scheduled run.
 | `<cr.name>-db-root` Secret | yes | yes (unless `rootPasswordSecretRef`) | Bootstrap password + runtime DSN; shared lifetime with the StatefulSet PVC and every workload reading the DSN |
 | `cim-server` Deployment / Service / ConfigMap | yes | yes | |
 | `cim-web` Deployment / Service / Ingress / ConfigMap | yes | yes | |
-| `cim-key-rotate` CronJob / SA / RoleBinding | yes | yes | |
 
 All resource names are prefixed with `<cr.name>-` to avoid collisions
 when multiple `Cim` CRs share a namespace.
@@ -733,7 +534,6 @@ when multiple `Cim` CRs share a namespace.
 ```
 cim_operator_ca_init_total{result}
 cim_operator_cert_renew_total{result, cr}
-cim_operator_migrate_rollback_total{result, cr}
 cim_operator_reconcile_total{controller, result}     # existing
 cim_operator_reconcile_duration_seconds{controller}  # existing
 cim_operator_children_out_of_sync{child_kind, cr}    # existing
@@ -745,19 +545,15 @@ Emitted on the `Cim` resource via the Kubernetes events API:
 
 - `Normal CAInitialized`
 - `Normal CertificateRenewed`
-- `Normal MigrationCompleted`
-- `Warning MigrationFailed`
-- `Normal MigrationRolledBack`
-- `Warning BackupFailed`
-- `Warning RestoreFailed`
+- `Normal CimCreated`
+- `Normal AllChildrenReady`
 
 ### 12.3 Tracing
 
 Reuses `cim-telemetry` per spec §9.2. Spans carry:
 
 - `cim.resource = cloud.crochee.io/v1alpha1/Cim/<name>`
-- `cim.controller = server | web | key_rotation | migration`
-- For migration lifecycle: `cim.migration.phase = detect | up | backup | restore | recover`
+- `cim.controller = server | web | key_rotation`
 
 ## 14. CRD schema validation
 
@@ -775,16 +571,13 @@ spec:
     # to bring your own Secret; when overridden the operator
     # does NOT own the Secret's lifecycle.
     rootPasswordSecretRef: { name: string, key: "password"|"url" }
-    migration:
-      autoRollback: boolean
-      destructive: boolean
-      attemptsBeforeFailing: integer, 1..50     # renamed from podRestartThreshold
-      timeoutSeconds: integer, 1..3600          # renamed from elapsedSecondsThreshold
-      schedulingWindowSeconds: integer, 0..86400
   server:
     podManagementPolicy: enum { OrderedReady, Parallel }
     tag: pattern '^[a-zA-Z0-9._-]{1,128}$'  # rejects "latest" and empty
 ```
+
+There is no `spec.database.migration` schema — migrations are owned
+by the `cim-server` image.
 
 ## 15. Test matrix
 
@@ -792,9 +585,8 @@ spec:
 | --- | --- | --- |
 | Unit | `cargo test -p cim-operator` | desired-state builders, condition aggregation, hash computation |
 | Unit | `cargo test -p cim-server` | admin bearer auth, RUN_MIGRATIONS toggle, jwks file watch |
-| Unit | `cargo test -p cim-storage` | Migrator::new, dump/restore helper, pre-check |
-| envtest | `cargo test -p cim-operator --features envtest` | full pipeline: bootstrap → migrate up → completion |
-| envtest | same | migration failure → autoRollback=true → backup → restore → state recovery |
+| Unit | `cargo test -p cim-storage` | Migrator::new, pool + runtime migration |
+| envtest | `cargo test -p cim-operator --features envtest` | full pipeline: bootstrap → server ready → web ready |
 | envtest | same | CA init → cert issuance → cim-web Pod ready → Ingress admitted |
 | envtest | same | certificate renew before expiry → web rolling restart |
 | wire | `cargo test -p cim-server --features http,axum` | `/admin/keys/rotate`, `/admin/migrations/applied` |

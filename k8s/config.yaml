@@ -12,5 +12,11 @@ data:
   server.toml: |
     rust_log = "server=info,cim_server=info,cim_pim=info,cim_storage=warn,sqlx=warn,tower_http=warn"
     cors_origin = "https://cim.example.com"
-    issuer = "cim.example.com"
+    # 多副本 + LB 场景必须固定为外部稳定地址（scheme + host）:
+    # token 的 iss、discovery 端点都基于它生成, 保证所有副本身份一致。
+    public_base_url = "https://cim.example.com"
+    # 允许 LB 注入 X-Real-IP / X-Forwarded-Host（ABAC 的 client_ip/host 条件依赖）
+    trust_proxy = true
     port = 30050
+    # 可选读写分离: DATABASE_URL_REPLICA 通过 Secret 注入（见 server.yaml），
+    # 配置后管理面 list 查询走只读副本。

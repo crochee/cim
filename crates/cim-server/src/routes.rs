@@ -24,10 +24,8 @@ use tower_http::{
 use tracing::Level;
 
 use crate::error::AppError;
+use crate::metrics::{HTTP_REQUESTS_DURATION_SECONDS, HTTP_REQUESTS_TOTAL};
 use cim_slo::errors;
-use cim_telemetry::metrics::{
-    HTTP_REQUESTS_DURATION_SECONDS, HTTP_REQUESTS_TOTAL,
-};
 
 #[allow(unused_imports)]
 use crate::oidc::protocol::{
@@ -335,7 +333,7 @@ mod tests {
             .max_connections(1)
             .connect_lazy(&config.database_url)
             .expect("lazy connect never dials");
-        let app = App::new(pool, config).expect("app constructs offline");
+        let app = App::new(pool, None, config).expect("app constructs offline");
         AppRouter::build(crate::AppState(Arc::new(app))).expect("router builds")
     }
 

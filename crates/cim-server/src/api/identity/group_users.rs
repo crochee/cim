@@ -16,17 +16,16 @@ use cim_slo::{errors, next_id};
 use cim_storage::{
     group,
     group_user::{Content, GroupUser, ListParams},
-    user, Interface, WatchInterface, ID,
+    user, Interface, ID,
 };
 
 use crate::{
+    api::list,
     auth::Info,
     services::authorization::{account_context, is_platform_chain},
-    valid::{ListWatch, Valid, ValidPath},
+    valid::{Valid, ValidPath},
     AppState,
 };
-
-use crate::api::list_watch;
 
 pub fn new_router(state: AppState) -> Router {
     Router::new()
@@ -83,7 +82,7 @@ async fn create_group_user(
     let id = next_id().map_err(errors::any)?;
     app.store
         .group_user
-        .create(&GroupUser {
+        .put(&GroupUser {
             id: id.to_string(),
             group_id: input.group_id,
             user_id: input.user_id,
@@ -106,7 +105,7 @@ async fn create_group_user(
 async fn list_group_user(
     mut info: Info,
     app: AppState,
-    list_params: ListWatch<ListParams>,
+    Valid(mut opts): Valid<ListParams>,
 ) -> Result<Response> {
     let target = info.default_account();
     info.is_allow(&app, account_context(&target)).await?;
@@ -114,33 +113,14 @@ async fn list_group_user(
     // Tenant scoping: non-platform callers only see memberships of
     // groups owned by their own chain (SQL-side subquery filter).
     let chain = app.store.account_impl.chain(&target).await?;
-    let list_params = if is_platform_chain(&app, &chain).await {
-        list_params
-    } else {
+    if !is_platform_chain(&app, &chain).await {
         let Some(scope) = chain.first().cloned() else {
             return Err(errors::forbidden("unknown account").into());
         };
-        match list_params {
-            ListWatch::List(mut opts) => {
-                opts.account_id = Some(scope);
-                ListWatch::List(opts)
-            }
-            ListWatch::Watch(mut opts) => {
-                opts.account_id = Some(scope);
-                ListWatch::Watch(opts)
-            }
-        }
-    };
+        opts.account_id = Some(scope);
+    }
 
-    list_watch(app.store.group_user.clone(), list_params, |value, opts| {
-        if let Some(v) = &opts.id {
-            if value.id.ne(v) {
-                return true;
-            }
-        }
-        false
-    })
-    .await
+    list(app.store.group_user.clone(), opts).await
 }
 
 /// Load-then-check: fetch the row, resolve the group's account and

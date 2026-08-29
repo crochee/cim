@@ -20,13 +20,11 @@ pub mod role_policy_binding;
 pub mod service_account;
 pub mod sts_session;
 pub mod user;
-mod watch;
 
 use async_trait::async_trait;
-use cim_watch::{WatchGuard, Watcher};
 #[cfg(feature = "mariadb")]
 pub use mariadb::*;
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Serialize};
 
 use cim_slo::Result;
 #[cfg(feature = "mariadb")]
@@ -34,8 +32,7 @@ use cim_slo::Result;
 pub use mariadb::*;
 pub use model::{Claim, ClaimOpts, List, Pagination, ID};
 #[cfg(feature = "mariadb")]
-pub use pool::connection_manager;
-pub use watch::WatchStore;
+pub use pool::{connection_manager, with_advisory_lock};
 
 /// Resolve an id reference used in a `WHERE` against a snowflake-keyed
 /// (`BIGINT`) entity column.
@@ -80,32 +77,4 @@ pub trait Interface: Sync {
         opts: &Self::L,
         output: &mut List<Self::T>,
     ) -> Result<()>;
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum Event<T> {
-    Add(T),
-    Put(T),
-    Delete(T),
-}
-
-impl<T> Event<T> {
-    pub fn get(&self) -> &T {
-        match self {
-            Event::Add(t) => t,
-            Event::Put(t) => t,
-            Event::Delete(t) => t,
-        }
-    }
-}
-
-#[async_trait]
-pub trait WatchInterface: Interface {
-    fn watch<W: Watcher<Event<Self::T>>>(
-        &self,
-        since_modify: usize,
-        handler: W,
-    ) -> Box<dyn WatchGuard + Send>;
-
-    async fn create(&self, input: &Self::T) -> Result<()>;
 }

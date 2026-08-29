@@ -66,8 +66,18 @@ spec:
                 secretKeyRef:
                   name: cim-server-secret
                   key: database-url
-            - name: RUN_MIGRATIONS
-              value: "true"
+            # 可选读写分离: 配置后管理面 list 查询走只读副本（主库不迁移/不写）
+            - name: DATABASE_URL_REPLICA
+              valueFrom:
+                secretKeyRef:
+                  name: cim-server-secret
+                  key: database-url-replica
+                  optional: true
+            # 迁移默认开启: 镜像内置 .sql 集 (Dockerfile.server 打到
+            # /usr/local/share/cim/migrations, CIM_MIGRATIONS_DIR 由镜像
+            # ENV 提供, RUN_MIGRATIONS 默认 true), 每个副本启动时先跑
+            # sqlx::migrate 再对外服务。多副本并发启动由 MariaDB
+            # advisory lock (GET_LOCK) 串行化, 不会重复迁移。
             - name: RUST_LOG
               valueFrom:
                 configMapKeyRef:

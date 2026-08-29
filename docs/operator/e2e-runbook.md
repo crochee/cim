@@ -21,7 +21,7 @@ Companion documents:
 │ (cloud.crochee.io/   │         │  │  (coordination.k8s.io)
 │  v1alpha1, kind Cim) │         │  ├─ Controller (kube::Controller)
 └──────────────────────┘         │  ├─ Webhook (axum, :9090)
-                                 │  └─ SSA children: db / server / web / krot / tls / migration
+                                 │  └─ SSA children: db / server / web / tls / migration
                                  └────────────────────────┘
                                               │
                        watches CR             │
@@ -30,10 +30,10 @@ Companion documents:
                           │ Children (ownerRef=cim/<uid>)        │
                           │  ├─ StatefulSet cim-db (+ PVC)       │
                           │  ├─ Deployment cim-server (+ CM,     │
-                          │  │  HPA, PDB, JWKS Secret)           │
+                          │  │  HPA, PDB) — rotation in-process  │
                           │  ├─ Deployment cim-web (+ ConfigMap) │
-                          │  ├─ CronJob cim-krot                 │
-                          │  └─ Jobs (init db, migration, rotate)│
+                          │  └─ Jobs (init db, migration,        │
+                          │     backup/restore)                  │
                           └─────────────────────────────────────┘
                                               │
                                               ▼
@@ -125,8 +125,9 @@ kubectl get cim -n cim-system -o jsonpath='{.items[*].status.phase}{"\n"}'
 # 4. Every condition is True
 kubectl get cim -n cim-system -o jsonpath='{range .items[0].status.conditions[*]}{.type}={.status}\n{end}'
 # → DatabaseReady=True, ServerReady=True, WebReady=True,
-#    MigrationReady=True, CertificateReady=True,
-#    CAInitialized=True, KeyRotationConfigured=True
+#    CertificateReady=True, CAInitialized=True
+#    (migrations are a cim-server startup phase — ServerReady implies
+#     the schema is migrated; key rotation runs in-process, no condition)
 ```
 
 ## 3. Day-2: observe a reconcile loop
@@ -223,13 +224,22 @@ curl -sS http://127.0.0.1:9090/readyz   # → 200 (ServiceAccount token can list
 curl -sS http://127.0.0.1:9090/metrics  # → Prometheus text format
 ```
 
-`/v1/keys` is the key-issuance webhook used by the `cim-krot` CronJob;
-it accepts `POST` with a Bearer token (TokenReview), ServiceAccount
-binding (`system:serviceaccount:<ns>:cim-key-rotate`), and patches
-`<cr.name>-server`'s `data["jwks.json"]` via a JSON merge patch (not
-SSA — so it does not collide with the operator's reconciliation path
-on that field, even when ownership is shared between the operator and
-the webhook).
+Key rotation runs **in-process** inside `cim-server`: every replica's
+periodic task (`spawn_key_rotation`,
+`crates/cim-server/src/services/key.rs`) checks
+`Keys.next_rotation` every 60s and, when due, rotates the row and
+refreshes that replica's JWKS cache. There is no CronJob, no CLI, no
+`/v1/keys` webhook, and no JWKS Secret patching — the operator is not
+involved. To force a rotation, age the row and let any replica's loop
+pick it up within 60s:
+
+```bash
+kubectl -n cim-system exec sts/cim-db -- \
+  mariadb -u"$DB_USER" -p"$DB_PASS" "$DB_NAME" \
+  -e "UPDATE \`key\` SET next_rotation=1"
+sleep 65
+curl -sS http://127.0.0.1:30050/jwks | jq '.keys[0].kid'   # → kid changed
+```
 
 ## 7. Code quality gates
 

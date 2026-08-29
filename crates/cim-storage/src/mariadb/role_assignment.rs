@@ -12,11 +12,24 @@ use crate::{
 #[derive(Clone, Debug)]
 pub struct RoleAssignmentImpl {
     pool: MySqlPool,
+    /// Read-replica pool for `list` scans when configured; `None`
+    /// keeps every query on the primary.
+    ro: Option<MySqlPool>,
 }
 
 impl RoleAssignmentImpl {
     pub fn new(pool: MySqlPool) -> Self {
-        Self { pool }
+        Self { pool, ro: None }
+    }
+
+    /// Build with an optional read replica; `list` scans use it.
+    pub fn with_replica(pool: MySqlPool, ro: Option<MySqlPool>) -> Self {
+        Self { pool, ro }
+    }
+
+    /// Pool for replica-tolerant scans (`list`).
+    fn list_pool(&self) -> &MySqlPool {
+        self.ro.as_ref().unwrap_or(&self.pool)
     }
 }
 
@@ -149,7 +162,7 @@ impl Interface for RoleAssignmentImpl {
                     WHERE {};"#,
                 wheres,
             )))
-            .fetch_one(&self.pool)
+            .fetch_one(self.list_pool())
             .await
             .map_err(errors::any)?;
 
@@ -168,7 +181,7 @@ impl Interface for RoleAssignmentImpl {
                 WHERE {};"#,
                 wheres,
             )))
-        .fetch_all(&self.pool)
+        .fetch_all(self.list_pool())
         .await
         .map_err(errors::any)?;
         for row in rows.iter() {

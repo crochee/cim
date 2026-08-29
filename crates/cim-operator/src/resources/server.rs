@@ -57,10 +57,11 @@ pub const ROLE_LABEL: &str = "cim.crochee.io/role";
 /// `MARIADB_USER_HOST`.
 pub const DB_URL_SECRET_KEY: &str = "url";
 
-/// Deployment running the cim-server image. The pod template is
-/// **never** modified for migrations — the migration path is a
-/// `cim-ops` Job that leaves this Deployment untouched
-/// (reconcile.md §8.4).
+/// Deployment running the cim-server image. Migrations are owned
+/// by the image itself: the `.sql` set is baked in and every
+/// replica applies `sqlx::migrate` at startup
+/// (`RUN_MIGRATIONS` / `CIM_MIGRATIONS_DIR` come from the image
+/// ENV), so this template carries no migration wiring.
 #[allow(
     clippy::too_many_lines,
     clippy::cast_possible_wrap,
@@ -115,7 +116,9 @@ pub fn desired_deployment(
 
     // `config` (server.toml). JWKS is read directly from the `Keys`
     // row in the database by `cim-server` on every token issuance,
-    // so no file-backed JWKS volume is mounted here.
+    // so no file-backed JWKS volume is mounted here. Migrations
+    // need no volume either — the `.sql` set is baked into the
+    // server image (see Dockerfile.server).
     let volumes = vec![Volume {
         name: "config".to_string(),
         config_map: Some(k8s_openapi::api::core::v1::ConfigMapVolumeSource {
@@ -513,7 +516,8 @@ mod tests {
             pod_labels.get(ROLE_LABEL).map(String::as_str),
             Some("server")
         );
-        // No RUN_MIGRATIONS, no migrations volume — migration is a Job.
+        // No migration wiring in the template: the `.sql` set is
+        // baked into the server image and applied at startup.
         let containers = &spec.template.spec.as_ref().unwrap().containers;
         assert!(containers[0]
             .env

@@ -1,10 +1,10 @@
 //! Axum-based probe + metrics server for the operator.
 //!
 //! The operator no longer exposes a JWKS publish webhook — key
-//! rotation is owned by `cim-ops`, which writes directly to the
-//! `key` table, and `cim-server` reads that same row on every token
-//! request. This server exposes only liveness, readiness, and
-//! Prometheus metrics for the operator Pod itself.
+//! rotation runs in-process inside `cim-server` (a periodic task
+//! rotates the `key` row and refreshes its JWKS cache). This server
+//! exposes only liveness, readiness, and Prometheus metrics for the
+//! operator Pod itself.
 //!
 //! `/readyz` is **probe-cached**: kubelet calls it every ~10s and
 //! each call hits the apiserver; we cache the verdict for 5s so a

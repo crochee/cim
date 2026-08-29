@@ -1,13 +1,16 @@
 use cim_slo::next_id;
-use cim_storage::{audit_event::AuditEvent, Interface};
+use cim_storage::audit_event::AuditEvent;
 
 use crate::AppState;
 
 /// Records an audit event (append-only store). Categories: `authn`,
 /// `token`, `authz`, `admin`.
 ///
-/// Failures are logged but never break the caller's flow — an audit
-/// write must not become a denial of service.
+/// The event is enqueued into [`App::audit_tx`] and the caller returns
+/// immediately — a dedicated writer task owns the database write. A
+/// full or closed queue drops the event and logs, so audit volume can
+/// never become a denial of service or add latency to the request
+/// path (at-least-once, best-effort semantics).
 pub async fn record(
     app: &AppState,
     category: &str,
@@ -29,7 +32,8 @@ pub async fn record(
         }),
         ..Default::default()
     };
-    if let Err(err) = app.store.audit.put(&event).await {
-        tracing::error!(%err, category, action, "audit write failed");
+    if let Err(err) = app.audit_tx.try_send(event) {
+        crate::metrics::incr_audit_dropped();
+        tracing::error!(%err, category, action, "audit enqueue failed");
     }
 }

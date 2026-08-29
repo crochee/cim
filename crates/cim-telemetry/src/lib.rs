@@ -28,7 +28,6 @@
 //! safe there (and `no_run` skips even that); in production
 //! [`init_tracing`] must be called exactly once per process.
 
-pub mod metrics;
 pub mod propagation;
 pub mod tracer;
 

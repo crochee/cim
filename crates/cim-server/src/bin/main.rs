@@ -13,11 +13,23 @@ use cim_storage::connection_manager;
 
 /// Effective runtime CLI surface.
 ///
-/// Layered on top of `AppConfig`: env vars / config file flow through
-/// `AppConfig::parse()` / `load()`. The admin-only entry point was
-/// retired when the operator's `cim-ops keys rotate|publish`
-/// CronJob took over the rotation lifecycle — `cim-server` no
-/// longer ships an in-process admin surface.
+/// With no arguments the binary serves (layered on `AppConfig`:
+/// env vars / config file flow through `AppConfig::parse()` /
+/// `load()`). Migrations run **by default** at startup — the
+/// `connection_manager` pool applies `sqlx::migrate` against
+/// `CIM_MIGRATIONS_DIR` before any listener binds; set
+/// `RUN_MIGRATIONS=false` to serve against an already-migrated
+/// schema.
+///
+/// Database backup / restore is deliberately **not** a subcommand:
+/// backup / restore Jobs run the official `mariadb` image
+/// (`mariadb-dump` / `mariadb`) directly.
+///
+/// Signing-key rotation is deliberately **not** a subcommand: it
+/// runs in-process on every replica
+/// (`services::key::spawn_key_rotation`); to rotate immediately,
+/// set `key.next_rotation` in the past and any replica's loop picks
+/// it up within a check interval.
 #[derive(Parser, Debug)]
 #[command(name = "server", author, version, about)]
 struct Cli {
@@ -26,10 +38,11 @@ struct Cli {
     config: Option<String>,
 
     /// Run `sqlx::migrate::Migrator::new(migrations_dir)` against
-    /// the connection pool before binding listeners. Local-dev and
-    /// the operator-controlled rollout both flip this on; production
-    /// stays off because the operator already migrated.
-    #[clap(long, env = "RUN_MIGRATIONS", default_value_t = false)]
+    /// the connection pool before binding listeners. Default on —
+    /// the serving Deployment and local dev both rely on the
+    /// startup path; `RUN_MIGRATIONS=false` serves against an
+    /// already-migrated schema.
+    #[clap(long, env = "RUN_MIGRATIONS", default_value_t = true)]
     run_migrations: bool,
 
     /// Directory holding `<version>_<label>.{up,down}.sql` files.
@@ -90,20 +103,51 @@ async fn run_server(config: AppConfig) -> Result<()> {
     .await
     .context("could not initialize the database connection pool")?;
 
-    // NOTE: key rotation used to be driven by an in-process
-    // `tokio::spawn` loop inside `key_rotate(app.clone())`. It has
-    // been removed — the operator's CronJob (running `cim-ops`) is
-    // the only driver.
-    let app = Arc::new(App::new(store, config.clone())?);
+    // Optional read-replica pool for read-write separation: management
+    // list scans route to it, everything else stays on the primary.
+    // Migrations never run against a replica.
+    let ro_pool = match &config.database_url_replica {
+        Some(url) => Some(
+            connection_manager(
+                url,
+                config.max_size,
+                config.min_idle,
+                false,
+                None,
+            )
+            .await
+            .context("could not initialize the replica pool")?,
+        ),
+        None => None,
+    };
+
+    let app = Arc::new(App::new(store.clone(), ro_pool, config.clone())?);
 
     // cim is itself an OIDC provider: register the self 'cim'
     // oidc_provider row (idempotent) so /authorize, the end-user
     // login page and federation resolution see it before serving.
-    cim_server::services::bootstrap::register_self_provider(&AppState(
-        app.clone(),
-    ))
+    // Wrapped in a MariaDB advisory lock so concurrent replicas
+    // booting at once cannot both see an empty table and double-write
+    // the provider / signing-key rows (TOCTOU on `list`-then-`put`).
+    cim_storage::with_advisory_lock(&store, "cim.bootstrap", 60, async {
+        cim_server::services::bootstrap::register_self_provider(&AppState(
+            app.clone(),
+        ))
+        .await
+    })
     .await
     .context("could not register the self oidc provider")?;
+
+    // Signing-key rotation lives in-process and is replica-safe:
+    // every replica runs the same loop, which re-reads
+    // `next_rotation` directly from the store (bypassing the JWKS
+    // cache so a due rotation is never delayed) and rotates under a
+    // `next_rotation` compare-and-swap — only one replica's write
+    // lands, the others skip. After a write the JWKS cache refreshes
+    // immediately; the rest converge within one check interval (see
+    // `services::key::sync_keys`), so signing switches keys with no
+    // TTL window and no unknown-`kid` retries.
+    cim_server::services::key::spawn_key_rotation(AppState(app.clone()));
 
     let router = AppRouter::build(AppState(app))
         .context("could not initialize application routes")?;

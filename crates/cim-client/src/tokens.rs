@@ -23,6 +23,44 @@ impl<'a> Tokens<'a> {
             .await
     }
 
+    /// Authorization-code grant (RFC 6749 §4.1.3 + PKCE §4.5): the
+    /// browser leg (GET `/authorize` → login → redirect back with
+    /// `code` + `state`) is driven by the host app; this exchanges
+    /// the single-use code for the token set. `code_verifier` is the
+    /// PKCE verifier the host generated for `/authorize`.
+    pub async fn authorization_code(
+        &self,
+        code: &str,
+        redirect_uri: &str,
+        code_verifier: &str,
+    ) -> Result<TokenResponse> {
+        self.post(vec![
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", redirect_uri),
+            ("code_verifier", code_verifier),
+        ])
+        .await
+    }
+
+    /// RFC 7009 revocation. Unknown / already-invalid tokens answer
+    /// 200 per §2.2, so an `Ok(())` only means "the OP accepted the
+    /// request", not "a live session existed".
+    pub async fn revoke(&self, token: &str) -> Result<()> {
+        let url = self.client.join("/revoke", None)?;
+        let response = self
+            .client
+            .http()
+            .post(url)
+            .form(&[("token", token)])
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(crate::client::lift_error_response(response).await);
+        }
+        Ok(())
+    }
+
     /// Refresh grant with rotation.
     pub async fn refresh(&self, refresh_token: &str) -> Result<TokenResponse> {
         self.post(vec![

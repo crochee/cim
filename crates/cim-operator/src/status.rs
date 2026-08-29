@@ -69,12 +69,10 @@ pub enum Phase {
     /// All conditions True.
     Ready,
     /// At least one condition `False` but recoverable
-    /// (e.g. `MigrationReady=False, reason=AutoRolledBack`).
+    /// (e.g. a Deployment waiting on its image).
     Degraded,
     /// At least one condition `False` with reason that requires
-    /// human action (e.g. `BackupFailed`, `RestoreFailed`,
-    /// `PrecheckDirtyTable`, `PrecheckFilesIncomplete`,
-    /// `PrecheckStaleVersion`).
+    /// human action (e.g. `DatabaseFailed`).
     Failed,
 }
 
@@ -133,14 +131,10 @@ pub enum ConditionType {
     CertificateReady,
     #[serde(rename = "DatabaseReady")]
     DatabaseReady,
-    #[serde(rename = "MigrationReady")]
-    MigrationReady,
     #[serde(rename = "ServerReady")]
     ServerReady,
     #[serde(rename = "WebReady")]
     WebReady,
-    #[serde(rename = "KeyRotationConfigured")]
-    KeyRotationConfigured,
     /// Operator is actively reconciling this `Cim`. `True` while
     /// [`crate::controller::cim::apply`] is in flight, `False`
     /// when the last apply finished (regardless of outcome).
@@ -155,14 +149,11 @@ pub enum ConditionType {
 }
 
 /// Reasons that always escalate to [`Phase::Failed`] regardless of
-/// which condition carries them.
-pub const FAILED_REASONS: &[&str] = &[
-    "BackupFailed",
-    "RestoreFailed",
-    "PrecheckDirtyTable",
-    "PrecheckFilesIncomplete",
-    "PrecheckStaleVersion",
-];
+/// which condition carries them. The migration-era rollback /
+/// pre-check reasons (`BackupFailed`, `PrecheckDirtyTable`, …)
+/// were removed with the operator-side migration machinery;
+/// `DatabaseFailed` is the surviving terminal reason.
+pub const FAILED_REASONS: &[&str] = &["DatabaseFailed"];
 
 /// A single typed condition entry on `CimStatus.conditions`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
@@ -322,63 +313,14 @@ pub struct DatabaseStatus {
     #[serde(default)]
     #[serde(rename = "pvcNames")]
     pub pvc_names: Vec<String>,
-    /// Migration `ConfigMap` annotation observed during the last
-    /// reconcile. Empty when no migration is configured.
-    #[serde(default)]
-    #[serde(rename = "migrateVersion")]
-    pub migrate_version: String,
-    /// Migration version successfully applied to the DB.
-    #[serde(default)]
-    #[serde(rename = "migratedVersion")]
-    pub migrated_version: String,
-    /// `true` while a migration is in flight.
-    #[serde(default)]
-    #[serde(rename = "migrationInProgress")]
-    pub migration_in_progress: bool,
-    /// `replicas` observed before the migration started.
-    #[serde(default)]
-    #[serde(rename = "previousReplicas")]
-    pub previous_replicas: i32,
-    /// Number of automatic rollbacks attempted for the current
-    /// migration (reconcile.md §9.2).
-    #[serde(
-        rename = "rollbackAttempts",
-        default,
-        skip_serializing_if = "is_zero_u32"
-    )]
-    pub rollback_attempts: u32,
-    /// Last migration error (reconcile.md §9.2).
-    #[serde(
-        rename = "lastMigrationError",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub last_migration_error: Option<MigrationError>,
-    /// PVC used by the rollback path.
+    /// PVC provisioned for `mariadb-dump` backup / restore of the
+    /// database (`<cr>-db-backup`).
     #[serde(
         rename = "backupPvc",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub backup_pvc: Option<String>,
-}
-
-#[derive(
-    Clone, Debug, Default, Serialize, Deserialize, PartialEq, JsonSchema,
-)]
-pub struct MigrationError {
-    #[serde(default)]
-    pub code: String,
-    #[serde(default)]
-    pub message: String,
-    #[serde(
-        rename = "attemptPod",
-        default,
-        skip_serializing_if = "String::is_empty"
-    )]
-    pub attempt_pod: String,
-    #[serde(default)]
-    pub timestamp: String,
 }
 
 /// Coarse lifecycle state of the database child.
@@ -390,10 +332,6 @@ pub enum DatabaseState {
     Pending,
     Ready,
     Failed,
-}
-
-fn is_zero_u32(v: &u32) -> bool {
-    *v == 0
 }
 
 /// Child-level status surfaced under `CimStatus.server`.
@@ -424,37 +362,6 @@ pub struct WebStatus {
     pub ready_replicas: i32,
     #[serde(default)]
     pub url: String,
-}
-
-/// Child-level status surfaced under `CimStatus.keyRotation`.
-#[derive(
-    Clone, Debug, Default, Serialize, Deserialize, PartialEq, JsonSchema,
-)]
-pub struct KeyRotationStatus {
-    #[serde(
-        rename = "lastScheduledTime",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub last_scheduled_time: Option<CimTimestamp>,
-    #[serde(
-        rename = "lastSucceededTime",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub last_succeeded_time: Option<CimTimestamp>,
-    #[serde(
-        rename = "lastJobName",
-        default,
-        skip_serializing_if = "String::is_empty"
-    )]
-    pub last_job_name: String,
-    #[serde(
-        rename = "lastError",
-        default,
-        skip_serializing_if = "String::is_empty"
-    )]
-    pub last_error: String,
 }
 
 /// Lifecycle state of the embedded cim-server child.
@@ -516,11 +423,6 @@ mod tests {
                 "DatabaseReady",
             ),
             cond(
-                ConditionType::MigrationReady,
-                ConditionStatus::True,
-                "MigrationCompleted",
-            ),
-            cond(
                 ConditionType::ServerReady,
                 ConditionStatus::True,
                 "DeploymentReady",
@@ -529,11 +431,6 @@ mod tests {
                 ConditionType::WebReady,
                 ConditionStatus::True,
                 "DeploymentReady",
-            ),
-            cond(
-                ConditionType::KeyRotationConfigured,
-                ConditionStatus::True,
-                "CronJobApplied",
             ),
             cond(
                 ConditionType::CertificateReady,
@@ -597,9 +494,9 @@ mod tests {
                 "RootCASecretCreated",
             ),
             cond(
-                ConditionType::MigrationReady,
+                ConditionType::ServerReady,
                 ConditionStatus::False,
-                "AutoRolledBack",
+                "DeploymentPending",
             ),
         ];
         assert_eq!(aggregate_phase(&cs), Phase::Degraded);
@@ -614,9 +511,9 @@ mod tests {
                 "RootCASecretCreated",
             ),
             cond(
-                ConditionType::MigrationReady,
+                ConditionType::DatabaseReady,
                 ConditionStatus::False,
-                "PrecheckDirtyTable",
+                "DatabaseFailed",
             ),
         ];
         assert_eq!(aggregate_phase(&cs), Phase::Failed);
@@ -691,11 +588,11 @@ mod tests {
     }
 
     #[test]
-    fn backup_failed_is_unrecoverable() {
+    fn database_failed_is_unrecoverable() {
         let cs = vec![cond(
             ConditionType::DatabaseReady,
             ConditionStatus::False,
-            "BackupFailed",
+            "DatabaseFailed",
         )];
         assert_eq!(aggregate_phase(&cs), Phase::Failed);
     }

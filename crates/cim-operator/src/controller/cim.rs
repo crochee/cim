@@ -11,15 +11,15 @@
 //!   enqueued `Cim` (a closure of the form `FnMut(Arc<Cim>, Arc<ManagerContext>)
 //!   -> ReconcilerFuture`).
 //!
-//! The actual child reconcilers (TLS, database, server, web, key
-//! rotation, migration) live in [`crate::controllers`]. This
+//! The actual child reconcilers (TLS, database, server, web) live in
+//! [`crate::controllers`]. This
 //! module is the orchestrator that fans out to them and merges
 //! their results into the `CimStatus` patch.
 
 use anyhow::{Context as _, Result};
 use futures_util::StreamExt;
 use k8s_openapi::api::apps::v1::Deployment;
-use k8s_openapi::api::batch::v1::{CronJob, Job};
+use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{
     ConfigMap, PersistentVolumeClaim, Secret, Service,
 };
@@ -37,7 +37,7 @@ use std::time::Duration;
 use thiserror::Error;
 use tracing::info;
 
-use crate::crd::cim::{Cim, ConcurrencyPolicy, KeyRotationSpec};
+use crate::crd::cim::Cim;
 use crate::finalizer::CIM_FINALIZER;
 use crate::manager::{ControllerBuilder, ManagerContext, ReconcilerFuture};
 use crate::status::{
@@ -47,14 +47,14 @@ use crate::status::{
 
 /// Handle for the orchestrator's reconcile loop. Shared between
 /// the top-level [`reconcile`] function and every child
-/// reconciler (`tls`, `database`, `server`, `web`, `key_rotation`,
+/// reconciler (`tls`, `database`, `server`, `web`,
 /// `migration`) so they read child state through the reflector
 /// caches instead of paying an API round-trip.
 ///
 /// Previously lived in `controllers::cim` — inlined here so the
 /// orchestrator owns its own context type and the
 /// `controllers/` module is purely the per-child reconcilers
-/// (database, tls, server, web, key_rotation, migration), as its
+/// (database, tls, server, web, migration), as its
 /// docstring always claimed.
 #[derive(Clone)]
 pub struct ReconcileCtx {
@@ -100,22 +100,6 @@ const REQUEUE_INTERVAL_SECS: u64 = 30;
 /// Requeue interval while not holding the leader lease — keeps
 /// standby operators responsive without doing real work.
 const FOLLOW_INTERVAL_SECS: u64 = 5;
-
-/// Default `KeyRotationSpec` when the user did not opt in via
-/// `spec.keyRotation`. Disabled — the operator does NOT
-/// auto-create a CronJob unless `keyRotation.enabled = true`.
-const KROTATION_DEFAULT: KeyRotationSpec = KeyRotationSpec {
-    enabled: false,
-    schedule: String::new(),
-    rotation_frequency_seconds: 0,
-    keep_seconds: 0,
-    backoff_limit: 0,
-    concurrency_policy: ConcurrencyPolicy::Forbid,
-    successful_jobs_history_limit: 0,
-    failed_jobs_history_limit: 0,
-    suspend: false,
-    resources: None,
-};
 
 /// Typed reconciler error — implements `std::error::Error + Send + Sync`
 /// so the kube-rs finalizer helper accepts it directly.
@@ -180,8 +164,9 @@ impl ControllerBuilder for CimControllerBuilder {
             .owns(Api::<Service>::all(ctx.client.clone()), cfg.clone())
             .owns(Api::<ConfigMap>::all(ctx.client.clone()), cfg.clone())
             .owns(Api::<Secret>::all(ctx.client.clone()), cfg.clone())
+            // The database bootstrap is a one-shot Job child; its
+            // status transitions must re-trigger the parent.
             .owns(Api::<Job>::all(ctx.client.clone()), cfg.clone())
-            .owns(Api::<CronJob>::all(ctx.client.clone()), cfg.clone())
             .owns(
                 Api::<PersistentVolumeClaim>::all(ctx.client.clone()),
                 cfg.clone(),
@@ -415,7 +400,7 @@ async fn apply(ctx: &ReconcileCtx, cim: Arc<Cim>) -> Result<Action> {
         ),
     ));
 
-    // Fan out the four child reconciles that are independent of
+    // Fan out the child reconciles that are independent of
     // each other. `tls`, `database`, and `server` only consume
     // the (immutable) `CimSpec` plus `ctx`; they touch disjoint
     // Kinds. `tokio::join!` polls them on the same task and
@@ -426,9 +411,10 @@ async fn apply(ctx: &ReconcileCtx, cim: Arc<Cim>) -> Result<Action> {
     //
     // `tls.tls_version` is read by the `web` reconciler to stamp
     // a rolling-restart annotation on the cim-web Deployment, so
-    // `web` must wait for `tls`. `migration` and `key_rotation`
-    // read `database.state == DatabaseState::Ready`, so they
-    // wait for `database` to finish.
+    // `web` must wait for `tls`. Migrations are owned entirely by
+    // `cim-server` itself — every replica applies the image-baked
+    // `sqlx::migrate` set at startup, so there is no migration
+    // child to reconcile.
     //
     // Each child controller is bound to a `let` outside the
     // `join!` so the temporary lives long enough for the future
@@ -455,64 +441,16 @@ async fn apply(ctx: &ReconcileCtx, cim: Arc<Cim>) -> Result<Action> {
     let database_status = database_res.context("database reconcile failed")?;
     let server_status = server_res.context("server reconcile failed")?;
 
-    // Three more children, all dependent on a `tls`/`database`
-    // result above but otherwise independent of each other.
-    // `web` reads `tls.tls_version`, the other two read
-    // `database.state`. We extract `database_ready` once and
-    // pass the same `bool` to both.
-    let stored_db_status = cim
-        .status
-        .as_ref()
-        .and_then(|s| s.database.clone())
-        .unwrap_or_default();
-    let database_ready = database_status.state == DatabaseState::Ready;
-
-    // `KROTATION_DEFAULT` is a `const KeyRotationSpec`; we can
-    // promote it to a `'static` reference without going through
-    // `unwrap_or`'s temporary machinery.
-
-    let key_rotation_spec: &KeyRotationSpec = match spec.key_rotation.as_ref() {
-        Some(s) => s,
-        None => &KROTATION_DEFAULT,
-    };
+    // `web` depends on `tls.tls_version` (rolling-restart
+    // annotation) and nothing else.
     let web_ctrl = crate::controllers::web::WebController {
         client: ctx.state.client.clone(),
         state: Arc::clone(&ctx.state),
     };
-    let migration_ctrl = crate::controllers::migration::MigrationController {
-        client: ctx.state.client.clone(),
-        state: Arc::clone(&ctx.state),
-    };
-    let key_rotation_ctrl = crate::controllers::key_rotation::Controller {
-        client: ctx.state.client.clone(),
-        state: Arc::clone(&ctx.state),
-    };
-    let (web_res, migration_res, key_rotation_res) = tokio::join!(
-        web_ctrl.reconcile(&owner, &name, &ns, &spec.web, tls.tls_version),
-        migration_ctrl.reconcile(
-            &owner,
-            &name,
-            &ns,
-            &spec.database,
-            &spec.server,
-            database_ready,
-            &stored_db_status,
-        ),
-        key_rotation_ctrl.reconcile(
-            &owner,
-            &name,
-            &ns,
-            &ctx.operator_namespace,
-            key_rotation_spec,
-            &spec.database,
-            &spec.server,
-            database_ready,
-        ),
-    );
+    let web_res = web_ctrl
+        .reconcile(&owner, &name, &ns, &spec.web, tls.tls_version)
+        .await;
     let web_status = web_res.context("web reconcile failed")?;
-    let migration = migration_res.context("migration reconcile failed")?;
-    let key_rotation_outcome =
-        key_rotation_res.context("key rotation reconcile failed")?;
     fresh_status.upsert_condition(tls.ca_condition.clone());
     fresh_status.upsert_condition(tls.cert_condition.clone());
     let ca_status = tls.ca_condition.status;
@@ -524,9 +462,6 @@ async fn apply(ctx: &ReconcileCtx, cim: Arc<Cim>) -> Result<Action> {
     ));
     fresh_status.upsert_condition(web_ready_condition(&web_status));
     fresh_status.upsert_condition(database_condition(&database_status));
-    fresh_status.upsert_condition(migration.condition.clone());
-    let key_rotation_condition = key_rotation_outcome.condition.clone();
-    fresh_status.upsert_condition(key_rotation_outcome.condition);
     // reconciled. Combined with the `True` written at the top of
     // apply(), a stuck `Progressing=True` row means the operator
     // started but never finished — almost always a transient
@@ -557,8 +492,6 @@ async fn apply(ctx: &ReconcileCtx, cim: Arc<Cim>) -> Result<Action> {
         .status,
         web_ready_condition(&web_status).status,
         database_condition(&database_status).status,
-        migration.condition.status.clone(),
-        key_rotation_condition.status.clone(),
     ]
     .iter()
     .all(|s| matches!(s, ConditionStatus::True));
@@ -612,11 +545,9 @@ async fn apply(ctx: &ReconcileCtx, cim: Arc<Cim>) -> Result<Action> {
     fresh_status.database = Some(merge_database_status(
         fresh_status.database,
         &database_status,
-        &migration,
     ));
     fresh_status.server = Some(server_status);
     fresh_status.web = Some(web_status);
-    fresh_status.key_rotation = Some(key_rotation_outcome.status);
     fresh_status.observed_generation = cim.metadata.generation;
     fresh_status.message = String::new();
     fresh_status.recompute_phase();
@@ -765,34 +696,14 @@ async fn replace_status_with_retry(
 fn merge_database_status(
     prev: Option<crate::status::DatabaseStatus>,
     db: &crate::status::DatabaseStatus,
-    migration: &crate::controllers::migration::MigrationOutcome,
 ) -> crate::status::DatabaseStatus {
-    use crate::controllers::migration::MigrationOutcome;
     let mut out = db.clone();
     if let Some(prev) = prev {
+        // The fresh `db` status carries an empty `pvc_names` (the
+        // database reconciler does not re-list PVCs); keep the
+        // previously observed names across loops.
         out.pvc_names = prev.pvc_names.clone();
-        // Keep the last successful migration version across
-        // loops: the fresh `db` status always carries an empty
-        // `migrated_version`, and a failed/in-flight migration
-        // outcome must not wipe the record of what already
-        // applied.
-        if out.migrated_version.is_empty() {
-            out.migrated_version = prev.migrated_version.clone();
-        }
     }
-    out.migrate_version = migration.cm_version.clone();
-    if !migration.migrated_version.is_empty() {
-        out.migrated_version = migration.migrated_version.clone();
-    }
-    out.migration_in_progress = matches!(
-        migration,
-        MigrationOutcome {
-            in_progress: true,
-            ..
-        }
-    );
-    out.rollback_attempts = migration.rollback_attempts;
-    out.last_migration_error = migration.last_error.clone();
     out
 }
 

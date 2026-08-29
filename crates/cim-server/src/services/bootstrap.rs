@@ -2,7 +2,7 @@ use cim_slo::{errors, next_id, Result};
 use cim_storage::{
     account,
     key::{Keys, VerificationKey},
-    oidc_provider, user, Interface, List, Pagination, WatchInterface,
+    oidc_provider, user, Interface, List, Pagination,
 };
 use tracing::info;
 
@@ -20,11 +20,10 @@ pub struct Created {
     pub id: String,
 }
 
-/// Initial-key cadence, mirroring `cim-ops` (`ROTATION_FREQUENCY_SECS` /
-/// `KEEP_SECS`) so the bootstrap row and a later scheduled rotation
-/// agree on cadence and verification grace.
-const ROTATION_FREQUENCY_SECS: i64 = 86_400;
-const KEEP_SECS: i64 = 604_800;
+/// Initial-key cadence lives in [`crate::services::key`] so the
+/// bootstrap row and the in-process rotator agree on cadence and
+/// verification grace.
+use crate::services::key::{KEEP_SECS, ROTATION_FREQUENCY_SECS};
 
 /// Bootstrap-only signing-key provisioning: when the `Keys` table is
 /// empty, write the initial RSA-2048 row so the OIDC provider can sign
@@ -32,8 +31,9 @@ const KEEP_SECS: i64 = 604_800;
 ///
 /// This deliberately never touches an existing row — scheduled rotation
 /// (re-key cadence, `next_rotation` churn, verification-key pruning)
-/// stays owned by `cim-ops keys rotate`, driven by the operator's
-/// CronJob. This is the empty-table branch of that same pipeline.
+/// stays owned by the in-process rotator (see
+/// [`crate::services::key::spawn_key_rotation`]). This is the
+/// empty-table branch of that same pipeline.
 pub async fn ensure_initial_key<S>(store: &S) -> Result<()>
 where
     S: Interface<T = Keys, L = ()>,
@@ -76,11 +76,10 @@ where
 /// no-ops and a pre-provisioned row survives.
 ///
 /// The signing key is provisioned alongside the provider row so the
-/// OIDC provider can mint tokens from the very first boot, without a
-/// manual `cim-ops keys rotate` step. This is bootstrap-only: it
-/// writes a key only when the `Keys` table is empty and never re-keys
-/// an existing row — scheduled rotation stays with the cim-ops
-/// CronJob.
+/// OIDC provider can mint tokens from the very first boot — no
+/// external seeding step. This is bootstrap-only: it writes a key
+/// only when the `Keys` table is empty and never re-keys an existing
+/// row — scheduled rotation stays with the in-process rotator.
 pub async fn register_self_provider(app: &AppState) -> Result<()> {
     let mut providers = List::default();
     app.store
@@ -172,7 +171,7 @@ pub async fn create_user(
         let id = next_id().map_err(errors::any)?;
         app.store
             .user
-            .create(&user::User {
+            .put(&user::User {
                 id: id.to_string(),
                 account_id: account_id.clone(),
                 desc: input.desc,
@@ -213,7 +212,7 @@ pub async fn create_user(
     let account_id = next_id().map_err(errors::any)?;
     app.store
         .account
-        .create(&account::Account {
+        .put(&account::Account {
             id: account_id.to_string(),
             name: "platform".to_owned(),
             desc: "platform account".to_owned(),
@@ -224,7 +223,7 @@ pub async fn create_user(
     let user_id = next_id().map_err(errors::any)?;
     app.store
         .user
-        .create(&user::User {
+        .put(&user::User {
             id: user_id.to_string(),
             account_id: account_id.to_string(),
             desc: input.desc,

@@ -6,7 +6,5 @@
 //! stable so callers can already wire up the runtime loop.
 
 pub mod database;
-pub mod key_rotation;
-pub mod migration;
 pub mod server;
 pub mod web;

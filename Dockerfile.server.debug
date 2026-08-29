@@ -66,8 +66,11 @@ FROM gcr.io/distroless/cc-debian13:debug-nonroot
 COPY --chown=65532:65532 --from=builder /build/server /usr/local/bin/server
 COPY --chown=65532:65532 --from=builder /build/data /data
 COPY --chown=65532:65532 --from=builder /build/tmp  /tmp
+# 迁移文件内置 (与生产镜像一致): server 启动即跑 sqlx::migrate
+COPY --chown=65532:65532 crates/cim-storage/migrations /usr/local/share/cim/migrations
 
-ENV TZ=UTC
+ENV TZ=UTC \
+    CIM_MIGRATIONS_DIR=/usr/local/share/cim/migrations
 WORKDIR /app
 
 EXPOSE 30050

@@ -27,7 +27,7 @@ use cim_storage::{
 use crate::{
     auth::Info,
     services::authorization::{account_context, is_platform_chain},
-    valid::{ListWatch, ValidPath},
+    valid::{Valid, ValidPath},
     AppState,
 };
 
@@ -64,19 +64,12 @@ async fn require_platform(info: &mut Info, app: &AppState) -> Result<()> {
 async fn list_sts_session(
     mut info: Info,
     app: AppState,
-    list_params: ListWatch<StsList>,
+    Valid(opts): Valid<StsList>,
 ) -> Result<Response> {
     require_platform(&mut info, &app).await?;
-    match list_params {
-        ListWatch::List(opts) => {
-            let mut list = cim_storage::List::default();
-            app.store.sts_session.list(&opts, &mut list).await?;
-            Ok(Json(list).into_response())
-        }
-        ListWatch::Watch(_) => {
-            Err(errors::bad_request("sts_sessions do not support watch").into())
-        }
-    }
+    let mut list = cim_storage::List::default();
+    app.store.sts_session.list(&opts, &mut list).await?;
+    Ok(Json(list).into_response())
 }
 
 async fn get_sts_session(
@@ -122,23 +115,15 @@ async fn delete_sts_session(
 async fn list_refresh_token(
     mut info: Info,
     app: AppState,
-    list_params: ListWatch<RefreshList>,
+    Valid(opts): Valid<RefreshList>,
 ) -> Result<Response> {
     require_platform(&mut info, &app).await?;
-    match list_params {
-        ListWatch::List(opts) => {
-            let mut list = cim_storage::List::default();
-            app.store.refresh.list(&opts, &mut list).await?;
-            for row in list.data.iter_mut() {
-                redact(row);
-            }
-            Ok(Json(list).into_response())
-        }
-        ListWatch::Watch(_) => {
-            Err(errors::bad_request("refresh_tokens do not support watch")
-                .into())
-        }
+    let mut list = cim_storage::List::default();
+    app.store.refresh.list(&opts, &mut list).await?;
+    for row in list.data.iter_mut() {
+        redact(row);
     }
+    Ok(Json(list).into_response())
 }
 
 /// The stored token halves are bearer credentials (the refresh grant

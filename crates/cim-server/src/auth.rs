@@ -12,7 +12,7 @@ use cim_slo::{errors, Result};
 use cim_storage::{user::User, Interface};
 
 use crate::{
-    oidc::token::{Claims, Token},
+    oidc::token::Claims,
     services::authorization,
     valid::{ClientIp, Host},
     AppState,
@@ -90,9 +90,16 @@ where
 
         let app = AppState::from_ref(state);
 
+        // Signature / alg / expiry check only. The API gate serves
+        // tokens from three mint paths with deliberately different
+        // `aud` claims (user authorization-code = self provider id,
+        // service-account client_credentials = account id, internal
+        // STS = none), so a single allowed audience set would reject
+        // two of the three. Identity and authorization resolve from
+        // the claims plus the store rows and PDP policies below.
         let claims = app
             .access_token
-            .verify(token.token())
+            .verify_unbound(token.token())
             .await
             .map_err(|_| errors::unauthorized())?;
 

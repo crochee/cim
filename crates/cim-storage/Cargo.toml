@@ -8,7 +8,6 @@ edition.workspace = true
 [dependencies]
 cim-slo = { workspace = true }
 cim-pim = { workspace = true }
-cim-watch = { workspace = true }
 
 async-trait = { workspace = true }
 chrono = { workspace = true }

@@ -25,15 +25,62 @@ pub async fn connection_manager(
             ))
         })?;
         info!(dir = %dir.display(), "migrations enabled, running");
-        let mut migrator = sqlx::migrate::Migrator::new(dir).await?;
-        // Match the operator's migration bookkeeping table
-        // (`_cim_migrations`, reconcile.md §8.3) instead of sqlx's
-        // default `_sqlx_migrations`.
-        migrator.dangerous_set_table_name("_cim_migrations");
-        migrator.run(&pool).await?;
+        // Multi-replica safety: `GET_LOCK` serializes concurrent
+        // starts, so two replicas booting at once cannot run the
+        // same migration twice (sqlx tracks applied checksums, but
+        // the migration bookkeeping row itself is not created
+        // atomically in every backend).
+        with_advisory_lock(&pool, "cim.migrate", 120, async {
+            let mut migrator = sqlx::migrate::Migrator::new(dir).await?;
+            // Match the operator's migration bookkeeping table
+            // (`_cim_migrations`, reconcile.md §8.3) instead of sqlx's
+            // default `_sqlx_migrations`.
+            migrator.dangerous_set_table_name("_cim_migrations");
+            migrator.run(&pool).await?;
+            Ok(())
+        })
+        .await?;
     }
 
     Ok(pool)
+}
+
+/// Run `f` while holding the named MariaDB advisory lock.
+///
+/// `GET_LOCK` is a server-wide lock (independent of the session that
+/// holds it), so the guard acquires one dedicated pooled connection
+/// for the lock while `f` may use the rest of the pool normally.
+/// Concurrent replicas serialize on the same name; callers that fail
+/// to acquire within `timeout_secs` get an error instead of a
+/// deadlock.
+pub async fn with_advisory_lock<T, F>(
+    pool: &MySqlPool,
+    name: &str,
+    timeout_secs: u64,
+    f: F,
+) -> Result<T>
+where
+    F: std::future::Future<Output = Result<T>> + Send,
+    T: Send,
+{
+    let mut conn = pool.acquire().await.map_err(cim_slo::errors::any)?;
+    let acquired: i32 = sqlx::query_scalar("SELECT GET_LOCK(?, ?)")
+        .bind(name)
+        .bind(timeout_secs as i32)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(cim_slo::errors::any)?;
+    if acquired != 1 {
+        return Err(cim_slo::errors::any(std::io::Error::other(format!(
+            "could not acquire advisory lock `{name}` within {timeout_secs}s"
+        ))));
+    }
+    let result = f.await;
+    let _ = sqlx::query("SELECT RELEASE_LOCK(?)")
+        .bind(name)
+        .execute(&mut *conn)
+        .await;
+    result
 }
 
 #[cfg(test)]

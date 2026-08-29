@@ -18,6 +18,40 @@ impl KeysImpl {
     pub fn new(pool: MySqlPool) -> Self {
         Self { pool }
     }
+
+    /// Atomically rotate the row — the distributed-leader guard for
+    /// multi-replica key rotation. The write only lands when the
+    /// stored `next_rotation` still equals the caller's observed
+    /// `expected` value (compare-and-swap on the row's only ever-mutated
+    /// column). Returns `true` when this writer's write landed; `false`
+    /// means another replica rotated first and the caller must skip.
+    #[tracing::instrument]
+    pub async fn rotate_if_next_rotation(
+        &self,
+        row: &Keys,
+        expected: i64,
+    ) -> Result<bool> {
+        let id = row
+            .id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        let result = sqlx::query(
+            r#"UPDATE `key`
+            SET `verification_keys` = ?,`signing_key` = ?,
+                `signing_key_pub` = ?,`next_rotation` = ?
+            WHERE `id` = ? AND `next_rotation` = ? AND `deleted` = 0;"#,
+        )
+        .bind(Json(&row.verification_keys))
+        .bind(Json(&row.signing_key))
+        .bind(Json(&row.signing_key_pub))
+        .bind(row.next_rotation as u64)
+        .bind(id)
+        .bind(expected as u64)
+        .execute(&self.pool)
+        .await
+        .map_err(errors::any)?;
+        Ok(result.rows_affected() != 0)
+    }
 }
 
 #[async_trait]

@@ -40,7 +40,8 @@ trap cleanup_pf EXIT
 # Cim 终态判定: 接受 phase=Ready, 或 phase=Degraded 且所有关键条件 True。
 # operator 终态时 Progressing=False (已不再进展), 按 aggregate_phase 会被算成
 # Degraded, 但所有真正的资源条件都是 True — 视为 Ready 等价。
-# 关键条件见 crates/cim-operator/src/{status,conditions}.rs (server/web/db/migration/keyRotation)。
+# 关键条件见 crates/cim-operator/src/status.rs (server/web/db)。
+# 迁移是 cim-server 启动阶段, 无独立条件 — ServerReady 已隐含 schema 迁移完成。
 cim_is_terminally_ready() {
     local phase="$1"
     if [[ ${phase} == "Ready" ]]; then return 0; fi
@@ -50,8 +51,6 @@ cim_is_terminally_ready() {
         ServerReady
         WebReady
         DatabaseReady
-        MigrationReady
-        KeyRotationConfigured
         CertificateReady
         Reconciled
     )
@@ -91,7 +90,7 @@ action_up() {
         docker network connect kind "${REGISTRY_NAME}"
     fi
 
-    echo "== 3/6 构建镜像 (cim-operator / cim-server / cim-web / cim-ops:${TAG}) =="
+    echo "== 3/6 构建镜像 (cim-operator / cim-server / cim-web:${TAG}) =="
     cim::images::build
 
     echo "== 4/6 kind load 镜像入节点 =="

@@ -12,8 +12,6 @@ export type {
   AuthorizationCodeGrantInput,
   RefreshGrantInput,
 } from './tokens.js';
-export { watchCollection } from './watch.js';
-export type { WatchEvent, WatchHandlers, WatchOptions } from './watch.js';
 export {
   UsersResource,
   AccountsResource,

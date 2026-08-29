@@ -21,11 +21,12 @@
 //! watcher that fires a parent reconcile whenever an owned child
 //! changes, keeping cache freshness and reconcile triggers in lock-step.
 //!
-//! Stores are populated for both kinds we **own** (`Deployment`,
-//! `StatefulSet`, `Service`, `ConfigMap`, `Secret`, `Job`, `CronJob`,
+//! Stores are populated for the kinds the reconcilers **read**
+//! (`Deployment`, `StatefulSet`, `Service`, `ConfigMap`, `Secret`,
 //! `PersistentVolumeClaim`, `Ingress`, `HorizontalPodAutoscaler`,
-//! `PodDisruptionBudget`, `ServiceAccount`) and kinds we **observe but
-//! do not own** (`Pod`, used to read exit-codes for failed Jobs).
+//! `PodDisruptionBudget`). The bootstrap `Job` child is watched by
+//! the controller's `.owns(Job)` trigger and read via the API, so
+//! it carries no store here.
 //!
 //! ## Multi-CRD scaffolding
 //!
@@ -33,18 +34,15 @@
 //! tracks; new CRDs and their children should register their Stores
 //! here (or in a sibling module) so a single `State` instance flows
 //! through every controller.
-use std::sync::Arc;
-
 use k8s_openapi::api::apps::v1::{Deployment, StatefulSet};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
-use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{
-    ConfigMap, PersistentVolumeClaim, Pod, Secret, Service, ServiceAccount,
+    ConfigMap, PersistentVolumeClaim, Secret, Service,
 };
 use k8s_openapi::api::networking::v1::Ingress;
 use k8s_openapi::api::policy::v1::PodDisruptionBudget;
 use kube::runtime::reflector::{ObjectRef, Store};
-use kube::{Client, ResourceExt};
+use kube::Client;
 /// All reflector-backed caches the operator reads from during a
 /// reconcile. One instance is built by [`crate::runtime::run`] and
 /// shared across every reconciler via
@@ -67,10 +65,6 @@ pub struct State {
     pub config_maps: Store<ConfigMap>,
     /// `Secret` cache (root credentials, JWKS, intermediate TLS).
     pub secrets: Store<Secret>,
-    /// `Job` cache (bootstrap, migrate, backup, restore, key rotation).
-    pub jobs: Store<Job>,
-    /// `CronJob` cache (key rotation).
-    pub cron_jobs: Store<CronJob>,
     /// `PersistentVolumeClaim` cache (database + backup PVCs).
     pub pvcs: Store<PersistentVolumeClaim>,
     /// `Ingress` cache.
@@ -79,12 +73,6 @@ pub struct State {
     pub hpas: Store<HorizontalPodAutoscaler>,
     /// `PodDisruptionBudget` cache.
     pub pdbs: Store<PodDisruptionBudget>,
-    /// `ServiceAccount` cache (migrate / rotate ServiceAccounts).
-    pub service_accounts: Store<ServiceAccount>,
-    /// `Pod` cache — observed via a labelled `watcher(Pod)` so failed
-    /// Jobs can pull exit-codes from the Pod cache instead of
-    /// `Api::list(Pod)`.
-    pub pods: Store<Pod>,
 }
 
 impl std::fmt::Debug for State {
@@ -96,14 +84,10 @@ impl std::fmt::Debug for State {
             .field("services", &self.services.len())
             .field("config_maps", &self.config_maps.len())
             .field("secrets", &self.secrets.len())
-            .field("jobs", &self.jobs.len())
-            .field("cron_jobs", &self.cron_jobs.len())
             .field("pvcs", &self.pvcs.len())
             .field("ingresses", &self.ingresses.len())
             .field("hpas", &self.hpas.len())
             .field("pdbs", &self.pdbs.len())
-            .field("service_accounts", &self.service_accounts.len())
-            .field("pods", &self.pods.len())
             .finish()
     }
 }
@@ -133,14 +117,10 @@ impl State {
             services: reflector::store().0,
             config_maps: reflector::store().0,
             secrets: reflector::store().0,
-            jobs: reflector::store().0,
-            cron_jobs: reflector::store().0,
             pvcs: reflector::store().0,
             ingresses: reflector::store().0,
             hpas: reflector::store().0,
             pdbs: reflector::store().0,
-            service_accounts: reflector::store().0,
-            pods: reflector::store().0,
         }
     }
 
@@ -184,80 +164,10 @@ impl State {
             .unwrap_or(0)
     }
 
-    /// Return the most-recent (by `creation_timestamp`) `Job` in
-    /// the cache that carries the supplied `key=value` label.
-    /// Used by the key-rotation reconciler to observe rotation
-    /// history without an `Api::list(Job)` round-trip.
-    pub fn job_newest_with_label(
-        &self,
-        namespace: &str,
-        label_selector: &str,
-    ) -> Option<Arc<Job>> {
-        let (want_key, want_value) = label_selector.split_once('=')?;
-        self.jobs
-            .state()
-            .into_iter()
-            .filter(|job| job.namespace().as_deref() == Some(namespace))
-            .filter(|job| {
-                job.metadata
-                    .labels
-                    .as_ref()
-                    .and_then(|l| l.get(want_key))
-                    .map(|v| v == want_value)
-                    .unwrap_or(false)
-            })
-            .max_by_key(|job| job.metadata.creation_timestamp.clone())
-    }
-
     /// Return `true` if the named `Secret` exists in the cache.
     pub fn secret_exists(&self, name: &str, namespace: &str) -> bool {
         let key = object_ref::<Secret>(name, namespace);
         self.secrets.get(&key).is_some()
-    }
-
-    /// Return the `cim.crochee.io/migrate-version` annotation of
-    /// the named `ConfigMap` (empty string when the CM is absent
-    /// or unannotated).
-    pub fn configmap_migration_version(
-        &self,
-        name: &str,
-        namespace: &str,
-    ) -> String {
-        let key = object_ref::<ConfigMap>(name, namespace);
-        self.config_maps
-            .get(&key)
-            .and_then(|cm| cm.metadata.annotations.clone())
-            .and_then(|a| {
-                a.get(crate::resources::migration::MIGRATE_VERSION_ANNOTATION)
-                    .cloned()
-            })
-            .unwrap_or_default()
-    }
-
-    /// Return `true` if a `CronJob` of the supplied name is cached.
-    pub fn cronjob_exists(&self, name: &str, namespace: &str) -> bool {
-        let key = object_ref::<CronJob>(name, namespace);
-        self.cron_jobs.get(&key).is_some()
-    }
-
-    /// Return the first `Pod` carrying `job-name=<job_name>` in
-    /// its labels. The migrator uses this to read container exit
-    /// codes from the Pod cache instead of `Api::list(Pod)`.
-    pub fn pod_first_for_job(
-        &self,
-        job_name: &str,
-        namespace: &str,
-    ) -> Option<Arc<Pod>> {
-        self.pods.state().into_iter().find(|pod| {
-            pod.namespace().as_deref() == Some(namespace)
-                && pod
-                    .metadata
-                    .labels
-                    .as_ref()
-                    .and_then(|l| l.get("job-name"))
-                    .map(|s| s == job_name)
-                    .unwrap_or(false)
-        })
     }
 }
 

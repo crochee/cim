@@ -21,9 +21,8 @@
 use futures_util::StreamExt;
 use k8s_openapi::api::apps::v1::{Deployment, StatefulSet};
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler;
-use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{
-    ConfigMap, PersistentVolumeClaim, Pod, Secret, Service, ServiceAccount,
+    ConfigMap, PersistentVolumeClaim, Secret, Service,
 };
 use k8s_openapi::api::networking::v1::Ingress;
 use k8s_openapi::api::policy::v1::PodDisruptionBudget;
@@ -50,14 +49,10 @@ pub fn build_state(client: Client, namespace: &str) -> State {
     let services = build_one::<Service>(&client, namespace);
     let config_maps = build_one::<ConfigMap>(&client, namespace);
     let secrets = build_one::<Secret>(&client, namespace);
-    let jobs = build_one::<Job>(&client, namespace);
-    let cron_jobs = build_one::<CronJob>(&client, namespace);
     let pvcs = build_one::<PersistentVolumeClaim>(&client, namespace);
     let ingresses = build_one::<Ingress>(&client, namespace);
     let hpas = build_one::<HorizontalPodAutoscaler>(&client, namespace);
     let pdbs = build_one::<PodDisruptionBudget>(&client, namespace);
-    let service_accounts = build_one::<ServiceAccount>(&client, namespace);
-    let pods = build_one::<Pod>(&client, namespace);
 
     State {
         client,
@@ -66,14 +61,10 @@ pub fn build_state(client: Client, namespace: &str) -> State {
         services,
         config_maps,
         secrets,
-        jobs,
-        cron_jobs,
         pvcs,
         ingresses,
         hpas,
         pdbs,
-        service_accounts,
-        pods,
     }
 }
 

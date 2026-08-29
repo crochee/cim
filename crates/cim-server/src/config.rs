@@ -22,9 +22,23 @@ pub struct AppConfig {
     #[arg(default_value_t = 30)]
     #[serde(default = "default_min_idle")]
     pub min_idle: u32,
-    #[clap(long, env)]
-    #[arg(default_value_t = false)]
+    /// Optional read-replica database URL. When set, management
+    /// list/scanner queries (`list` on identity / authz / audit
+    /// stores) are routed to this pool while point reads, writes and
+    /// all OIDC session traffic stay on the primary — read-write
+    /// separation for high-traffic deployments. When unset, every
+    /// query uses the primary.
+    #[clap(long, env = "DATABASE_URL_REPLICA")]
     #[serde(default)]
+    pub database_url_replica: Option<String>,
+    /// Apply `sqlx::migrate` against `migrations_dir` before
+    /// binding listeners. Default on — the serving Deployment and
+    /// local dev both rely on the startup migration path; set
+    /// `RUN_MIGRATIONS=false` to serve against an
+    /// already-migrated schema.
+    #[clap(long, env)]
+    #[arg(default_value_t = true)]
+    #[serde(default = "default_true")]
     pub run_migrations: bool,
     #[clap(long, env)]
     #[arg(default_value_t = String::from("server=info"))]
@@ -44,6 +58,16 @@ pub struct AppConfig {
     #[arg(default_value_t = String::from("0.0.0.0"))]
     #[serde(default = "default_issuer")]
     pub issuer: String,
+    /// Stable external base URL (scheme + host, no trailing slash),
+    /// e.g. `https://id.example.com`. When set, the OIDC issuer,
+    /// discovery endpoints and access-token `iss` claim all derive
+    /// from it — required behind a load balancer so every replica
+    /// mints and advertises the SAME identity regardless of the pod
+    /// address. When unset, falls back to
+    /// `http://{issuer}:{port}` (single-instance / local dev).
+    #[clap(long, env = "CIM_PUBLIC_BASE_URL")]
+    #[serde(default)]
+    pub public_base_url: Option<String>,
     #[clap(long, env)]
     #[arg(default_value_t = 3600)]
     #[serde(default = "default_expiration")]
@@ -114,7 +138,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub trust_proxy: bool,
     /// Runtime directory for `.sql` migration files. Required when
-    /// `run_migrations = true`; ignored otherwise. Fed by the
+    /// `run_migrations = true` (the default); set
+    /// `RUN_MIGRATIONS=false` to serve without it. Fed by the
     /// `CIM_MIGRATIONS_DIR` env var / `--migrations-dir` CLI flag.
     #[clap(long, env = "CIM_MIGRATIONS_DIR")]
     #[serde(default)]
@@ -123,6 +148,21 @@ pub struct AppConfig {
 
 fn default_rust_log() -> String {
     String::from("server=info")
+}
+
+impl AppConfig {
+    /// The externally visible base URL (no trailing slash): the
+    /// operator-provided [`AppConfig::public_base_url`] when set
+    /// (multi-replica / load-balanced deployments), else the legacy
+    /// `http://{issuer}:{port}` composition for single-instance runs.
+    /// The OIDC issuer, discovery endpoints and the access-token
+    /// `iss` claim all derive from this so every replica advertises
+    /// one identity.
+    pub fn base_url(&self) -> String {
+        self.public_base_url
+            .clone()
+            .unwrap_or_else(|| format!("http://{}:{}", self.issuer, self.port))
+    }
 }
 
 fn default_issuer() -> String {
@@ -181,11 +221,13 @@ impl AppConfig {
             config: None,
             max_size: 1,
             min_idle: 1,
+            database_url_replica: None,
             run_migrations: false,
             rust_log: default_rust_log(),
             port: 30050,
             cache_size: 1,
             issuer: default_issuer(),
+            public_base_url: None,
             expiration: default_expiration(),
             sts_ttl: default_expiration(),
             internal_token_ttl: 1800,

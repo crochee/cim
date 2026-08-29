@@ -3,11 +3,11 @@
 //! Reconciles the Deployment / Service / ConfigMap / HPA / PDB of
 //! the embedded Rust API server child.
 //!
-//! The migration lifecycle is **not** part of this reconciler: per
-//! reconcile.md §1 decision 5 + §8, migrations run as one-shot
-//! `cim-ops` Jobs and the server Deployment is never modified for
-//! them. `controllers::migration` owns that path; this module only
-//! keeps the serving topology in sync with `ServerSpec`.
+//! Migrations are **not** reconciled here: `cim-server` owns them
+//! end-to-end — the `.sql` set is baked into its image and every
+//! replica applies `sqlx::migrate` at startup before binding
+//! listeners. This module only keeps the serving topology in sync
+//! with `ServerSpec`.
 
 use std::time::Duration;
 

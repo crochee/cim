@@ -172,12 +172,6 @@ metadata:
   name: cim-web
   namespace: cim-system
 ---
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: cim-key-rotate
-  namespace: cim-system
----
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -192,7 +186,4 @@ subjects:
     namespace: cim-system
   - kind: ServiceAccount
     name: cim-web
-    namespace: cim-system
-  - kind: ServiceAccount
-    name: cim-key-rotate
     namespace: cim-system

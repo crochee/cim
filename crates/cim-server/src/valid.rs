@@ -13,8 +13,6 @@
 //! - [`ValidPath<T>`] — path parameters (no `Validate` bound:
 //!   path params are `String` / tuples, which don't impl
 //!   `Validate`).
-//! - [`ListWatch<T>`] — list/watch query switch (`?watch=true` serves
-//!   the collection as an SSE stream).
 //!
 //! Rejection mapping lives in `crate::error`
 //! (`From<*Rejection> for AppError`), mirroring the
@@ -36,7 +34,7 @@ use axum::{
 };
 use cim_slo::errors;
 use http::{header, request::Parts};
-use serde::{de::DeserializeOwned, Deserialize};
+use serde::de::DeserializeOwned;
 use validator::Validate;
 
 /// Validated query-parameter extractor. Rejects malformed query
@@ -124,53 +122,6 @@ where
             .await
             .map_err(AppError::from)?;
         Ok(Self(value))
-    }
-}
-
-#[derive(Deserialize, Validate)]
-pub struct ListWatchParam<T> {
-    pub watch: Option<bool>,
-    #[serde(flatten)]
-    pub param: T,
-}
-
-pub enum ListWatch<T> {
-    List(T),
-    Watch(T),
-}
-
-impl<T> ListWatch<T> {
-    pub fn param(&self) -> Option<&T> {
-        match self {
-            Self::List(v) | Self::Watch(v) => Some(v),
-        }
-    }
-
-    pub fn param_mut(&mut self) -> Option<&mut T> {
-        match self {
-            Self::List(v) | Self::Watch(v) => Some(v),
-        }
-    }
-}
-
-impl<S, T> FromRequestParts<S> for ListWatch<T>
-where
-    S: Send + Sync,
-    T: DeserializeOwned + Validate + Send,
-{
-    type Rejection = AppError;
-
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &S,
-    ) -> Result<Self, Self::Rejection> {
-        let Valid(param) =
-            Valid::<ListWatchParam<T>>::from_request_parts(parts, state)
-                .await?;
-        if param.watch.unwrap_or_default() {
-            return Ok(Self::Watch(param.param));
-        }
-        Ok(Self::List(param.param))
     }
 }
 

@@ -20,14 +20,14 @@ use cim_storage::{
     policy::Policy,
     role_assignment::{PrincipalType, RoleAssignment},
     role_policy_binding::RolePolicyBinding,
-    Interface, WatchInterface, ID,
+    Interface, ID,
 };
 
 use crate::{
-    api::list_watch,
+    api::list,
     auth::Info,
     services::authorization::account_context,
-    valid::{ListWatch, Valid, ValidPath},
+    valid::{Valid, ValidPath},
     AppState,
 };
 
@@ -124,7 +124,7 @@ async fn create_provider(
     // 1. Federation statement as a regular policy row.
     app.store
         .policy
-        .create(&Policy {
+        .put(&Policy {
             id: policy_id.to_string(),
             account_id: input.account_id.clone(),
             desc: format!("{}:policy", input.name),
@@ -137,7 +137,7 @@ async fn create_provider(
     // 2. The provider row itself (no statement, no role id).
     app.store
         .oidc_provider
-        .create(&OidcProvider {
+        .put(&OidcProvider {
             id: provider_id.to_string(),
             account_id: input.account_id,
             name: input.name,
@@ -161,7 +161,7 @@ async fn create_provider(
     // 3. Provider → role via polymorphic role_assignment.
     app.store
         .role_assignment
-        .create(&RoleAssignment {
+        .put(&RoleAssignment {
             id: assignment_id.to_string(),
             role_id: input.role_id.clone(),
             principal_type: PrincipalType::OidcProvider,
@@ -175,7 +175,7 @@ async fn create_provider(
     //    table (mirrors the admin binding path).
     app.store
         .role_policy_binding
-        .create(&RolePolicyBinding {
+        .put(&RolePolicyBinding {
             id: policy_binding_id.to_string(),
             account_id,
             role_id: input.role_id,
@@ -195,28 +195,11 @@ async fn create_provider(
 async fn list_provider(
     mut info: Info,
     app: AppState,
-    list_params: ListWatch<ListParams>,
+    Valid(opts): Valid<ListParams>,
 ) -> Result<Response> {
     let target = info.default_account();
     info.is_allow(&app, account_context(&target)).await?;
-    list_watch(
-        app.store.oidc_provider.clone(),
-        list_params,
-        |value, opts| {
-            if let Some(v) = &opts.id {
-                if value.id.ne(v) {
-                    return true;
-                }
-            }
-            if let Some(v) = &opts.name {
-                if value.name.ne(v) {
-                    return true;
-                }
-            }
-            false
-        },
-    )
-    .await
+    list(app.store.oidc_provider.clone(), opts).await
 }
 
 async fn get_provider(
@@ -366,7 +349,7 @@ async fn put_provider(
     } else {
         app.store
             .policy
-            .create(&Policy {
+            .put(&Policy {
                 id: policy_id.clone(),
                 account_id: policy_account_id,
                 desc: policy_desc,
@@ -433,7 +416,7 @@ async fn put_provider(
         let provider_binding_id = next_id().map_err(errors::any)?.to_string();
         app.store
             .role_assignment
-            .create(&RoleAssignment {
+            .put(&RoleAssignment {
                 id: provider_binding_id,
                 role_id: new_role_id.clone(),
                 principal_type: PrincipalType::OidcProvider,
@@ -445,7 +428,7 @@ async fn put_provider(
         let policy_binding_id = next_id().map_err(errors::any)?.to_string();
         app.store
             .role_policy_binding
-            .create(&RolePolicyBinding {
+            .put(&RolePolicyBinding {
                 id: policy_binding_id,
                 policy_id,
                 condition: None,

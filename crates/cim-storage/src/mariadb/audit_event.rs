@@ -12,11 +12,24 @@ use crate::{
 #[derive(Clone, Debug)]
 pub struct AuditEventImpl {
     pool: MySqlPool,
+    /// Read-replica pool for `list` scans when configured; `None`
+    /// keeps every query on the primary.
+    ro: Option<MySqlPool>,
 }
 
 impl AuditEventImpl {
     pub fn new(pool: MySqlPool) -> Self {
-        Self { pool }
+        Self { pool, ro: None }
+    }
+
+    /// Build with an optional read replica; `list` scans use it.
+    pub fn with_replica(pool: MySqlPool, ro: Option<MySqlPool>) -> Self {
+        Self { pool, ro }
+    }
+
+    /// Pool for replica-tolerant scans (`list`).
+    fn list_pool(&self) -> &MySqlPool {
+        self.ro.as_ref().unwrap_or(&self.pool)
     }
 }
 
@@ -127,7 +140,7 @@ impl Interface for AuditEventImpl {
                 r#"SELECT COUNT(*) as count FROM `audit_event`
                     {where_clause};"#,
             )))
-            .fetch_one(&self.pool)
+            .fetch_one(self.list_pool())
             .await
             .map_err(errors::any)?;
 
@@ -152,7 +165,7 @@ impl Interface for AuditEventImpl {
                 FROM `audit_event`
                 {full_clause};"#,
             )))
-        .fetch_all(&self.pool)
+        .fetch_all(self.list_pool())
         .await
         .map_err(errors::any)?;
         for row in rows.iter() {

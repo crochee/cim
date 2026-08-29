@@ -16,16 +16,6 @@ spec:
     rootPasswordSecretRef:
       name: cim-db-root
       key: password
-    migration:
-      enabled: true
-      sourceConfigMapRef:
-        name: ""
-        keyPrefix: ""
-      autoRollback: false
-      destructive: false
-      attemptsBeforeFailing: 1
-      timeoutSeconds: 300
-      schedulingWindowSeconds: 0
   server:
     image: cim-server
     tag: "0.1.0"
@@ -63,13 +53,3 @@ spec:
       renewBeforeSeconds: 2592000
       common_name: ""
       sans: []
-  keyRotation:
-    enabled: true
-    schedule: "0 2 * * *"
-    rotationFrequencySeconds: 86400
-    keepSeconds: 604800
-    backoffLimit: 3
-    concurrencyPolicy: Forbid
-    successfulJobsHistoryLimit: 3
-    failedJobsHistoryLimit: 3
-    suspend: false

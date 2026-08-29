@@ -31,7 +31,7 @@ pub(crate) async fn jwk_handler(
         for vk in keys_row.verification_keys {
             if vk.expiry > 0 && vk.expiry < now {
                 // Expired: do not advertise. Rotation cadence is
-                // owned by `cim-ops keys rotate`.
+                // owned by the in-process rotator.
                 continue;
             }
             keys.push(vk.public_key);

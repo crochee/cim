@@ -135,7 +135,8 @@ mod tests {
     #[tokio::test]
     async fn readyz_reports_503_and_failed_checks_without_database() {
         let config = unreachable_config();
-        let app = App::new(lazy_pool(&config.database_url), config).unwrap();
+        let app =
+            App::new(lazy_pool(&config.database_url), None, config).unwrap();
         let response = readyz(State(crate::AppState(Arc::new(app)))).await;
 
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);

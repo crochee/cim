@@ -382,7 +382,7 @@ mod password {
         crypto::password::{encrypt, verify},
         errors, Result,
     };
-    use cim_storage::{user::User, Claim, WatchInterface};
+    use cim_storage::{user::User, Claim, Interface};
 
     pub struct Identity {
         pub claim: Claim,
@@ -417,7 +417,7 @@ mod password {
         password: &str,
     ) -> Result<Identity>
     where
-        U: WatchInterface<T = User> + Send + Sync,
+        U: Interface<T = User> + Send + Sync,
     {
         let mut user = User {
             id: username.to_owned(),

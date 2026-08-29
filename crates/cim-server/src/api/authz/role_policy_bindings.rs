@@ -21,14 +21,14 @@ use cim_slo::{errors, next_id};
 use cim_storage::{
     policy, role,
     role_policy_binding::{Content, ListParams, RolePolicyBinding},
-    Interface, WatchInterface, ID,
+    Interface, ID,
 };
 
 use crate::{
-    api::list_watch,
+    api::list,
     auth::Info,
     services::authorization::{account_context, is_platform_chain},
-    valid::{ListWatch, Valid, ValidPath},
+    valid::{Valid, ValidPath},
     AppState,
 };
 
@@ -92,7 +92,7 @@ async fn create_role_policy_binding(
     let id = next_id().map_err(errors::any)?;
     app.store
         .role_policy_binding
-        .create(&RolePolicyBinding {
+        .put(&RolePolicyBinding {
             id: id.to_string(),
             account_id: role_row.account_id,
             role_id: input.role_id,
@@ -117,7 +117,7 @@ async fn create_role_policy_binding(
 async fn list_role_policy_binding(
     mut info: Info,
     app: AppState,
-    list_params: ListWatch<ListParams>,
+    Valid(mut opts): Valid<ListParams>,
 ) -> Result<Response> {
     let target = info.default_account();
     info.is_allow(&app, account_context(&target)).await?;
@@ -125,47 +125,14 @@ async fn list_role_policy_binding(
     // Tenant scoping: non-platform callers only see their own chain's
     // bindings (SQL-side filter on the denormalised account_id).
     let chain = app.store.account_impl.chain(&target).await?;
-    let list_params = if is_platform_chain(&app, &chain).await {
-        list_params
-    } else {
+    if !is_platform_chain(&app, &chain).await {
         let Some(scope) = chain.first().cloned() else {
             return Err(errors::forbidden("unknown account").into());
         };
-        match list_params {
-            ListWatch::List(mut opts) => {
-                opts.account_id = Some(scope);
-                ListWatch::List(opts)
-            }
-            ListWatch::Watch(mut opts) => {
-                opts.account_id = Some(scope);
-                ListWatch::Watch(opts)
-            }
-        }
-    };
+        opts.account_id = Some(scope);
+    }
 
-    list_watch(
-        app.store.role_policy_binding.clone(),
-        list_params,
-        |value, opts| {
-            if let Some(v) = &opts.id {
-                if value.id.ne(v) {
-                    return true;
-                }
-            }
-            if let Some(v) = &opts.policy_id {
-                if value.policy_id.ne(v) {
-                    return true;
-                }
-            }
-            if let Some(v) = &opts.role_id {
-                if value.role_id.ne(v) {
-                    return true;
-                }
-            }
-            false
-        },
-    )
-    .await
+    list(app.store.role_policy_binding.clone(), opts).await
 }
 
 /// Load-then-check: fetch the row and authorize against ITS account.

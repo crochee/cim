@@ -111,8 +111,13 @@ COPY --chown=65532:65532 --from=builder /build/server /usr/local/bin/server
 COPY --chown=65532:65532 --from=builder /build/data /data
 COPY --chown=65532:65532 --from=builder /build/tmp  /tmp
 COPY --chown=65532:65532 --from=builder /build/etc/cim /etc/cim
+# 迁移文件内置进镜像: server 启动即跑 sqlx::migrate (RUN_MIGRATIONS 默认开),
+# 路径不放在 /etc/cim 下 (operator 的 config ConfigMap 挂载 /etc/cim 会遮蔽);
+# 运行期可用 CIM_MIGRATIONS_DIR env 覆盖, RUN_MIGRATIONS=false 关闭。
+COPY --chown=65532:65532 crates/cim-storage/migrations /usr/local/share/cim/migrations
 # 默认时区: distroless 含 tzdata, 通过 TZ 让 chrono/系统 API 使用本地时间
-ENV TZ=UTC
+ENV TZ=UTC \
+    CIM_MIGRATIONS_DIR=/usr/local/share/cim/migrations
 WORKDIR /app
 
 EXPOSE 30050

@@ -19,6 +19,9 @@
 
 # ---- 可覆盖配置 -----------------------------------------------------------
 
+# 仓库根目录 (默认当前目录; 从子目录调用 make 时指向仓库根)
+ROOT            ?= $(abspath .)
+
 # MariaDB 容器
 DB_IMAGE        ?= mariadb:11
 DB_CONTAINER    ?= cim-mariadb
@@ -111,6 +114,7 @@ db-shell: ## 进入 MariaDB 命令行
 server: ## 前台运行后端 (自动编译 + 迁移; Ctrl-C 退出)
 	DATABASE_URL='$(DATABASE_URL)' \
 	RUN_MIGRATIONS=true \
+	CIM_MIGRATIONS_DIR='$(ROOT)/crates/cim-storage/migrations' \
 	CORS_ORIGIN='$(CORS_ORIGIN)' \
 	PORT=$(SERVER_PORT) \
 	cargo run -p cim-server
@@ -150,7 +154,7 @@ clippy: ## 运行 clippy (全 targets + tests, 零警告)
 
 .PHONY: test
 test: ## 按模块运行单元测试 (禁止一次 cargo test --workspace)
-	@set -e; for crate in cim-slo cim-pim cim-storage cim-telemetry cim-server cim-client cim-cli cim-watch; do \
+	@set -e; for crate in cim-slo cim-pim cim-storage cim-telemetry cim-server cim-client cim-cli; do \
 		echo "== $$crate =="; \
 		cargo test -p $$crate || exit 1; \
 	done
