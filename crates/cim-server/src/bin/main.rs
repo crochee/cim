@@ -149,6 +149,12 @@ async fn run_server(config: AppConfig) -> Result<()> {
     // TTL window and no unknown-`kid` retries.
     cim_server::services::key::spawn_key_rotation(AppState(app.clone()));
 
+    // Expired-row GC: idempotent, safe on every replica (see
+    // `services::cleanup`). Bounds the OP protocol tables that grow
+    // per login (/authorize, auth codes) and drains terminal refresh
+    // sessions after their retention window.
+    cim_server::services::cleanup::spawn_cleanup(AppState(app.clone()));
+
     let router = AppRouter::build(AppState(app))
         .context("could not initialize application routes")?;
     let host = format!("[::]:{}", config.port);

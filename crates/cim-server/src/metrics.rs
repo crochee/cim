@@ -18,6 +18,11 @@
 //!   - `cim_audit_queue_depth` / `cim_audit_dropped_total` — audit
 //!     pipeline health: backlog in the writer queue and how many
 //!     events were dropped because the queue was full.
+//!   - `cim_cleanup_purged_total` — rows removed by the per-replica
+//!     cleanup loop in the last pass (0 when nothing was due). A
+//!     value stuck at 0 for a long time just means no expiry
+//!     crossed; sustained growth of the protocol tables shows up as
+//!     normal DB growth instead.
 
 use prometheus::{
     register_gauge, register_histogram_vec, register_int_counter,
@@ -68,6 +73,21 @@ lazy_static::lazy_static! {
         "audit events dropped due to a full enqueue queue"
     )
     .unwrap();
+
+    /// Rows purged by the last cleanup pass (0 when nothing was due).
+    static ref CLEANUP_PURGED: Gauge = register_gauge!(
+        "cim_cleanup_purged_total",
+        "rows removed by the per-replica cleanup loop in the last pass"
+    )
+    .unwrap();
+
+    /// Login attempts rejected by the replica-shared brute-force gate
+    /// (fixed-window counter in MariaDB).
+    static ref LOGIN_REJECTED: IntCounter = register_int_counter!(
+        "cim_login_rejected_total",
+        "password attempts rejected by the shared login rate limiter"
+    )
+    .unwrap();
 }
 
 /// Set the seconds until the signing key's next scheduled rotation.
@@ -83,6 +103,16 @@ pub fn set_audit_queue_depth(depth: f64) {
 /// Count an audit event dropped due to a full enqueue queue.
 pub fn incr_audit_dropped() {
     AUDIT_DROPPED.inc();
+}
+
+/// Set the rows purged by the last cleanup pass.
+pub fn set_cleanup_purged(rows: f64) {
+    CLEANUP_PURGED.set(rows);
+}
+
+/// Count a login attempt rejected by the shared rate limiter.
+pub fn incr_login_rejected() {
+    LOGIN_REJECTED.inc();
 }
 
 #[cfg(test)]

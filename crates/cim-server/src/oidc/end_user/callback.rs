@@ -29,9 +29,12 @@
 //! handler means the audit / CIM-006 timing-equaliser story stays
 //! in one place.
 
+use std::net::IpAddr;
+
 use axum::extract::Form;
 use axum::response::{IntoResponse, Response};
-use axum_extra::extract::cookie::{Cookie, CookieJar};
+use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
+use chrono::Utc;
 use http::{header, HeaderMap, StatusCode};
 
 use crate::error::Result;
@@ -42,6 +45,8 @@ use crate::oidc::end_user::{
 use crate::oidc::provider::authorize::complete_pending_request;
 use crate::oidc::store::{OIDCStore, OIDCStoreImpl};
 use crate::oidc::SELF_PROVIDER_NAME;
+use crate::services::ratelimit::LoginLimiter;
+use crate::valid::ClientIp;
 use crate::AppState;
 use cim_slo::errors;
 use cim_storage::{authrequest, oidc_provider};
@@ -54,6 +59,7 @@ use cim_storage::{authrequest, oidc_provider};
 pub(super) async fn login_callback(
     app: AppState,
     jar: CookieJar,
+    ip: ClientIp,
     Form(form): Form<LoginForm>,
 ) -> Result<Response> {
     // SameSite cookie binding: the form's `state` field must match
@@ -115,10 +121,26 @@ pub(super) async fn login_callback(
     };
 
     let authenticator = pick_authenticator(&chosen);
-    authenticator
-        .login_redirect(&app, &jar, &form, &chosen, &auth_req, &store)
-        .await
-        .map(|r| add_consumed_cookie(r, &jar))
+    let resp = authenticator
+        .login_redirect(&app, &jar, &form, &chosen, &auth_req, &store, ip.ip)
+        .await?;
+    if resp.status().is_redirection() {
+        // Success leg: the state cookie has done its job — clear it so
+        // it never outlives the round-trip (the auth code is the next
+        // CSRF barrier).
+        Ok(add_consumed_cookie(resp, &jar))
+    } else {
+        // Failure leg (re-rendered login page): keep the round-trip
+        // alive so the user can correct the credentials and retry.
+        // The cookie is re-issued with the same value and still
+        // expires with the pending auth-request TTL.
+        Ok(rebind_state_cookie(
+            resp,
+            &jar,
+            &form.state,
+            app.config.auth_code_ttl,
+        ))
+    }
 }
 
 /// Single-method trait that produces the redirect response for one
@@ -134,7 +156,12 @@ pub(super) async fn login_callback(
 /// external impl rejects an empty `login_callback_uri` — without
 /// the dispatcher needing to know the difference.
 #[async_trait::async_trait]
+#[allow(clippy::too_many_arguments)]
 trait Authenticator: Send + Sync {
+    /// `client_ip` is the trusted peer address (X-Real-IP when
+    /// `trust_proxy` is set, else the socket peer). The credential-
+    /// accepting impl uses it to key the replica-shared brute-force
+    /// gate; redirect-only impls ignore it.
     async fn login_redirect(
         &self,
         app: &AppState,
@@ -143,6 +170,7 @@ trait Authenticator: Send + Sync {
         chosen: &oidc_provider::OidcProvider,
         auth_req: &authrequest::AuthRequest,
         store: &OIDCStoreImpl,
+        client_ip: IpAddr,
     ) -> Result<Response>;
 }
 
@@ -162,7 +190,33 @@ impl Authenticator for SelfPassword {
         _chosen: &oidc_provider::OidcProvider,
         auth_req: &authrequest::AuthRequest,
         store: &OIDCStoreImpl,
+        client_ip: IpAddr,
     ) -> Result<Response> {
+        // Replica-shared brute-force gate: the attempt budget lives
+        // in MariaDB, so N replicas enforce one aggregate allowance
+        // per (ip, username). The gate runs BEFORE the password check
+        // — an exhausted window is rejected without burning a
+        // credential verification.
+        let limiter = LoginLimiter::new(
+            &app.store.login_attempt,
+            app.config.login_max_attempts,
+            app.config.login_rate_window_secs,
+        );
+        let subject =
+            LoginLimiter::subject(&client_ip.to_string(), &form.username);
+        let now = Utc::now().timestamp();
+        if !limiter.allowed(&subject, now).await? {
+            crate::metrics::incr_login_rejected();
+            return failure_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                app,
+                form,
+                Some(auth_req),
+                "Too many login attempts. Try again later.".to_string(),
+            )
+            .await;
+        }
+
         let identity = match password::authenticate(
             app.store.user.clone(),
             &form.username,
@@ -172,6 +226,9 @@ impl Authenticator for SelfPassword {
         {
             Ok(identity) => identity,
             Err(_) => {
+                // Only actual credential failures burn budget; a
+                // success must not count against the user.
+                let _ = limiter.record_failure(&subject, now).await;
                 crate::services::audit::record(
                     app,
                     "authn",
@@ -258,6 +315,7 @@ impl Authenticator for External {
         chosen: &oidc_provider::OidcProvider,
         _auth_req: &authrequest::AuthRequest,
         _store: &OIDCStoreImpl,
+        _client_ip: IpAddr,
     ) -> Result<Response> {
         let mut url = chosen.login_callback_uri.clone();
         if url.is_empty() {
@@ -320,16 +378,39 @@ pub(crate) async fn failure_response(
 }
 
 /// Attach a clear-cookie for [`STATE_COOKIE_NAME`] so the
-/// browser drops it on the way out. Used on every POST response —
-/// success and failure — so the value never outlives the round-trip.
+/// browser drops it on the way out. Used on success / terminal
+/// responses — the value never outlives a completed round-trip.
 fn add_consumed_cookie(response: Response, jar: &CookieJar) -> Response {
     let jar = jar.clone();
     let cleared = jar.remove(Cookie::from(STATE_COOKIE_NAME));
     (cleared, response).into_response()
 }
 
+/// Re-issue the state cookie after a failed login attempt so the
+/// browser can retry the same round-trip (the auth-request row is
+/// still pending, TTL-bound). Same attributes as the `GET /login`
+/// handler in `page` — HttpOnly + Secure + SameSite=Lax, path
+/// `/login` — so the CSRF binding is preserved across the retry.
+fn rebind_state_cookie(
+    response: Response,
+    jar: &CookieJar,
+    state: &str,
+    ttl_sec: i64,
+) -> Response {
+    let cookie = Cookie::build((STATE_COOKIE_NAME, state.to_owned()))
+        .http_only(true)
+        .secure(true)
+        .same_site(SameSite::Lax)
+        .path(crate::oidc::end_user::LOGIN_PATH)
+        .max_age(cookie::time::Duration::seconds(ttl_sec))
+        .build();
+    (jar.clone().add(cookie), response).into_response()
+}
+
 #[cfg(test)]
 mod tests {
+    use axum::body::Body;
+
     use super::*;
 
     #[test]
@@ -367,6 +448,58 @@ mod tests {
         assert_ne!(other.name, SELF_PROVIDER_NAME);
         let authenticator = pick_authenticator(&other);
         let _ = authenticator;
+    }
+
+    /// A failed login attempt must re-issue the state cookie (the
+    /// round-trip stays alive for a retry), while a success redirect
+    /// clears it — otherwise the re-rendered error page can never be
+    /// submitted twice (the "session expired" retry trap).
+    #[test]
+    fn failure_rebinds_and_success_consumes_state_cookie() {
+        fn set_cookie_values(resp: &Response) -> Vec<String> {
+            resp.headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .map(|v| String::from_utf8_lossy(v.as_bytes()).to_string())
+                .collect()
+        }
+
+        // Failure leg: 401 re-render keeps the round-trip alive.
+        let jar = CookieJar::new();
+        let resp = rebind_state_cookie(
+            Response::new(Body::empty()),
+            &jar,
+            "st-retry",
+            300,
+        );
+        let values = set_cookie_values(&resp);
+        assert!(
+            values.iter().any(|v| {
+                v.starts_with("cim_oidc_state=st-retry;")
+                    && v.contains("HttpOnly")
+                    && v.contains("Secure")
+                    && v.contains("SameSite=Lax")
+                    && v.contains("Path=/login")
+            }),
+            "failure leg must re-issue the state cookie: {values:?}"
+        );
+
+        // Success leg: the cookie is cleared on the way out. Seed the
+        // jar from request headers (as the extractor does, so the
+        // cookie is an *original* — removing a merely `add`ed cookie
+        // cancels out in the delta and emits no header).
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            format!("{STATE_COOKIE_NAME}=st-done").parse().unwrap(),
+        );
+        let jar = CookieJar::from_headers(&headers);
+        let resp = add_consumed_cookie(Response::new(Body::empty()), &jar);
+        let values = set_cookie_values(&resp);
+        assert!(
+            values.iter().any(|v| v.starts_with("cim_oidc_state=;")),
+            "success leg must clear the state cookie: {values:?}"
+        );
     }
 }
 

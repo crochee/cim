@@ -5,8 +5,10 @@ mod authrequest;
 mod group;
 mod group_user;
 mod key;
+mod login_attempt;
 mod oidc_provider;
 mod policy;
+mod purge;
 mod refresh_token;
 mod role;
 mod role_assignment;
@@ -22,8 +24,14 @@ pub use authrequest::AuthRequestImpl;
 pub use group::GroupImpl;
 pub use group_user::GroupUserImpl;
 pub use key::KeysImpl;
+pub use login_attempt::LoginAttemptImpl;
 pub use oidc_provider::OidcProviderImpl;
 pub use policy::PolicyImpl;
+pub use purge::{
+    purge_expired_auth_codes, purge_expired_auth_requests,
+    purge_expired_sts_sessions, purge_stale_login_attempts,
+    purge_terminal_refresh_tokens,
+};
 pub use refresh_token::RefreshTokenImpl;
 pub use role::RoleImpl;
 pub use role_assignment::RoleAssignmentImpl;

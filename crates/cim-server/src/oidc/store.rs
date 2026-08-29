@@ -48,7 +48,12 @@ pub trait OIDCStore: Send + Sync {
 
     async fn get_auth_code(&self, id: &str) -> Result<authcode::AuthCode>;
     async fn put_auth_code(&self, code: &authcode::AuthCode) -> Result<()>;
-    async fn delete_auth_code(&self, code: &authcode::AuthCode) -> Result<()>;
+    /// Atomically consume a single-use authorization code. `true`
+    /// when this call deleted the row (the grant may mint tokens),
+    /// `false` when the code was already gone. The grant MUST gate
+    /// issuance on this result — a read-then-delete window would let
+    /// two replicas redeem the same code.
+    async fn consume_auth_code(&self, id: &str) -> Result<bool>;
 
     async fn get_refresh(
         &self,
@@ -57,6 +62,15 @@ pub trait OIDCStore: Send + Sync {
     async fn put_refresh(&self, rt: &refresh_token::RefreshToken)
         -> Result<()>;
     async fn revoke_refresh(&self, id: &str) -> Result<()>;
+    /// Compare-and-swap rotation of a refresh session: write `rt`
+    /// only while the stored row still holds `expected_token` and is
+    /// alive. `true` = this rotation landed; `false` = concurrent use
+    /// (revoke the family, reject the grant).
+    async fn rotate_refresh(
+        &self,
+        rt: &refresh_token::RefreshToken,
+        expected_token: &str,
+    ) -> Result<bool>;
 }
 
 /// `AppState`-backed implementation. Cheap to clone — every field is
@@ -145,8 +159,8 @@ impl OIDCStore for OIDCStoreImpl {
         self.state.store.auth_code.put(code).await
     }
 
-    async fn delete_auth_code(&self, code: &authcode::AuthCode) -> Result<()> {
-        self.state.store.auth_code.delete(code).await
+    async fn consume_auth_code(&self, id: &str) -> Result<bool> {
+        self.state.store.auth_code.consume(id).await
     }
 
     async fn get_refresh(
@@ -170,5 +184,17 @@ impl OIDCStore for OIDCStoreImpl {
 
     async fn revoke_refresh(&self, id: &str) -> Result<()> {
         self.state.store.refresh.revoke(id).await
+    }
+
+    async fn rotate_refresh(
+        &self,
+        rt: &refresh_token::RefreshToken,
+        expected_token: &str,
+    ) -> Result<bool> {
+        self.state
+            .store
+            .refresh
+            .rotate_cas(rt, expected_token)
+            .await
     }
 }

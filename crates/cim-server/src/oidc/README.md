@@ -55,8 +55,8 @@ POST /login/callback               ← end_user/callback.rs
 POST /token  grant_type=authorization_code
   │  - code_verifier 走 PKCE S256
   │  - CodeGrant::grant:
-  │      mint access_token → at_hash → mint id_token → delete_auth_code
-  │      scope 含 offline_access → mint refresh_token
+  │      consume_auth_code(原子单次,先于 mint) → mint access_token
+  │      → at_hash → mint id_token → scope 含 offline_access → mint refresh_token
   ▼
 200 { access_token, id_token, refresh_token?, expires_in, token_type, scopes }
 ```
@@ -131,9 +131,17 @@ POST /token  grant_type=authorization_code
   禁用 / 密码错)都跑一次 `dummy_verify`,共享 argon2 成本。见
   [`end_user/callback.rs`](../cim-server/src/oidc/end_user/callback.rs#L307-L380)。
 - **auth code 单次 + 短 TTL**:`auth_code_ttl` 默认 300s(见
-  `provider/authorize.rs`);`CodeGrant::grant` 在两件 token 都 mint 成功
-  之后才 `delete_auth_code`,避免 mint 与 delete 之间的重放窗口。见
-  [`token/code.rs`](../cim-server/src/oidc/token/code.rs#L93-L103)。
+  `provider/authorize.rs`);`CodeGrant::grant` 在 mint 任何 token **之前**
+  以原子 `consume_auth_code`(`DELETE … WHERE id=?` + 校验影响行数)抢占
+  单次权 —— 多副本并发兑同一 code 时 InnoDB 行锁保证只有一个副本拿到
+  `true`,输家直接 `invalid_grant`,不存在读-删窗口下的双兑(RFC 6749
+  §4.1.2)。见 [`token/code.rs`](../cim-server/src/oidc/token/code.rs)。
+- **refresh token 轮换带 CAS**:`update_refresh_token` 的写盘走
+  `rotate_refresh`(`UPDATE … WHERE token = 旧值 AND revoked_at IS NULL
+  AND deleted = 0` + 影响行数校验)。两个副本并发刷新同一 token 时只有
+  赢家落盘,输家触发整族吊销 —— 不会像裸 `REPLACE` 那样同一会话发出去
+  两个新值(OAuth 2.1 BCP §4.14.2 / §4.14.3)。见
+  [`token/refresh.rs`](../cim-server/src/oidc/token/refresh.rs)。
 - **`at_hash` 仅在 id_token 上**:`S256(access_token) → 左 128bit →
   base64url`,符合 OIDC Core §3.1.3.7 / RFC 7519 §3.1.6。见
   [`token/code.rs`](../cim-server/src/oidc/token/code.rs#L91-L98) 与
@@ -192,6 +200,7 @@ trait Authenticator: Send + Sync {
         chosen: &oidc_provider::OidcProvider,
         auth_req: &authrequest::AuthRequest,
         store: &OIDCStoreImpl,
+        client_ip: IpAddr,
     ) -> Result<Response>;
 }
 ```
@@ -243,3 +252,33 @@ trait Authenticator: Send + Sync {
    —— `GrantRegistry` 是新 grant 的唯一注册点。
 5. [`store.rs`](../cim-server/src/oidc/store.rs)
    —— `OIDCStore` 是 OP 与 storage 之间的唯一窄缝。
+
+## 八、多副本高可用 (HA) 姿态
+
+cim-server 是**无状态**的:所有协议状态(auth_request / auth_code /
+refresh_token / sts_session / key)都在 MariaDB,副本只持有可重建的
+进程内缓存(JWKS、正则、self provider id),因此**直接加副本是可行
+的**——但"能跑"和"高可用"之间还有四道闸:
+
+1. **并发安全由存储层保证,不在进程内**:
+   - auth code 单次兑用是原子 `DELETE` + 影响行数校验(`consume_auth_code`),
+     多副本并发兑同一 code 只有一个赢家;
+   - refresh token 轮换是 `UPDATE … WHERE token = 旧值` 的 CAS
+     写(`rotate_refresh`),并发刷新只有一个新值落盘,输家触发整族吊销;
+   - 密钥轮换是 `next_rotation` CAS(见 `services/key.rs`),迁移与
+     bootstrap 走 MariaDB advisory lock——三处都是"收敛而非协调"。
+2. **后台循环全部幂等**:key rotation(60s 一次读 + 仅到期才写)与
+   过期行 GC(`services/cleanup`,每小时)在每个副本都跑,重复执行是
+   no-op,不需要选主。
+3. **登录限流是副本共享的**:`login_attempt` 表按
+   `(subject, window_start)` 主键做原子计数,10 个副本共享同一个
+   预算;进程内计数器会让预算乘副本数。`LOGIN_MAX_ATTEMPTS=0` 关闭。
+4. **部署侧(operator)**:readiness(`/readyz`,DB 连通)与 liveness
+   (`/livez`)探针、Service 不发布未就绪 Pod、`maxSurge=1 /
+   maxUnavailable=0` 滚动、hostname 拓扑分布 + 反亲和、
+   `terminationGracePeriodSeconds=30`。HA 布局要求
+   `replicas >= 2` 且 `pdbMinAvailable >= 1`(spec 字段,operator
+   渲染 PDB)。
+
+**已知边界**:MariaDB 主实例仍是单点 —— 副本池只扩读,不提供主故障
+转移;主库高可用(主备复制 / Galera)属于基础设施层,不在本仓范围。

@@ -137,6 +137,25 @@ pub struct AppConfig {
     #[arg(default_value_t = false)]
     #[serde(default)]
     pub trust_proxy: bool,
+    /// Login brute-force gate: max failed password attempts per
+    /// (username, client ip) per fixed window. Shared across replicas
+    /// through MariaDB, so scaling out does not multiply the budget.
+    /// `0` disables the gate.
+    #[clap(long, env = "LOGIN_MAX_ATTEMPTS")]
+    #[arg(default_value_t = 10)]
+    #[serde(default = "default_login_max_attempts")]
+    pub login_max_attempts: u32,
+    /// Fixed window (seconds) for [`AppConfig::login_max_attempts`].
+    #[clap(long, env = "LOGIN_RATE_WINDOW_SECS")]
+    #[arg(default_value_t = 300)]
+    #[serde(default = "default_login_window")]
+    pub login_rate_window_secs: i64,
+    /// Retention (seconds) for terminal refresh sessions and
+    /// completed auth requests before the cleanup loop purges them.
+    #[clap(long, env = "SESSION_RETENTION_SECS")]
+    #[arg(default_value_t = 60*60*24*30)]
+    #[serde(default = "default_session_retention")]
+    pub session_retention_secs: i64,
     /// Runtime directory for `.sql` migration files. Required when
     /// `run_migrations = true` (the default); set
     /// `RUN_MIGRATIONS=false` to serve without it. Fed by the
@@ -204,6 +223,18 @@ fn default_auth_code_ttl() -> i64 {
     300
 }
 
+fn default_login_max_attempts() -> u32 {
+    10
+}
+
+fn default_login_window() -> i64 {
+    300
+}
+
+fn default_session_retention() -> i64 {
+    60 * 60 * 24 * 30
+}
+
 fn default_true() -> bool {
     true
 }
@@ -240,6 +271,9 @@ impl AppConfig {
             allow_localhost_redirect: false,
             require_aud: true,
             trust_proxy: false,
+            login_max_attempts: default_login_max_attempts(),
+            login_rate_window_secs: default_login_window(),
+            session_retention_secs: default_session_retention(),
             migrations_dir: None,
         }
     }

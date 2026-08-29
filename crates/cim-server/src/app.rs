@@ -154,6 +154,9 @@ pub struct Store {
     pub oidc_provider: cim_storage::OidcProviderImpl,
     pub sts_session: cim_storage::StsSessionImpl,
     pub audit: cim_storage::AuditEventImpl,
+    /// Replica-shared login rate limiter (fixed window, MariaDB
+    /// rows). Every replica enforces the same aggregate allowance.
+    pub login_attempt: cim_storage::LoginAttemptImpl,
 
     // oidc plumbing
     pub key: cim_storage::KeysImpl,
@@ -197,6 +200,7 @@ impl Store {
         let oidc_provider = cim_storage::OidcProviderImpl::new(pool.clone());
         let sts_session = cim_storage::StsSessionImpl::new(pool.clone());
         let audit = cim_storage::AuditEventImpl::with_replica(pool.clone(), ro);
+        let login_attempt = cim_storage::LoginAttemptImpl::new(pool.clone());
 
         let key = cim_storage::KeysImpl::new(pool.clone());
         let auth_request = cim_storage::AuthRequestImpl::new(pool.clone());
@@ -217,6 +221,7 @@ impl Store {
             oidc_provider,
             sts_session,
             audit,
+            login_attempt,
             key,
             auth_request,
             auth_code,
@@ -272,10 +277,11 @@ mod tests {
             async fn delete_auth_request(&self, req: &authrequest::AuthRequest) -> SloResult<()>;
             async fn get_auth_code(&self, id: &str) -> SloResult<authcode::AuthCode>;
             async fn put_auth_code(&self, code: &authcode::AuthCode) -> SloResult<()>;
-            async fn delete_auth_code(&self, code: &authcode::AuthCode) -> SloResult<()>;
+            async fn consume_auth_code(&self, id: &str) -> SloResult<bool>;
             async fn get_refresh(&self, id: &str) -> SloResult<refresh_token::RefreshToken>;
             async fn put_refresh(&self, rt: &refresh_token::RefreshToken) -> SloResult<()>;
             async fn revoke_refresh(&self, id: &str) -> SloResult<()>;
+            async fn rotate_refresh(&self, rt: &refresh_token::RefreshToken, expected_token: &str) -> SloResult<bool>;
         }
     }
 

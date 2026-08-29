@@ -311,10 +311,11 @@ mod tests {
             fn delete_auth_request(&self, req: &authrequest::AuthRequest) -> SloResult<()>;
             fn get_auth_code(&self, id: &str) -> SloResult<authcode::AuthCode>;
             fn put_auth_code(&self, code: &authcode::AuthCode) -> SloResult<()>;
-            fn delete_auth_code(&self, code: &authcode::AuthCode) -> SloResult<()>;
+            fn consume_auth_code(&self, id: &str) -> SloResult<bool>;
             fn get_refresh(&self, id: &str) -> SloResult<refresh_token::RefreshToken>;
             fn put_refresh(&self, rt: &refresh_token::RefreshToken) -> SloResult<()>;
             fn revoke_refresh(&self, id: &str) -> SloResult<()>;
+            fn rotate_refresh(&self, rt: &refresh_token::RefreshToken, expected_token: &str) -> SloResult<bool>;
         }
     }
 
@@ -359,11 +360,8 @@ mod tests {
         ) -> SloResult<()> {
             self.put_auth_code(code)
         }
-        async fn delete_auth_code(
-            &self,
-            code: &authcode::AuthCode,
-        ) -> SloResult<()> {
-            self.delete_auth_code(code)
+        async fn consume_auth_code(&self, id: &str) -> SloResult<bool> {
+            self.consume_auth_code(id)
         }
         async fn get_refresh(
             &self,
@@ -379,6 +377,13 @@ mod tests {
         }
         async fn revoke_refresh(&self, id: &str) -> SloResult<()> {
             self.revoke_refresh(id)
+        }
+        async fn rotate_refresh(
+            &self,
+            rt: &refresh_token::RefreshToken,
+            expected_token: &str,
+        ) -> SloResult<bool> {
+            self.rotate_refresh(rt, expected_token)
         }
     }
 

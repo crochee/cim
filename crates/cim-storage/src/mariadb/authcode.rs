@@ -14,6 +14,31 @@ impl AuthCodeImpl {
     pub fn new(pool: MySqlPool) -> Self {
         Self { pool }
     }
+
+    /// Atomically consume a single-use authorization code.
+    ///
+    /// `true` when **this** call deleted the row — the caller won
+    /// the single-use race (RFC 6749 §4.1.2). `false` when the row
+    /// was already gone: never issued, already redeemed, or expired.
+    ///
+    /// Multi-replica safe: two replicas racing the same code both
+    /// attempt the `DELETE`; InnoDB row locking serializes them and
+    /// exactly one sees `rows_affected == 1`. The grant must gate
+    /// token issuance on this result, not on a prior read — a
+    /// read-then-delete window would let a concurrent replica redeem
+    /// the same code twice.
+    #[tracing::instrument(skip(self))]
+    pub async fn consume(&self, id: &str) -> Result<bool> {
+        let result = sqlx::query(
+            r#"DELETE FROM `auth_code`
+            WHERE id = ?;"#,
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(errors::any)?;
+        Ok(result.rows_affected() == 1)
+    }
 }
 
 #[async_trait]

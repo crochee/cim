@@ -77,6 +77,21 @@ where
             return Err(errors::bad_request("redirect_uri is not match"));
         }
 
+        // Single-use, enforced atomically BEFORE any token is minted:
+        // `consume_auth_code` deletes the row under InnoDB row locking
+        // and reports whether THIS call won the race (RFC 6749
+        // §4.1.2). Two replicas redeeming the same code concurrently
+        // both pass the read-time checks above, but exactly one
+        // `DELETE` affects a row — the loser gets `false` here and
+        // the code is dead, so no second token set is ever issued.
+        // A crash between consume and mint leaves the code consumed
+        // with no tokens issued — the user retries the login; that is
+        // preferable to a replay window, which is what a post-mint
+        // delete would leave open.
+        if !store.consume_auth_code(&auth_code.id).await? {
+            return Err(errors::bad_request("code has already been used"));
+        }
+
         let audience =
             crate::oidc::provider::audience_for(&auth_code.client_id);
         let audience_str = audience.first().cloned().unwrap_or_default();
@@ -96,11 +111,6 @@ where
         id_claims.at_hash = Some(at_hash);
         let (id_token, expires_in) =
             self.token_creator.token(&id_claims).await?;
-
-        // Single-use: delete the auth code only after both tokens are
-        // minted. A crash between mint and delete means the code stays
-        // in storage until expiry — preferable to a replay window.
-        store.delete_auth_code(&auth_code).await?;
 
         let mut refresh_token_value = None;
         if auth_code.scopes.contains(&SCOPE_OFFLINE_ACCESS.to_owned()) {
@@ -187,5 +197,189 @@ fn calculate_code_challenge(
         Err(errors::bad_request(
             "unsupported code_challenge_method; only S256 is accepted",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::oidc::store::OIDCStore;
+    use crate::oidc::token::Token;
+    use async_trait::async_trait;
+    use cim_slo::Result as SloResult;
+    use cim_storage::{
+        authcode, authrequest, oidc_provider, refresh_token, Interface, List,
+    };
+    use mockall::mock;
+
+    mock! {
+        pub GrantStore {}
+        #[async_trait]
+        impl OIDCStore for GrantStore {
+            async fn self_provider(&self) -> SloResult<oidc_provider::OidcProvider>;
+            async fn self_provider_id(&self) -> SloResult<String>;
+            async fn list_providers(&self) -> SloResult<Vec<oidc_provider::OidcProvider>>;
+            async fn get_auth_request_by_state(&self, state: &str) -> SloResult<authrequest::AuthRequest>;
+            async fn put_auth_request(&self, req: &authrequest::AuthRequest) -> SloResult<()>;
+            async fn delete_auth_request(&self, req: &authrequest::AuthRequest) -> SloResult<()>;
+            async fn get_auth_code(&self, id: &str) -> SloResult<authcode::AuthCode>;
+            async fn put_auth_code(&self, code: &authcode::AuthCode) -> SloResult<()>;
+            async fn consume_auth_code(&self, id: &str) -> SloResult<bool>;
+            async fn get_refresh(&self, id: &str) -> SloResult<refresh_token::RefreshToken>;
+            async fn put_refresh(&self, rt: &refresh_token::RefreshToken) -> SloResult<()>;
+            async fn revoke_refresh(&self, id: &str) -> SloResult<()>;
+            async fn rotate_refresh(&self, rt: &refresh_token::RefreshToken, expected_token: &str) -> SloResult<bool>;
+        }
+    }
+
+    mock! {
+        pub Mint {}
+        #[async_trait]
+        impl Token for Mint {
+            async fn token(&self, claims: &Claims) -> SloResult<(String, i64)>;
+            async fn token_with_ttl(&self, claims: &Claims, ttl_sec: i64) -> SloResult<(String, i64)>;
+            async fn verify(&self, token: &str) -> SloResult<Claims>;
+        }
+    }
+
+    // `CodeGrant` carries `auth_store` / `refresh_token_store` as
+    // `Interface`-bounded fields; the grant body only touches them
+    // through the `OIDCStore` param (and the refresh store only for
+    // `offline_access`), so inert doubles satisfy the bounds.
+    struct DummyAuth;
+    #[async_trait]
+    impl Interface for DummyAuth {
+        type T = authcode::AuthCode;
+        type L = ();
+        async fn put(&self, _input: &Self::T) -> SloResult<()> {
+            Ok(())
+        }
+        async fn delete(&self, _input: &Self::T) -> SloResult<()> {
+            Ok(())
+        }
+        async fn get(&self, _output: &mut Self::T) -> SloResult<()> {
+            Ok(())
+        }
+        async fn list(
+            &self,
+            _opts: &Self::L,
+            _output: &mut List<Self::T>,
+        ) -> SloResult<()> {
+            Ok(())
+        }
+    }
+
+    struct DummyRefresh;
+    #[async_trait]
+    impl Interface for DummyRefresh {
+        type T = refresh_token::RefreshToken;
+        type L = ();
+        async fn put(&self, _input: &Self::T) -> SloResult<()> {
+            Ok(())
+        }
+        async fn delete(&self, _input: &Self::T) -> SloResult<()> {
+            Ok(())
+        }
+        async fn get(&self, _output: &mut Self::T) -> SloResult<()> {
+            Ok(())
+        }
+        async fn list(
+            &self,
+            _opts: &Self::L,
+            _output: &mut List<Self::T>,
+        ) -> SloResult<()> {
+            Ok(())
+        }
+    }
+
+    /// A live auth code: S256 PKCE (the only method the OP mints),
+    /// matching redirect_uri, unexpired.
+    fn live_code() -> authcode::AuthCode {
+        authcode::AuthCode {
+            id: "code-1".to_owned(),
+            client_id: "1".to_owned(),
+            scopes: vec!["openid".to_owned()],
+            nonce: "n".to_owned(),
+            redirect_uri: String::new(),
+            code_challenge: calculate_code_challenge(
+                "verifier",
+                CODE_CHALLENGE_METHOD_S256,
+            )
+            .unwrap(),
+            code_challenge_method: CODE_CHALLENGE_METHOD_S256.to_owned(),
+            claim: Default::default(),
+            expiry: Utc::now().timestamp() + 300,
+            ..Default::default()
+        }
+    }
+
+    fn options() -> CodeGrantOptions {
+        CodeGrantOptions {
+            code: "code-1".to_owned(),
+            redirect_uri: String::new(),
+            code_verifier: Some("verifier".to_owned()),
+        }
+    }
+
+    fn grant<'a>(
+        mint: &'a MockMint,
+    ) -> CodeGrant<'a, DummyAuth, MockMint, DummyRefresh> {
+        CodeGrant {
+            auth_store: &DummyAuth,
+            token_creator: mint,
+            refresh_token_store: &DummyRefresh,
+        }
+    }
+
+    /// Multi-replica single-use: when the atomic consume loses the
+    /// race (`false` — the code was already redeemed by another
+    /// replica), the grant must NOT mint anything.
+    #[tokio::test]
+    async fn consume_loser_never_mints() {
+        let mut store = MockGrantStore::new();
+        store
+            .expect_get_auth_code()
+            .returning(move |_| Ok(live_code()));
+        store.expect_consume_auth_code().returning(|_| Ok(false));
+
+        let mut mint = MockMint::new();
+        mint.expect_token().never();
+        mint.expect_token_with_ttl().never();
+
+        let err = grant(&mint)
+            .grant(&store, "1", &options())
+            .await
+            .expect_err("lost consume must reject the grant");
+        assert!(err.to_string().contains("already been used"));
+    }
+
+    /// The winner of the consume race mints exactly two tokens
+    /// (access + id); the consumed id is the one read from the store.
+    #[tokio::test]
+    async fn consume_winner_mints_tokens() {
+        let mut store = MockGrantStore::new();
+        store
+            .expect_get_auth_code()
+            .returning(move |_| Ok(live_code()));
+        store.expect_consume_auth_code().returning(|id| {
+            assert_eq!(id, "code-1");
+            Ok(true)
+        });
+
+        let mut mint = MockMint::new();
+        mint.expect_token()
+            .times(2)
+            .returning(|_| Ok(("access-token".to_owned(), 3600)));
+        mint.expect_token_with_ttl().never();
+
+        let resp = grant(&mint)
+            .grant(&store, "1", &options())
+            .await
+            .expect("winner mints");
+        assert_eq!(resp.access_token, "access-token");
+        assert!(
+            resp.refresh_token.is_none(),
+            "no offline_access scope requested"
+        );
     }
 }

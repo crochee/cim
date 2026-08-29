@@ -17,8 +17,10 @@ use k8s_openapi::api::autoscaling::v2::{
     ResourceMetricSource,
 };
 use k8s_openapi::api::core::v1::{
-    Container, ContainerPort, EnvVar, EnvVarSource, SecretKeySelector, Service,
-    ServicePort, ServiceSpec, Volume, VolumeMount,
+    Affinity, Container, ContainerPort, EnvVar, EnvVarSource, HTTPGetAction,
+    PodAffinityTerm, PodAntiAffinity, Probe, SecretKeySelector, Service,
+    ServicePort, ServiceSpec, TopologySpreadConstraint, Volume, VolumeMount,
+    WeightedPodAffinityTerm,
 };
 use k8s_openapi::api::policy::v1::{
     PodDisruptionBudget, PodDisruptionBudgetSpec,
@@ -56,6 +58,98 @@ pub const ROLE_LABEL: &str = "cim.crochee.io/role";
 /// script via `MARIADB_USER` / `MARIADB_PASSWORD` /
 /// `MARIADB_USER_HOST`.
 pub const DB_URL_SECRET_KEY: &str = "url";
+
+/// Liveness probe: `/livez` always answers 200 while the process can
+/// speak HTTP, so a wedged process (deadlocked runtime, stuck pool
+/// init) gets restarted by the kubelet. Separate from readiness —
+/// the process can be alive but not ready to serve.
+fn liveness_probe() -> Probe {
+    Probe {
+        http_get: Some(HTTPGetAction {
+            path: Some("/livez".to_string()),
+            port: IntOrString::Int(SERVER_PORT),
+            ..Default::default()
+        }),
+        initial_delay_seconds: Some(10),
+        period_seconds: Some(10),
+        timeout_seconds: Some(2),
+        failure_threshold: Some(3),
+        ..Default::default()
+    }
+}
+
+/// Readiness probe: `/readyz` runs a `SELECT 1` against MariaDB with
+/// a 1s budget, so a pod whose database dependency is down is pulled
+/// out of the Service Endpoints *before* it answers traffic (without
+/// this, half of the replicas would 500 while the DB recovers). The
+/// probe gates the RollingUpdate too: `maxUnavailable: 0` + a broken
+/// new pod that never becomes ready blocks the rollout instead of
+/// completing it with a dead replica.
+fn readiness_probe() -> Probe {
+    Probe {
+        http_get: Some(HTTPGetAction {
+            path: Some("/readyz".to_string()),
+            port: IntOrString::Int(SERVER_PORT),
+            ..Default::default()
+        }),
+        initial_delay_seconds: Some(5),
+        period_seconds: Some(10),
+        timeout_seconds: Some(2),
+        failure_threshold: Some(3),
+        ..Default::default()
+    }
+}
+
+/// Prefer spreading replicas across nodes/zones. `ScheduleAnyway` +
+/// `maxSkew: 1` keeps small clusters schedulable (kind, single-node)
+/// while pushing replicas apart wherever domains exist — a node loss
+/// then takes down at most one replica instead of the whole serving
+/// set.
+fn topology_spread(name: &str) -> TopologySpreadConstraint {
+    TopologySpreadConstraint {
+        max_skew: 1,
+        topology_key: "kubernetes.io/hostname".to_string(),
+        when_unsatisfiable: "ScheduleAnyway".to_string(),
+        label_selector: Some(LabelSelector {
+            match_labels: Some(server_labels(name)),
+            ..Default::default()
+        }),
+        min_domains: None,
+        match_label_keys: None,
+        node_affinity_policy: None,
+        node_taints_policy: None,
+    }
+}
+
+/// Soft pod anti-affinity on the same selector: the scheduler prefers
+/// distinct hostnames for cim-server replicas. `preferred`, not
+/// `required` — a two-replica HA layout must not become unschedulable
+/// when the cluster has fewer nodes than replicas.
+fn server_affinity(name: &str) -> Affinity {
+    Affinity {
+        pod_anti_affinity: Some(PodAntiAffinity {
+            preferred_during_scheduling_ignored_during_execution: Some(vec![
+                WeightedPodAffinityTerm {
+                    weight: 100,
+                    pod_affinity_term: PodAffinityTerm {
+                        label_selector: Some(LabelSelector {
+                            match_labels: Some(server_labels(name)),
+                            ..Default::default()
+                        }),
+                        topology_key: "kubernetes.io/hostname".to_string(),
+                        namespaces: None,
+                        namespace_selector: None,
+                        match_label_keys: None,
+                        mismatch_label_keys: None,
+                    },
+                },
+            ]),
+            required_during_scheduling_ignored_during_execution: None,
+        }),
+        pod_affinity: None,
+        node_affinity: None,
+    }
+}
 
 /// Deployment running the cim-server image. Migrations are owned
 /// by the image itself: the `.sql` set is baked in and every
@@ -155,6 +249,8 @@ pub fn desired_deployment(
         }]),
         volume_mounts: Some(volume_mounts),
         resources: spec.resources.clone(),
+        readiness_probe: Some(readiness_probe()),
+        liveness_probe: Some(liveness_probe()),
         ..Container::default()
     };
 
@@ -193,6 +289,16 @@ pub fn desired_deployment(
                     containers: vec![container],
                     volumes: Some(volumes),
                     restart_policy: Some("Always".to_string()),
+                    // Graceful-drain window: axum's shutdown signal
+                    // finishes in-flight requests before exit; give it
+                    // room under the default 30s pod-deletion budget.
+                    termination_grace_period_seconds: Some(30),
+                    // HA layout: spread replicas across nodes and
+                    // prefer distinct hostnames (see the helpers).
+                    topology_spread_constraints: Some(vec![topology_spread(
+                        name,
+                    )]),
+                    affinity: Some(server_affinity(name)),
                     ..k8s_openapi::api::core::v1::PodSpec::default()
                 }),
             },
@@ -230,7 +336,12 @@ pub fn desired_service(
                 protocol: Some("TCP".to_string()),
                 ..ServicePort::default()
             }]),
-            publish_not_ready_addresses: Some(true),
+            // Readiness probes gate the Endpoints: only pods whose
+            // `/readyz` passes (DB reachable, 1s budget) receive
+            // traffic. `publish_not_ready_addresses` stays false so a
+            // pod that lost its database dependency is ejected instead
+            // of 500-ing a share of requests.
+            publish_not_ready_addresses: Some(false),
             ..ServiceSpec::default()
         }),
         status: None,
@@ -568,6 +679,72 @@ mod tests {
         assert_eq!(skr.key, DB_URL_SECRET_KEY);
         // No plaintext password in the env.
         assert!(url.value.is_none());
+    }
+
+    #[test]
+    fn deployment_carries_ha_topology() {
+        let d = desired_deployment(
+            "cim-server",
+            "cim-system",
+            &sample_server(),
+            &sample_db(),
+            &owner(),
+        );
+        let pod = d.spec.as_ref().unwrap().template.spec.as_ref().unwrap();
+        let container = &pod.containers[0];
+
+        // Readiness probe hits /readyz (DB-backed, 1s budget) so a
+        // pod whose dependency is down leaves the Endpoints; liveness
+        // hits /livez so a wedged process is restarted.
+        let readiness = container
+            .readiness_probe
+            .as_ref()
+            .expect("readiness probe configured");
+        assert_eq!(
+            readiness.http_get.as_ref().unwrap().path.as_deref(),
+            Some("/readyz")
+        );
+        let liveness = container
+            .liveness_probe
+            .as_ref()
+            .expect("liveness probe configured");
+        assert_eq!(
+            liveness.http_get.as_ref().unwrap().path.as_deref(),
+            Some("/livez")
+        );
+
+        // HA layout: spread across hosts, prefer distinct hostnames,
+        // graceful-drain window for in-flight requests.
+        let spreads = pod
+            .topology_spread_constraints
+            .as_ref()
+            .expect("topology spread configured");
+        assert_eq!(spreads.len(), 1);
+        assert_eq!(spreads[0].topology_key, "kubernetes.io/hostname");
+        assert_eq!(spreads[0].max_skew, 1);
+        let affinity = pod.affinity.as_ref().expect("affinity configured");
+        let preferred = affinity
+            .pod_anti_affinity
+            .as_ref()
+            .unwrap()
+            .preferred_during_scheduling_ignored_during_execution
+            .as_ref()
+            .unwrap();
+        assert_eq!(preferred.len(), 1);
+        assert_eq!(
+            preferred[0].pod_affinity_term.topology_key,
+            "kubernetes.io/hostname"
+        );
+        assert_eq!(pod.termination_grace_period_seconds, Some(30));
+    }
+
+    #[test]
+    fn service_does_not_publish_unready_pods() {
+        let svc = desired_service("cim-server", "cim-system", &owner());
+        let spec = svc.spec.as_ref().unwrap();
+        // With readiness probes in place, unready pods (DB down,
+        // still migrating) must be ejected from the Endpoints.
+        assert_eq!(spec.publish_not_ready_addresses, Some(false));
     }
 
     #[test]

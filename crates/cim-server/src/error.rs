@@ -77,6 +77,26 @@ pub struct AppError {
     pub context: HashMap<String, String>,
 }
 
+/// Structured log record emitted by [`AppError::into_response`] for
+/// one failed request — the "对内详尽" half of the contract, lifted
+/// out of the logging macros so it can be tested deterministically
+/// (see [`AppError::log_record`]).
+///
+/// `level` is [`tracing::Level::ERROR`] for server faults (5xx) and
+/// [`tracing::Level::WARN`] for routine client failures (4xx); the
+/// fields carry the wire code, the human message, the operator
+/// context and the rendered anyhow source chain. The response path
+/// turns this into one `tracing::error!` / `tracing::warn!` record.
+#[derive(Debug, PartialEq)]
+pub(crate) struct ErrorLogRecord {
+    pub level: tracing::Level,
+    pub status_code: u16,
+    pub code: &'static str,
+    pub message: String,
+    pub context: HashMap<String, String>,
+    pub source_chain: String,
+}
+
 impl std::fmt::Display for AppError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
@@ -137,6 +157,46 @@ impl AppError {
     pub fn merge_context(mut self, other: HashMap<String, String>) -> Self {
         self.context.extend(other);
         self
+    }
+
+    /// Build the structured log record for this error: level (ERROR
+    /// on 5xx, WARN on 4xx), wire code, message, context and the
+    /// rendered anyhow source chain.
+    ///
+    /// Pure — no I/O, no tracing. [`AppError::into_response`] emits
+    /// the record through the appropriate `tracing::` macro; tests
+    /// assert on the record itself instead of capturing logs, which
+    /// is deterministic under the concurrent test suite (macro
+    /// capture races tracing's global callsite interest cache and
+    /// can drop events emitted by other threads' subscribers).
+    pub(crate) fn log_record(&self) -> ErrorLogRecord {
+        // anyhow's `chain()` walks `std::error::Error::source`; the
+        // operator-only half of the contract renders each cause
+        // (skipping the top error, which is `message` already) as
+        // the anyhow-style "Caused by:\n    0: ..." tree.
+        let source_chain = {
+            let mut chain = String::new();
+            for (n, cause) in self.source.chain().skip(1).enumerate() {
+                if n == 0 {
+                    chain.push_str("Caused by:");
+                }
+                chain.push_str(&format!("\n    {n}: {cause}"));
+            }
+            chain
+        };
+        let level = if self.status_code.is_server_error() {
+            tracing::Level::ERROR
+        } else {
+            tracing::Level::WARN
+        };
+        ErrorLogRecord {
+            level,
+            status_code: self.status_code.as_u16(),
+            code: self.code,
+            message: self.message.clone(),
+            context: self.context.clone(),
+            source_chain,
+        }
     }
 }
 
@@ -387,44 +447,30 @@ impl IntoResponse for AppError {
         // page anyone; server faults (5xx) log at ERROR. (Two
         // branches because `tracing::event!` needs a const level
         // for its static callsite.)
-        let status_u16 = self.status_code.as_u16();
-        // anyhow's `chain()` walks `std::error::Error::source`; the
-        // operator-only half of the contract renders each cause
-        // (skipping the top error, which is `message` already) as
-        // the anyhow-style "Caused by:\n    0: ..." tree.
-        let source_chain = {
-            let mut chain = String::new();
-            for (n, cause) in self.source.chain().skip(1).enumerate() {
-                if n == 0 {
-                    chain.push_str("Caused by:");
-                }
-                chain.push_str(&format!("\n    {n}: {cause}"));
-            }
-            chain
-        };
-        if self.status_code.is_server_error() {
+        let record = self.log_record();
+        if record.level == tracing::Level::ERROR {
             tracing::error!(
-                status_code = status_u16,
-                code = self.code,
-                message = %self.message,
-                context = ?self.context,
-                source = %source_chain,
+                status_code = record.status_code,
+                code = record.code,
+                message = %record.message,
+                context = ?record.context,
+                source = %record.source_chain,
                 "request failed"
             );
         } else {
             tracing::warn!(
-                status_code = status_u16,
-                code = self.code,
-                message = %self.message,
-                context = ?self.context,
-                source = %source_chain,
+                status_code = record.status_code,
+                code = record.code,
+                message = %record.message,
+                context = ?record.context,
+                source = %record.source_chain,
                 "request failed"
             );
         }
 
         let payload = json!({
-            "code": self.code,
-            "message": self.message,
+            "code": record.code,
+            "message": record.message,
         });
 
         (self.status_code, Json(payload)).into_response()
@@ -643,62 +689,45 @@ mod tests {
         assert_eq!(json["message"], "validation error: name: length");
     }
 
-    /// Shared buffer the capturing subscriber writes into.
-    #[derive(Clone, Default)]
-    struct LogBuf(std::sync::Arc<parking_lot::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for LogBuf {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    fn capture_logs<F: FnOnce()>(f: F) -> String {
-        let buf = LogBuf::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer({
-                let buf = buf.clone();
-                move || buf.clone()
-            })
-            .with_ansi(false)
-            .with_max_level(tracing::Level::TRACE)
-            .finish();
-        tracing::subscriber::with_default(subscriber, f);
-        let bytes = buf.0.lock().clone();
-        String::from_utf8(bytes).unwrap()
-    }
-
-    /// 5xx failures emit an ERROR record carrying the wire code,
-    /// the message, the structured context, and the full source
-    /// chain — the "对内详尽" half of the contract; the wire
-    /// envelope stays minimal.
-    #[tokio::test]
-    async fn server_fault_logs_full_detail_at_error_level() {
-        let logs = capture_logs(|| {
-            let _ = AppError::from(cim_slo::errors::any(
-                std::io::Error::other("boom"),
-            ))
-            .into_response();
-        });
-        assert!(logs.contains("ERROR"), "expected ERROR level, got {logs}");
-        assert!(logs.contains("1010001"), "got {logs}");
-        assert!(logs.contains("Caused by:"), "source chain missing: {logs}");
-        assert!(logs.contains("0: boom"), "inner error missing: {logs}");
+    /// 5xx failures log at ERROR carrying the wire code, the message,
+    /// the structured context, and the full source chain — the
+    /// "对内详尽" half of the contract; the wire envelope stays
+    /// minimal.
+    ///
+    /// Asserted on [`AppError::log_record`] rather than captured
+    /// logs: `tracing::warn!` / `error!` consult a global per-callsite
+    /// interest cache, and concurrent tests registering other
+    /// subscribers can flip it to `never`, dropping the event before
+    /// a thread-local capturing subscriber sees it — that race made
+    /// the old capture-based test flaky in the full suite.
+    #[test]
+    fn server_fault_logs_full_detail_at_error_level() {
+        let record =
+            AppError::from(cim_slo::errors::any(std::io::Error::other("boom")))
+                .log_record();
+        assert_eq!(record.level, tracing::Level::ERROR);
+        assert_eq!(record.status_code, 500);
+        assert_eq!(record.code, "1010001");
+        assert!(record.message.contains("boom"));
+        assert!(
+            record.source_chain.contains("Caused by:"),
+            "source chain missing: {}",
+            record.source_chain
+        );
+        assert!(
+            record.source_chain.contains("0: boom"),
+            "inner error missing: {}",
+            record.source_chain
+        );
     }
 
     /// Routine 4xx failures log at WARN, not ERROR.
-    #[tokio::test]
-    async fn client_failure_logs_at_warn_level() {
-        let logs = capture_logs(|| {
-            let _ = AppError::from(cim_slo::errors::not_found("user 42"))
-                .into_response();
-        });
-        assert!(logs.contains("WARN"), "expected WARN level, got {logs}");
-        assert!(!logs.contains("ERROR"), "4xx must not log as ERROR: {logs}");
-        assert!(logs.contains("1010002"), "got {logs}");
+    #[test]
+    fn client_failure_logs_at_warn_level() {
+        let record =
+            AppError::from(cim_slo::errors::not_found("user 42")).log_record();
+        assert_eq!(record.level, tracing::Level::WARN);
+        assert_eq!(record.status_code, 404);
+        assert_eq!(record.code, "1010002");
     }
 }

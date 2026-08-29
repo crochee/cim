@@ -35,6 +35,50 @@ impl RefreshTokenImpl {
         .map_err(errors::any)?;
         Ok(())
     }
+
+    /// Compare-and-swap rotation of one refresh session.
+    ///
+    /// Writes `row` (token / obsolete_token / last_used_at / claim)
+    /// only while the stored row still holds `expected_token` and is
+    /// alive (`revoked_at IS NULL`, `deleted = 0`). `true` = this
+    /// writer's rotation landed; `false` = a concurrent grant already
+    /// rotated or revoked the session — the caller must treat it as a
+    /// reuse (revoke the family, reject the grant).
+    ///
+    /// Multi-replica safe: two replicas racing the same refresh token
+    /// both pass the read-time checks, but only one `UPDATE` matches
+    /// the `WHERE token = ?` guard, so only one new token value is
+    /// ever issued. Without this guard the last `REPLACE` wins and
+    /// two different tokens leave the `/token` endpoint for one
+    /// session (OAuth 2.1 BCP §4.14.2 rotation, §4.14.3 reuse).
+    #[tracing::instrument]
+    pub async fn rotate_cas(
+        &self,
+        row: &RefreshToken,
+        expected_token: &str,
+    ) -> Result<bool> {
+        let id = row
+            .id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        let result = sqlx::query(
+            r#"UPDATE `refresh_token`
+            SET `token` = ?, `obsolete_token` = ?, `last_used_at` = ?,
+                `claim` = ?
+            WHERE id = ? AND `token` = ? AND `revoked_at` IS NULL
+              AND `deleted` = 0;"#,
+        )
+        .bind(&row.token)
+        .bind(&row.obsolete_token)
+        .bind(row.last_used_at)
+        .bind(Json(&row.claim))
+        .bind(id)
+        .bind(expected_token)
+        .execute(&self.pool)
+        .await
+        .map_err(errors::any)?;
+        Ok(result.rows_affected() == 1)
+    }
 }
 
 #[async_trait]
