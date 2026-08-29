@@ -34,7 +34,7 @@ async fn list_audit_event(
     info.is_allow(&app, account_context(&target)).await?;
     // Tenant scoping: non-platform callers only see their own
     // account's events; the platform chain keeps the global trail.
-    let chain = app.store.account_impl.chain(&target).await?;
+    let chain = app.store.account.chain(&target).await?;
     if !is_platform_chain(&app, &chain).await {
         let Some(scope) = chain.first().cloned() else {
             return Err(errors::forbidden("unknown account").into());

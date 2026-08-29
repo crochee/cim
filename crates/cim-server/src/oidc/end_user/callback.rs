@@ -207,6 +207,20 @@ impl Authenticator for SelfPassword {
         let now = Utc::now().timestamp();
         if !limiter.allowed(&subject, now).await? {
             crate::metrics::incr_login_rejected();
+            // Rate-limited rejections are audited with their own
+            // action so IPS/forensics can filter them without mixing
+            // in real credential failures (Keycloak logs every failed
+            // login + client IP for the same reason).
+            crate::services::audit::record(
+                app,
+                "authn",
+                "password.login.rate_limited",
+                &form.username,
+                Some(&client_ip.to_string()),
+                None,
+                Some(serde_json::json!({ "ok": false })),
+            )
+            .await;
             return failure_response(
                 StatusCode::TOO_MANY_REQUESTS,
                 app,

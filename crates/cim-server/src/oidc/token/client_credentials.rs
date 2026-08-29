@@ -68,11 +68,10 @@ where
         Ok(token::TokenResponse {
             access_token,
             token_type: "bearer".to_owned(),
-            expires_in: Some(expires_in),
+            expires_in,
             refresh_token: None,
             id_token: None,
             scopes: None,
-            issued_token_type: None,
         })
     }
 }
@@ -92,7 +91,6 @@ impl crate::oidc::token::grant::Grant for ClientCredentialsGrantHandler {
     async fn handle(
         &self,
         app: &crate::AppState,
-        _store: &dyn crate::oidc::store::OIDCStore,
         form: &[u8],
         headers: &http::HeaderMap,
     ) -> Result<crate::oidc::token::grant::GrantOutcome> {

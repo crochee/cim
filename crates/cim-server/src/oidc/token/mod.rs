@@ -11,9 +11,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use cim_slo::{errors, next_id, Result};
-use cim_storage::{
-    oidc_provider, refresh_token, Claim, Interface, List, Pagination,
-};
+use cim_storage::{refresh_token, Claim, Interface};
 
 pub use tokenx::AccessToken;
 
@@ -25,54 +23,18 @@ pub use crate::oidc::protocol::{
     GRANT_TYPE_JWT_BEARER, GRANT_TYPE_REFRESH_TOKEN,
 };
 
-/// Resolve the self provider id (the relying party of record for
-/// first-party grants). Errors when no self row is registered —
-/// callers depend on a non-empty audience and a registered row is
-/// the only source of truth for it.
-pub async fn self_provider_id(
-    provider_store: &impl Interface<
-        T = oidc_provider::OidcProvider,
-        L = oidc_provider::ListParams,
-    >,
-) -> Result<String> {
-    let mut providers = List::default();
-    provider_store
-        .list(
-            &oidc_provider::ListParams {
-                id: None,
-                name: Some(crate::oidc::SELF_PROVIDER_NAME.to_string()),
-                pagination: Pagination {
-                    count_disable: true,
-                    limit: 1,
-                    ..Default::default()
-                },
-            },
-            &mut providers,
-        )
-        .await?;
-    providers
-        .data
-        .into_iter()
-        .next()
-        .map(|p| p.id)
-        .filter(|id| !id.is_empty())
-        .ok_or_else(|| errors::forbidden("self provider not registered"))
-}
-
 #[async_trait]
 pub trait Token {
     async fn token(&self, claims: &Claims) -> Result<(String, i64)>;
     /// Like [`Token::token`] but with an explicit lifetime in seconds
     /// (STS exchange caps tokens at the subject token's remaining life).
+    /// No default: silently ignoring `ttl_sec` would mint tokens with
+    /// the wrong lifetime.
     async fn token_with_ttl(
         &self,
         claims: &Claims,
         ttl_sec: i64,
-    ) -> Result<(String, i64)> {
-        let _ = ttl_sec;
-        self.token(claims).await
-    }
-    async fn verify(&self, token: &str) -> Result<Claims>;
+    ) -> Result<(String, i64)>;
 }
 
 /// Hard restrictions carried by STS-exchanged tokens (a3s restricted
@@ -153,16 +115,14 @@ pub struct ClaimRefreshToken {
 pub struct TokenResponse {
     pub access_token: String,
     pub token_type: String,
-    pub expires_in: Option<i64>,
+    /// Seconds until expiry (RFC 6749 §5.1 requires it).
+    pub expires_in: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refresh_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scopes: Option<Vec<String>>,
-    /// RFC 8693 token exchange: type of the issued token.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub issued_token_type: Option<String>,
 }
 
 #[derive(Debug, Clone)]

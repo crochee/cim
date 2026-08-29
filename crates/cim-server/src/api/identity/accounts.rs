@@ -97,7 +97,7 @@ async fn list_account(
             .await?;
         let mut allowed = Vec::with_capacity(all.data.len());
         for account in all.data.iter() {
-            let chain = app.store.account_impl.chain(&account.id).await?;
+            let chain = app.store.account.chain(&account.id).await?;
             if restricted.iter().any(|r| chain.contains(r)) {
                 allowed.push(account.id.clone());
             }

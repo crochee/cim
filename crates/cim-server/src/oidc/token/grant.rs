@@ -14,10 +14,11 @@
 //! no per-grant `match` arm in the transport layer. New grants
 //! register an impl, not a handler.
 //!
-//! All grants read from the same [`OIDCStore`](crate::oidc::store::OIDCStore)
-//! aggregate facade — the `OIDCStore` is the single point of contact
-//! between the dispatcher and storage, and the only call site that
-//! knows about the four storage impls.
+//! Grants that need storage build an
+//! [`OIDCStore`](crate::oidc::store::OIDCStore) aggregate facade from
+//! the borrowed [`AppState`] — the facade is the mock seam grant
+//! tests substitute, and the only abstraction that knows about the
+//! four storage impls.
 //!
 //! Both the in-process RP (the cim console) and any external RP
 //! consume the same `/token` endpoint — `client_credentials` and
@@ -65,10 +66,12 @@ pub trait Grant: Send + Sync {
     /// Decode the grant's options from the form body and run the
     /// flow. The dispatcher has already identified the right
     /// [`Grant`] impl — `decode` is just `serde_urlencoded::from_bytes`.
+    /// Grants that need storage build an
+    /// [`OIDCStore`](crate::oidc::store::OIDCStore) facade from the
+    /// borrowed [`AppState`].
     async fn handle(
         &self,
         app: &AppState,
-        store: &dyn crate::oidc::store::OIDCStore,
         form: &[u8],
         headers: &HeaderMap,
     ) -> Result<GrantOutcome>;
@@ -81,16 +84,27 @@ pub fn decode<T: DeserializeOwned>(form: &[u8]) -> Result<T> {
     serde_urlencoded::from_bytes(form).map_err(errors::any)
 }
 
-/// A static registry of grant impls. The HTTP handler looks the
-/// grant up once and forwards the form to it.
+/// The production registry, built once and shared. Immutable, so it
+/// is not protocol state and every replica builds the same
+/// [`GrantRegistry::standard`].
+static STANDARD: std::sync::LazyLock<GrantRegistry> =
+    std::sync::LazyLock::new(GrantRegistry::build);
+
+/// A registry of grant impls. The HTTP handler looks the grant up
+/// once and forwards the form to it.
 pub struct GrantRegistry {
     by_type: HashMap<&'static str, Box<dyn Grant>>,
 }
 
 impl GrantRegistry {
-    /// Build the production registry: every grant the OP supports.
-    /// Tests construct smaller registries with mock impls.
-    pub fn standard() -> Self {
+    /// The production registry: every grant the OP supports. Grant
+    /// tests mock [`crate::oidc::store::OIDCStore`], not the
+    /// registry, so there is no need for test registries.
+    pub fn standard() -> &'static Self {
+        &STANDARD
+    }
+
+    fn build() -> Self {
         let grants: Vec<Box<dyn Grant>> = vec![
             Box::new(super::code::CodeGrantHandler),
             Box::new(super::refresh::RefreshGrantHandler),
@@ -112,26 +126,21 @@ impl GrantRegistry {
         &self,
         grant_type: &str,
         app: &AppState,
-        store: &dyn crate::oidc::store::OIDCStore,
         form: &[u8],
         headers: &HeaderMap,
     ) -> Result<GrantOutcome> {
         let grant = self.by_type.get(grant_type).ok_or_else(|| {
             errors::bad_request(&format!("unknown grant type: {grant_type}"))
         })?;
-        grant.handle(app, store, form, headers).await
+        grant.handle(app, form, headers).await
     }
 
-    /// Iterate the registered grant_types — for the discovery
-    /// document and tests.
+    /// Iterate the registered grant_types — the registry-contract
+    /// check used by tests. (The discovery document composes its own
+    /// list from the [`crate::oidc::protocol`] constants.)
+    #[cfg(test)]
     pub fn grant_types(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.by_type.keys().copied()
-    }
-
-    /// Insert a grant impl under a custom `grant_type` string.
-    /// Used by tests that want to register mock impls.
-    pub fn insert(&mut self, key: &'static str, grant: Box<dyn Grant>) {
-        self.by_type.insert(key, grant);
     }
 }
 
@@ -144,7 +153,6 @@ impl GrantRegistry {
 // -----------------------------------------------------------------------------
 pub mod jwt_bearer {
     use super::{decode, Grant, GrantOutcome};
-    use crate::oidc::store::OIDCStore;
     use crate::services::federation::{assume_role_with_oidc, AssertionOpts};
     use crate::AppState;
     use async_trait::async_trait;
@@ -162,7 +170,6 @@ pub mod jwt_bearer {
         async fn handle(
             &self,
             app: &AppState,
-            _store: &dyn OIDCStore,
             form: &[u8],
             _headers: &HeaderMap,
         ) -> Result<GrantOutcome> {

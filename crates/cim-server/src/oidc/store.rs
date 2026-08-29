@@ -95,13 +95,24 @@ impl OIDCStore for OIDCStoreImpl {
             .ok_or_else(|| errors::forbidden("self provider not registered"))
     }
 
+    /// The self provider id, served from the process-local TTL cache
+    /// ([`crate::app::SELF_PROVIDER_ID_CACHE_TTL`]). Grant minting
+    /// (`token::code`, `token::refresh`) and verification
+    /// (`provider::userinfo`) all resolve it through the same cache,
+    /// so within one replica they always agree on the audience; a
+    /// provider-id change converges across replicas within one TTL.
     async fn self_provider_id(&self) -> Result<String> {
-        let provider = self.self_provider().await?;
-        Ok(if provider.id.is_empty() {
-            SELF_PROVIDER_NAME.to_owned()
-        } else {
-            provider.id
-        })
+        self.state
+            .self_provider_id
+            .get_or_load(|| async {
+                let provider = self.self_provider().await?;
+                Ok(if provider.id.is_empty() {
+                    SELF_PROVIDER_NAME.to_owned()
+                } else {
+                    provider.id
+                })
+            })
+            .await
     }
 
     async fn list_providers(&self) -> Result<Vec<oidc_provider::OidcProvider>> {

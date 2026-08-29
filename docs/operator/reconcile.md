@@ -24,8 +24,9 @@ spec:
    Database backup / restore runs the **official `mariadb` image**
    (`mariadb-dump` / `mariadb`) against the `<cr>-db-backup` PVC;
    signing-key rotation runs **in-process**
-   inside `cim-server` (a periodic task that rotates the `Keys` row
-   and refreshes the JWKS cache) and has no CLI form. The operator
+   inside `cim-server` (a periodic task that rotates the `Keys` row;
+   the server reads it through a 10-minute TTL cache with an
+   unknown-`kid` reload fallback) and has no CLI form. The operator
    owns no rotation code and no `/v1/keys` webhook.
 
 The companion spec at
@@ -43,7 +44,7 @@ key rotation lifecycle, and TLS lifecycle.
 | Status model | Use **`conditions[]`** (`DatabaseReady`, `ServerReady`, `WebReady`, `CertificateReady`, `CAInitialized`) plus `phase` | Aligns with cert-manager, Crossplane, Knative. A 5-state `RollingState` was too implementation-specific. |
 | Schema recovery | **forward-only migrations + manual `mariadb-dump` restore** from the `<cr>-db-backup` PVC | `Migrator::undo` cannot reliably reverse partial DDL in InnoDB; `mariadb-dump` is a battle-tested restore path. The operator does not orchestrate the restore in-process. |
 | Migrate driver | **`cim-server` startup** — the `.sql` set is baked into the server image and every replica applies `sqlx::migrate` before binding listeners (`RUN_MIGRATIONS` defaults on) | One code path for local dev and the cluster; a pod is only Ready after its migrations finished, so Deployment readiness doubles as the migration signal. sqlx's checksum validation in `_cim_migrations` guards against dirty/diverged history. No operator migration child exists. |
-| Key rotation driver | In-process periodic task inside `cim-server` (`spawn_key_rotation`), running on **every replica**: every 60s it re-reads `Keys.next_rotation` directly from the store and, when due, rotates the row and immediately refreshes that replica's JWKS cache. There is no CLI and no CronJob; to rotate immediately, set `key.next_rotation` in the past and any replica's loop picks it up within 60s. | `cim-server` owns both the `Keys` writes and the JWKS cache, so a rotation propagates to signing/verification with no TTL window and no operator webhook. The `next_rotation` re-read guard makes the per-replica loops safe: only the first replica to observe a due row writes. |
+| Key rotation driver | In-process periodic task inside `cim-server` (`spawn_key_rotation`), running on **every replica**: every 60s it re-reads `Keys.next_rotation` from the store and, when due, rotates the row. There is no CLI and no CronJob; to rotate immediately, set `key.next_rotation` in the past and any replica's loop picks it up within 60s. | `cim-server` owns the `Keys` writes, and every mint/verify reads the row through a TTL cache that force-reloads on an unknown `kid` — so a rotation propagates to signing/verification within one cache TTL and never requires an operator webhook. The `next_rotation` re-read guard makes the per-replica loops safe: only the first replica to observe a due row writes. |
 
 ## 2. CR additions
 
@@ -203,11 +204,14 @@ replica is interchangeable and the Deployment may run `replicas > 1`:
   its pending request in the shared `auth_request` table, keyed by
   the `state` the `cim_oidc_state` cookie carries. A browser that
   GETs `/login` on replica A can POST `/login/callback` to replica B.
-- **Convergent in-memory caches only.** The JWKS cache
-  (`AccessToken.keys`) is short-lived (TTL + rotation-triggered
-  refresh) and the OP audience cache (`App.oidc_aud`) is a one-time
-  read of an immutable row; both re-read from the DB and replicas
-  converge without coordination.
+- **Loose in-process protocol caches.** Every mint and verify reads
+  the `Keys` row through a 10-minute TTL cache and force-reloads it on
+  an unknown `kid`; the OP audience resolves the self provider row
+  through a 60-second TTL cache (see `app.rs`). All of it is
+  reconstructible from the DB — the only cross-replica state is the
+  remote-IdP JWKS network cache, so replicas need no coordination.
+  Audit events are written synchronously to the DB; there is no
+  in-process audit queue.
 - **Replica-safe key rotation.** Every replica runs
   `spawn_key_rotation`; the loop re-reads `Keys.next_rotation`
   directly from the store and rotates under a re-read guard, so only
@@ -475,21 +479,22 @@ touches the operator (§9.8).
 Signing-key rotation is owned entirely by `cim-server`. A periodic
 task (`crates/cim-server/src/services/key.rs` →
 `spawn_key_rotation`) wakes every 60s and re-reads the `Keys` row
-**directly from the store** — deliberately bypassing the JWKS cache,
-so a due rotation is never delayed by a stale snapshot. When
-`Keys.next_rotation <= now` it rotates the row (mints a new RSA-2048
-signing key, prepends the fresh public key to `verification_keys`
-with a 7-day grace, prunes expired verification keys, advances
-`next_rotation` by `ROTATION_FREQUENCY_SECS` = 1 day) and then
-immediately refreshes the in-process JWKS cache — signing switches to
-the new key with no TTL window and no unknown-`kid` retry.
+from the store. When `Keys.next_rotation <= now` it rotates the row
+(mints a new RSA-2048 signing key, prepends the fresh public key to
+`verification_keys` with a 7-day grace, prunes expired verification
+keys, advances `next_rotation` by `ROTATION_FREQUENCY_SECS` = 1 day).
+The server reads the `Keys` row through a process-local TTL cache
+(`token/tokenx.rs`, 10 minutes) and reloads it on demand when a token
+carries an unknown `kid` — so the rotated key signs from the next
+operation on any replica, with the cache window closed by the
+unknown-`kid` fallback.
 
 The atomicity boundary is the **DB row write** over `Keys`. The
 `next_rotation` re-read guard makes the per-replica loops safe:
 
 | Driver | Behavior |
 | --- | --- |
-| each replica's in-process loop | races under the guard; the first to observe `next_rotation <= now` writes the rotated row and refreshes its own JWKS cache, the others skip and converge on their next cache miss |
+| each replica's in-process loop | races under the guard; the first to observe `next_rotation <= now` writes the rotated row, the others skip |
 
 An immediate (out-of-schedule) rotation is forced by aging the row —
 no CLI, no operator involvement:
@@ -505,8 +510,7 @@ Failure modes:
 | Failure | Outcome | Auto-retry |
 | --- | --- | --- |
 | DB read fails (connection) | loop logs a warning and continues; no rotation | next 60s tick |
-| DB write fails (connection, lock) | `next_rotation` unchanged (still in the past); cache untouched — signing continues with the current key | next 60s tick |
-| rotation written, cache refresh fails | DB carries the new key; the process keeps serving from the old cache entry until its TTL — old key remains valid and retained in `verification_keys` | next 60s tick |
+| DB write fails (connection, lock) | `next_rotation` unchanged (still in the past); signing continues with the current key | next 60s tick |
 
 Rotation propagates to the outside world via the **JWKS endpoint**,
 which advertises every verification key still inside its grace

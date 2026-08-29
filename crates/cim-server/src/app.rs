@@ -1,18 +1,22 @@
-use std::{collections::HashSet, ops::Deref, sync::Arc};
+use std::{ops::Deref, sync::Arc, time::Duration};
 
 use anyhow::Result;
 use axum::{
     extract::{FromRef, FromRequestParts},
     http::request::Parts,
 };
-use cim_storage::Interface;
 use sqlx::MySqlPool;
-use tokio::sync::OnceCell;
 use tracing::info;
 
 use cim_pim::{Pim, Regexp};
 
-use crate::{oidc::token::AccessToken, AppConfig};
+use crate::{cache::TtlCache, oidc::token::AccessToken, AppConfig};
+
+/// How long the self provider id stays cached in-process before a
+/// re-read. The OIDC mint and verify paths both resolve it from the
+/// cache, so within one process they always agree; a provider-id
+/// change converges across replicas within one TTL.
+pub const SELF_PROVIDER_ID_CACHE_TTL: Duration = Duration::from_secs(60);
 
 pub struct App {
     pub config: AppConfig,
@@ -21,23 +25,16 @@ pub struct App {
     /// Raw pool handle for health probes (`/readyz`) — the domain stores
     /// hold their own clones; this one answers readiness queries.
     pub pool: MySqlPool,
-    /// Outbound audit queue. Request paths enqueue and return
-    /// immediately (never block on the database); a dedicated writer
-    /// task spawned in [`App::new`] drains it in batches.
-    pub audit_tx:
-        tokio::sync::mpsc::Sender<cim_storage::audit_event::AuditEvent>,
-    /// Signs and verifies access tokens. The signing key is read from
-    /// the `Keys` row, with a short-TTL in-process cache serving the
-    /// hot path; rotation runs in-process (see
-    /// [`crate::services::key::spawn_key_rotation`]) and refreshes
-    /// this cache on every rotation.
+    /// Signs and verifies access tokens from the shared `Keys` row,
+    /// through a TTL cache (see [`crate::oidc::token::tokenx`]) with an
+    /// unknown-`kid` reload fallback, so a rotation by any replica is
+    /// visible within one cache TTL (see
+    /// [`crate::services::key::spawn_key_rotation`]).
     pub access_token: AccessToken<cim_storage::KeysImpl>,
-    /// Process-lifetime cache of the OP token audience (the self
-    /// provider row id). The row is created once by bootstrap and
-    /// never changes while the process lives, so high-QPS endpoints
-    /// (`/userinfo`) resolve it through [`App::oidc_token_audience`]
-    /// — one database read per process, zero afterwards.
-    oidc_aud: OnceCell<HashSet<String>>,
+    /// The self provider id, TTL-cached (see
+    /// [`SELF_PROVIDER_ID_CACHE_TTL`]) so the OIDC grant and userinfo
+    /// paths need no per-request store read to know their audience.
+    pub self_provider_id: TtlCache<String>,
 }
 
 impl App {
@@ -61,25 +58,10 @@ impl App {
         let access_token = AccessToken::new(
             cim_storage::KeysImpl::new(pool.clone()),
             config.expiration,
-            HashSet::new(),
             config.base_url(),
         );
 
-        // Async audit: the request path only enqueues; this task owns
-        // the database writes so audit volume never adds latency or
-        // failure to handlers (audit is append-only, at-least-once).
-        let (audit_tx, mut audit_rx) = tokio::sync::mpsc::channel::<
-            cim_storage::audit_event::AuditEvent,
-        >(1024);
-        let audit = store.audit.clone();
-        tokio::spawn(async move {
-            while let Some(event) = audit_rx.recv().await {
-                crate::metrics::set_audit_queue_depth(audit_rx.len() as f64);
-                if let Err(err) = audit.put(&event).await {
-                    tracing::error!(%err, "audit write failed");
-                }
-            }
-        });
+        let self_provider_id = TtlCache::new(SELF_PROVIDER_ID_CACHE_TTL);
 
         info!("feature services successfully initialized!");
         Ok(Self {
@@ -87,27 +69,9 @@ impl App {
             config,
             store,
             matcher,
-            audit_tx,
             access_token,
-            oidc_aud: OnceCell::new(),
+            self_provider_id,
         })
-    }
-
-    /// The audience set tokens are minted for (the self provider row
-    /// id). Lazily resolved through the store on first use and cached
-    /// for the process lifetime — the row is bootstrap-created and
-    /// immutable while the server runs, so callers on hot paths
-    /// (e.g. `/userinfo`) pay one database read per process.
-    pub async fn oidc_token_audience(
-        &self,
-        store: &dyn crate::oidc::store::OIDCStore,
-    ) -> cim_slo::Result<&HashSet<String>> {
-        self.oidc_aud
-            .get_or_try_init(|| async {
-                let id = store.self_provider_id().await?;
-                Ok(std::iter::once(id).collect())
-            })
-            .await
     }
 
     /// In-process readiness checks. Each entry is `(check name, passed)`.
@@ -137,14 +101,13 @@ pub struct Store {
     pub group: cim_storage::GroupImpl,
     pub group_user: cim_storage::GroupUserImpl,
     pub service_account: cim_storage::ServiceAccountImpl,
-    /// Raw account impl for account-chain lookups (STS restrictions,
+    /// Account CRUD plus account-chain lookups (STS restrictions,
     /// a3s-style downward policy propagation).
-    pub account_impl: cim_storage::AccountImpl,
     pub account: cim_storage::AccountImpl,
 
     // authorization (role ↔ policy is m:n on `role_policy_binding`,
     // principal ↔ role is polymorphic on `role_assignment`).
-    pub statement: cim_storage::PolicyImpl,
+    /// Policy CRUD plus statement evaluation for the PDP.
     pub policy: cim_storage::PolicyImpl,
     pub role_policy_binding: cim_storage::RolePolicyBindingImpl,
     pub role: cim_storage::RoleImpl,
@@ -179,12 +142,10 @@ impl Store {
             pool.clone(),
             ro.clone(),
         );
-        let account_impl = cim_storage::AccountImpl::new(pool.clone());
-        let account = account_impl.clone();
+        let account = cim_storage::AccountImpl::new(pool.clone());
 
-        let statement =
+        let policy =
             cim_storage::PolicyImpl::with_replica(pool.clone(), ro.clone());
-        let policy = statement.clone();
         let role_policy_binding =
             cim_storage::RolePolicyBindingImpl::with_replica(
                 pool.clone(),
@@ -211,9 +172,7 @@ impl Store {
             group,
             group_user,
             service_account,
-            account_impl,
             account,
-            statement,
             policy,
             role_policy_binding,
             role,
@@ -253,62 +212,5 @@ where
         state: &S,
     ) -> Result<Self, Self::Rejection> {
         Ok(Self::from_ref(state))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::oidc::store::OIDCStore;
-    use async_trait::async_trait;
-    use cim_slo::Result as SloResult;
-    use cim_storage::{authcode, authrequest, oidc_provider, refresh_token};
-    use mockall::mock;
-
-    mock! {
-        pub AudStore {}
-        #[async_trait]
-        impl OIDCStore for AudStore {
-            async fn self_provider(&self) -> SloResult<oidc_provider::OidcProvider>;
-            async fn self_provider_id(&self) -> SloResult<String>;
-            async fn list_providers(&self) -> SloResult<Vec<oidc_provider::OidcProvider>>;
-            async fn get_auth_request_by_state(&self, state: &str) -> SloResult<authrequest::AuthRequest>;
-            async fn put_auth_request(&self, req: &authrequest::AuthRequest) -> SloResult<()>;
-            async fn delete_auth_request(&self, req: &authrequest::AuthRequest) -> SloResult<()>;
-            async fn get_auth_code(&self, id: &str) -> SloResult<authcode::AuthCode>;
-            async fn put_auth_code(&self, code: &authcode::AuthCode) -> SloResult<()>;
-            async fn consume_auth_code(&self, id: &str) -> SloResult<bool>;
-            async fn get_refresh(&self, id: &str) -> SloResult<refresh_token::RefreshToken>;
-            async fn put_refresh(&self, rt: &refresh_token::RefreshToken) -> SloResult<()>;
-            async fn revoke_refresh(&self, id: &str) -> SloResult<()>;
-            async fn rotate_refresh(&self, rt: &refresh_token::RefreshToken, expected_token: &str) -> SloResult<bool>;
-        }
-    }
-
-    /// A lazily-connected pool: `App::new` only constructs store impls
-    /// (no queries), so no database is needed to test the cache.
-    fn app_without_database() -> App {
-        let pool = MySqlPool::connect_lazy("mysql://u:p@127.0.0.1:1/db")
-            .expect("lazy pool");
-        App::new(pool, None, AppConfig::test_default()).expect("app builds")
-    }
-
-    #[tokio::test]
-    async fn oidc_token_audience_hits_the_store_once() {
-        let app = app_without_database();
-        let mut store = MockAudStore::new();
-        store
-            .expect_self_provider_id()
-            .times(1)
-            .returning(|| Ok("42".to_owned()));
-
-        let aud = app.oidc_token_audience(&store).await.expect("first hit");
-        assert!(aud.contains("42"));
-
-        // Second call is served from the cache — the mockall
-        // expectation above is `.times(1)`, so a second store hit
-        // panics the test.
-        let again = app.oidc_token_audience(&store).await.expect("cache hit");
-        assert!(again.contains("42"));
     }
 }

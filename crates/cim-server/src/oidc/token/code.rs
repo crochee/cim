@@ -4,10 +4,10 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use cim_slo::{errors, Result};
-use cim_storage::{authcode, refresh_token, Interface};
+use cim_storage::{refresh_token, Interface};
 
 use crate::oidc::protocol::{CODE_CHALLENGE_METHOD_S256, SCOPE_OFFLINE_ACCESS};
-use crate::oidc::store::OIDCStore;
+use crate::oidc::store::{OIDCStore, OIDCStoreImpl};
 use crate::oidc::token;
 use crate::oidc::token::Claims;
 
@@ -18,15 +18,13 @@ pub struct CodeGrantOptions {
     pub code_verifier: Option<String>,
 }
 
-pub struct CodeGrant<'a, A, T, R> {
-    pub auth_store: &'a A,
+pub struct CodeGrant<'a, T, R> {
     pub token_creator: &'a T,
     pub refresh_token_store: &'a R,
 }
 
-impl<A, T, R> CodeGrant<'_, A, T, R>
+impl<T, R> CodeGrant<'_, T, R>
 where
-    A: Interface<T = authcode::AuthCode>,
     T: token::Token,
     R: Interface<T = refresh_token::RefreshToken>,
 {
@@ -92,9 +90,8 @@ where
             return Err(errors::bad_request("code has already been used"));
         }
 
-        let audience =
+        let audience_str =
             crate::oidc::provider::audience_for(&auth_code.client_id);
-        let audience_str = audience.first().cloned().unwrap_or_default();
 
         let base_claims = Claims {
             claim: auth_code.claim.clone(),
@@ -131,10 +128,9 @@ where
         Ok(token::TokenResponse {
             access_token,
             token_type: "bearer".to_owned(),
-            expires_in: Some(expires_in),
+            expires_in,
             refresh_token: refresh_token_value,
             id_token: Some(id_token),
-            issued_token_type: None,
             scopes: Some(auth_code.scopes),
         })
     }
@@ -156,16 +152,13 @@ impl crate::oidc::token::grant::Grant for CodeGrantHandler {
     async fn handle(
         &self,
         app: &crate::AppState,
-        store: &dyn OIDCStore,
         form: &[u8],
         _headers: &http::HeaderMap,
     ) -> Result<crate::oidc::token::grant::GrantOutcome> {
         let opts: CodeGrantOptions = crate::oidc::token::grant::decode(form)?;
-        let client_id =
-            crate::oidc::token::self_provider_id(&app.store.oidc_provider)
-                .await?;
+        let store: &dyn OIDCStore = &OIDCStoreImpl::new(app.clone());
+        let client_id = store.self_provider_id().await?;
         let grant = CodeGrant {
-            auth_store: &app.store.auth_code,
             token_creator: &app.access_token,
             refresh_token_store: &app.store.refresh,
         };
@@ -238,37 +231,12 @@ mod tests {
         impl Token for Mint {
             async fn token(&self, claims: &Claims) -> SloResult<(String, i64)>;
             async fn token_with_ttl(&self, claims: &Claims, ttl_sec: i64) -> SloResult<(String, i64)>;
-            async fn verify(&self, token: &str) -> SloResult<Claims>;
         }
     }
 
-    // `CodeGrant` carries `auth_store` / `refresh_token_store` as
-    // `Interface`-bounded fields; the grant body only touches them
-    // through the `OIDCStore` param (and the refresh store only for
-    // `offline_access`), so inert doubles satisfy the bounds.
-    struct DummyAuth;
-    #[async_trait]
-    impl Interface for DummyAuth {
-        type T = authcode::AuthCode;
-        type L = ();
-        async fn put(&self, _input: &Self::T) -> SloResult<()> {
-            Ok(())
-        }
-        async fn delete(&self, _input: &Self::T) -> SloResult<()> {
-            Ok(())
-        }
-        async fn get(&self, _output: &mut Self::T) -> SloResult<()> {
-            Ok(())
-        }
-        async fn list(
-            &self,
-            _opts: &Self::L,
-            _output: &mut List<Self::T>,
-        ) -> SloResult<()> {
-            Ok(())
-        }
-    }
-
+    // `CodeGrant` carries `refresh_token_store` as an
+    // `Interface`-bounded field; the grant body only touches it for
+    // `offline_access`, so an inert double satisfies the bound.
     struct DummyRefresh;
     #[async_trait]
     impl Interface for DummyRefresh {
@@ -321,11 +289,8 @@ mod tests {
         }
     }
 
-    fn grant<'a>(
-        mint: &'a MockMint,
-    ) -> CodeGrant<'a, DummyAuth, MockMint, DummyRefresh> {
+    fn grant<'a>(mint: &'a MockMint) -> CodeGrant<'a, MockMint, DummyRefresh> {
         CodeGrant {
-            auth_store: &DummyAuth,
             token_creator: mint,
             refresh_token_store: &DummyRefresh,
         }

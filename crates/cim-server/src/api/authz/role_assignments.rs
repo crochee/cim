@@ -101,11 +101,7 @@ async fn authorize_binding(
     principal_type: &PrincipalType,
     principal_id: &str,
 ) -> Result<()> {
-    let chain = app
-        .store
-        .account_impl
-        .chain(&info.default_account())
-        .await?;
+    let chain = app.store.account.chain(&info.default_account()).await?;
     let platform = is_platform_chain(app, &chain).await;
 
     let role_account = role_owner(app, role_id).await?;
@@ -189,7 +185,7 @@ async fn list_role_assignment(
 
     // Tenant scoping: non-platform callers only see assignments whose
     // roles belong to their own chain (SQL-side subquery filter).
-    let chain = app.store.account_impl.chain(&target).await?;
+    let chain = app.store.account.chain(&target).await?;
     if !is_platform_chain(&app, &chain).await {
         let Some(scope) = chain.first().cloned() else {
             return Err(errors::forbidden("unknown account").into());

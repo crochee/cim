@@ -51,7 +51,7 @@ pub fn new_router(state: AppState) -> Router {
 async fn require_platform(info: &mut Info, app: &AppState) -> Result<()> {
     let target = info.default_account();
     info.is_allow(app, account_context(&target)).await?;
-    let chain = app.store.account_impl.chain(&target).await?;
+    let chain = app.store.account.chain(&target).await?;
     if !is_platform_chain(app, &chain).await {
         return Err(errors::forbidden(
             "session administration is platform-only",

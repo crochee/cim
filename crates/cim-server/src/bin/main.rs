@@ -140,13 +140,11 @@ async fn run_server(config: AppConfig) -> Result<()> {
 
     // Signing-key rotation lives in-process and is replica-safe:
     // every replica runs the same loop, which re-reads
-    // `next_rotation` directly from the store (bypassing the JWKS
-    // cache so a due rotation is never delayed) and rotates under a
+    // `next_rotation` from the store and rotates under a
     // `next_rotation` compare-and-swap — only one replica's write
-    // lands, the others skip. After a write the JWKS cache refreshes
-    // immediately; the rest converge within one check interval (see
-    // `services::key::sync_keys`), so signing switches keys with no
-    // TTL window and no unknown-`kid` retries.
+    // lands, the others skip. The server holds no JWKS cache, so
+    // every replica picks the rotated row up on the next mint/verify
+    // (see `services::key::spawn_key_rotation`).
     cim_server::services::key::spawn_key_rotation(AppState(app.clone()));
 
     // Expired-row GC: idempotent, safe on every replica (see

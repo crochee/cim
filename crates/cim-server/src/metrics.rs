@@ -15,9 +15,6 @@
 //!     drifting down to zero (or stuck below the check interval)
 //!     signals a rotation problem that would soon start minting
 //!     tokens with a retired key.
-//!   - `cim_audit_queue_depth` / `cim_audit_dropped_total` — audit
-//!     pipeline health: backlog in the writer queue and how many
-//!     events were dropped because the queue was full.
 //!   - `cim_cleanup_purged_total` — rows removed by the per-replica
 //!     cleanup loop in the last pass (0 when nothing was due). A
 //!     value stuck at 0 for a long time just means no expiry
@@ -50,27 +47,11 @@ lazy_static::lazy_static! {
     .unwrap();
 
     /// Seconds until the signing key's next scheduled rotation, per
-    /// this replica's cached JWKS row (updated every rotation-loop
-    /// wake).
+    /// the shared `Keys` row (updated every rotation-loop wake).
     static ref KEY_NEXT_ROTATION: Gauge = register_gauge!(
         "cim_key_next_rotation_seconds",
         "seconds until the signing key's next scheduled rotation \
-         (from this replica's cached JWKS row)"
-    )
-    .unwrap();
-
-    /// Audit events currently queued for the writer task (backlog).
-    static ref AUDIT_QUEUE_DEPTH: Gauge = register_gauge!(
-        "cim_audit_queue_depth",
-        "audit events currently queued for the writer task"
-    )
-    .unwrap();
-
-    /// Audit events dropped because the enqueue queue was full (never
-    /// blocks the request path; the counter is the lost-audit signal).
-    static ref AUDIT_DROPPED: IntCounter = register_int_counter!(
-        "cim_audit_dropped_total",
-        "audit events dropped due to a full enqueue queue"
+         (from the shared Keys row)"
     )
     .unwrap();
 
@@ -93,16 +74,6 @@ lazy_static::lazy_static! {
 /// Set the seconds until the signing key's next scheduled rotation.
 pub fn set_key_next_rotation(secs: f64) {
     KEY_NEXT_ROTATION.set(secs);
-}
-
-/// Set the current audit writer backlog.
-pub fn set_audit_queue_depth(depth: f64) {
-    AUDIT_QUEUE_DEPTH.set(depth);
-}
-
-/// Count an audit event dropped due to a full enqueue queue.
-pub fn incr_audit_dropped() {
-    AUDIT_DROPPED.inc();
 }
 
 /// Set the rows purged by the last cleanup pass.

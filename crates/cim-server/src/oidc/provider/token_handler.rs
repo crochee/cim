@@ -18,7 +18,6 @@ use axum::{extract::RawForm, Json};
 use http::{header, HeaderMap, HeaderValue};
 
 use crate::error::Result;
-use crate::oidc::store::{OIDCStore, OIDCStoreImpl};
 use crate::oidc::token::grant::{GrantOutcome, GrantRegistry};
 use crate::AppState;
 use cim_slo::errors;
@@ -31,11 +30,10 @@ pub(crate) async fn token_handler(
     headers: HeaderMap,
     RawForm(bytes): RawForm,
 ) -> Result<(HeaderMap, Json<serde_json::Value>)> {
-    let store: &dyn OIDCStore = &OIDCStoreImpl::new(app.clone());
     let registry = GrantRegistry::standard();
     let grant_type = extract_grant_type(&bytes)?;
     let outcome = registry
-        .dispatch(grant_type.as_str(), &app, store, &bytes, &headers)
+        .dispatch(grant_type.as_str(), &app, &bytes, &headers)
         .await?;
     let body = match outcome {
         GrantOutcome::Token(resp) => serde_json::to_value(resp),

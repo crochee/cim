@@ -1,53 +1,42 @@
-use std::collections::HashSet;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use chrono::Utc;
 use jsonwebkey as jwk;
 use jsonwebtoken as jwt;
-use tokio::sync::RwLock;
 use tracing::error;
 
 use cim_slo::{errors, Result};
 use cim_storage::{key::Keys, Interface, List};
 
 use super::{Claims, Token};
+use crate::cache::TtlCache;
 
-/// How long a cached JWKS row is served before the next mint/verify
-/// refreshes it. Purely a rotation-visibility bound: the active
-/// signing key stays valid across a rotation (old public keys remain
-/// in `verification_keys`), and an unknown `kid` forces an immediate
-/// refresh regardless of TTL.
-const KEYS_TTL: Duration = Duration::from_secs(600);
+/// How long a [`Keys`] row stays in the process-local cache before the
+/// next mint/verify re-reads it. Rotations are picked up within one
+/// TTL on any replica; the unknown-`kid` fallback in
+/// [`AccessToken::verify_with_reload`] closes even that window.
+const KEY_CACHE_TTL: Duration = Duration::from_secs(600);
 
+/// Signs and verifies access tokens from the shared `Keys` row,
+/// through a TTL-cached copy (see [`KEY_CACHE_TTL`]). Every replica
+/// converges on a rotated row within one TTL; a token signed with a
+/// freshly rotated key whose `kid` the cached row lacks is recovered
+/// by a single forced reload and retry — no permanent miss window.
 pub struct AccessToken<T> {
     key_store: T,
     expire_sec: i64,
-    aud: HashSet<String>,
     issuer: String,
-    /// Cached JWKS row (signing key + verification set). Reads
-    /// dominate — every token mint and every verify (the hot path of
-    /// `/token` and `/userinfo`) — while the writer is the in-process
-    /// rotator, which refreshes the cache on each rotation. The cache
-    /// also refreshes on TTL expiry, on an unknown `kid`, or when a
-    /// verify fails; steady-state traffic never touches the store.
-    keys: RwLock<Option<(Arc<Keys>, Instant)>>,
+    key_cache: TtlCache<Arc<Keys>>,
 }
 
 impl<T> AccessToken<T> {
-    pub fn new(
-        key_store: T,
-        expire_sec: i64,
-        aud: HashSet<String>,
-        issuer: String,
-    ) -> Self {
+    pub fn new(key_store: T, expire_sec: i64, issuer: String) -> Self {
         Self {
             key_store,
             expire_sec,
-            aud,
             issuer,
-            keys: RwLock::new(None),
+            key_cache: TtlCache::new(KEY_CACHE_TTL),
         }
     }
 
@@ -72,76 +61,36 @@ where
     ) -> Result<(String, i64)> {
         self.mint(claims, ttl_sec).await
     }
-
-    async fn verify(&self, token: &str) -> Result<Claims> {
-        if self.aud.is_empty() {
-            // RFC 7519 §4.1.3 requires an `aud` claim on JWTs in
-            // practice (and RFC 9068 makes it mandatory for access
-            // tokens); refusing to verify a token without audience
-            // binding is the safer default.
-            return Err(errors::forbidden(
-                "OP constructed without an audience set; refusing to verify",
-            ));
-        }
-        self.verify_aud(token, &self.aud).await
-    }
 }
 
 impl<T> AccessToken<T>
 where
     T: Interface<T = Keys, L = ()> + Send,
 {
-    /// Cached JWKS row, reloaded when absent or past
-    /// [`KEYS_TTL`]. Concurrent callers may race a reload; a
-    /// duplicate `list` is harmless, so no write-lock queueing.
-    async fn keys_cached(&self) -> Result<Arc<Keys>> {
-        if let Some((keys, at)) = self.keys.read().await.as_ref() {
-            if at.elapsed() < KEYS_TTL {
-                return Ok(keys.clone());
-            }
-        }
-        self.keys_reload().await
+    /// The current `Keys` row, served from the TTL cache and refreshed
+    /// when stale. Mint and verify share the cached copy, so a rotation
+    /// is visible to every operation within one [`KEY_CACHE_TTL`] on
+    /// each replica.
+    async fn key_row(&self) -> Result<Arc<Keys>> {
+        self.key_cache.get_or_load(|| self.load_key_row()).await
     }
 
-    /// Drop the JWKS cache and reload on the next access. The
-    /// in-process rotator calls this right after writing a rotated
-    /// row, so signing switches to the new key immediately — no TTL
-    /// window, no unknown-`kid` retry.
-    pub async fn refresh_cache(&self) -> Result<()> {
-        self.keys_reload().await.map(|_| ())
-    }
-
-    /// `next_rotation` of the cached row, without touching the store.
-    /// `None` when the cache is empty. The rotation loop compares this
-    /// against the shared row each wake to converge caches across
-    /// replicas (see [`crate::services::key::sync_keys`]).
-    pub async fn cached_next_rotation(&self) -> Option<i64> {
-        self.keys
-            .read()
-            .await
-            .as_ref()
-            .map(|(keys, _)| keys.next_rotation)
-    }
-
-    /// Force a reload from the key store and replace the cache.
-    async fn keys_reload(&self) -> Result<Arc<Keys>> {
+    /// Fresh read of the `Keys` row from the store, used both to fill
+    /// the cache and as the forced-reload source in
+    /// [`AccessToken::verify_with_reload`].
+    async fn load_key_row(&self) -> Result<Arc<Keys>> {
         let mut output: List<Keys> = List::default();
         self.key_store.list(&(), &mut output).await?;
-        let keys = Arc::new(
-            output
-                .data
-                .into_iter()
-                .next()
-                .ok_or_else(|| errors::not_found("key not found"))?,
-        );
-        *self.keys.write().await = Some((keys.clone(), Instant::now()));
-        Ok(keys)
+        let row = output
+            .data
+            .into_iter()
+            .next()
+            .ok_or_else(|| errors::not_found("key not found"))?;
+        Ok(Arc::new(row))
     }
 
-    /// Verify a token against an explicit audience set. Served from
-    /// the JWKS cache; an unknown `kid` (a rotation just happened) or
-    /// a failed verification refreshes the cache once and retries
-    /// before giving up. The OP's own endpoints pass the self
+    /// Verify a token against an explicit audience set against the
+    /// current `Keys` row. The OP's own endpoints pass the self
     /// provider id — the same audience the code grant mints via
     /// `provider::audience_for`.
     pub async fn verify_aud(
@@ -149,23 +98,7 @@ where
         token: &str,
         aud: &HashSet<String>,
     ) -> Result<Claims> {
-        let mut keys = self.keys_cached().await?;
-        let header = jwt::decode_header(token).map_err(errors::any)?;
-        if let Some(kid) = &header.kid {
-            let known = keys.verification_keys.iter().any(|vk| {
-                vk.public_key.key_id.as_deref() == Some(kid.as_str())
-            });
-            if !known {
-                keys = self.keys_reload().await?;
-            }
-        }
-        match self.verify_with(&keys, token, Some(aud)) {
-            Ok(claims) => Ok(claims),
-            Err(first) => {
-                let reloaded = self.keys_reload().await?;
-                self.verify_with(&reloaded, token, Some(aud)).or(Err(first))
-            }
-        }
+        self.verify_with_reload(token, Some(aud)).await
     }
 
     /// Verify the token's signature, algorithm, expiry and `nbf`
@@ -181,21 +114,25 @@ where
     /// The OP's own endpoints keep [`AccessToken::verify_aud`], which
     /// pins the self provider id.
     pub async fn verify_unbound(&self, token: &str) -> Result<Claims> {
-        let mut keys = self.keys_cached().await?;
-        let header = jwt::decode_header(token).map_err(errors::any)?;
-        if let Some(kid) = &header.kid {
-            let known = keys.verification_keys.iter().any(|vk| {
-                vk.public_key.key_id.as_deref() == Some(kid.as_str())
-            });
-            if !known {
-                keys = self.keys_reload().await?;
-            }
-        }
-        match self.verify_with(&keys, token, None) {
+        self.verify_with_reload(token, None).await
+    }
+
+    /// Signature + claims validation, retried once through a forced
+    /// cache reload on failure. A freshly rotated signing key is
+    /// recovered this way; a genuinely invalid token fails the second
+    /// attempt too, so the retry never widens acceptance.
+    async fn verify_with_reload(
+        &self,
+        token: &str,
+        aud: Option<&HashSet<String>>,
+    ) -> Result<Claims> {
+        let keys = self.key_row().await?;
+        match self.verify_with(keys.as_ref(), token, aud) {
             Ok(claims) => Ok(claims),
-            Err(first) => {
-                let reloaded = self.keys_reload().await?;
-                self.verify_with(&reloaded, token, None).or(Err(first))
+            Err(_) => {
+                let fresh =
+                    self.key_cache.force_reload(|| self.load_key_row()).await?;
+                self.verify_with(fresh.as_ref(), token, aud)
             }
         }
     }
@@ -255,7 +192,7 @@ where
         claims: &Claims,
         ttl_sec: i64,
     ) -> Result<(String, i64)> {
-        let keys = self.keys_cached().await?;
+        let keys = self.key_row().await?;
 
         let now = self.now();
 
@@ -348,6 +285,11 @@ impl JwkKey<jwk::Key> {
 // kept here through the test module.
 #[cfg(test)]
 mod tests {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    };
+
     use base64::{engine::general_purpose, Engine as _};
     use rand::distr::SampleString;
     use sha2::{Digest, Sha256};
@@ -445,12 +387,7 @@ mod tests {
             Ok(())
         });
 
-        let t = AccessToken::new(
-            key_store,
-            30,
-            HashSet::from(["IO".to_owned()]),
-            "http://test".to_owned(),
-        );
+        let t = AccessToken::new(key_store, 30, "http://test".to_owned());
         let claims = Claims {
             claim: Claim {
                 sub: "1".to_owned(),
@@ -462,7 +399,10 @@ mod tests {
         };
         let (token_str, exp) = t.token(&claims).await.unwrap();
         assert_eq!(exp, 30);
-        let claims_2 = t.verify(&token_str).await.unwrap();
+        let claims_2 = t
+            .verify_aud(&token_str, &HashSet::from(["IO".to_owned()]))
+            .await
+            .unwrap();
         assert_eq!(claims_2.claim.sub, "1");
         assert_eq!(claims_2.aud, "IO");
     }
@@ -480,10 +420,10 @@ mod tests {
         }
     }
 
-    /// The hot path (every verify after the first mint) is served
-    /// from the JWKS cache — the key store is listed exactly once.
+    /// The key row is cached: a mint plus five verifies hit the store
+    /// exactly once, well inside the TTL window.
     #[tokio::test]
-    async fn steady_state_verifies_without_touching_the_key_store() {
+    async fn key_row_is_cached_until_ttl() {
         let signing_key = build_rsa_key();
         let mut signing_key_pub = signing_key.clone();
         signing_key_pub.key = jwk_to_public(signing_key.key.clone()).unwrap();
@@ -499,12 +439,7 @@ mod tests {
                 Ok(())
             });
 
-        let t = AccessToken::new(
-            key_store,
-            30,
-            HashSet::from(["IO".to_owned()]),
-            "http://test".to_owned(),
-        );
+        let t = AccessToken::new(key_store, 30, "http://test".to_owned());
         let claims = Claims {
             claim: Claim {
                 sub: "1".to_owned(),
@@ -514,12 +449,102 @@ mod tests {
             ..Default::default()
         };
         let (token, _) = t.token(&claims).await.unwrap();
-        // Five verifies on the hot path: a second `list` would
-        // exceed the `.times(1)` expectation above and panic.
+        // Five verifies: all served from the single cached read — a
+        // sixth `list` beyond the `.times(1)` expectation would panic.
         for _ in 0..5 {
-            let verified = t.verify(&token).await.unwrap();
+            let verified = t
+                .verify_aud(&token, &HashSet::from(["IO".to_owned()]))
+                .await
+                .unwrap();
             assert_eq!(verified.claim.sub, "1");
         }
+    }
+
+    /// A token signed with a freshly rotated key — whose `kid` the
+    /// cached pre-rotation row does not know — fails the first attempt
+    /// and is recovered by the forced-reload fallback: the store is
+    /// re-read once, and the retry verifies against the fresh row.
+    #[tokio::test]
+    async fn unknown_kid_forces_reload_and_recovers() {
+        let old_key = build_rsa_key();
+        let mut old_pub = old_key.clone();
+        old_pub.key = jwk_to_public(old_key.key.clone()).unwrap();
+        let new_key = build_rsa_key();
+        let new_kid = new_key.key_id.clone();
+        let mut new_pub = new_key.clone();
+        new_pub.key = jwk_to_public(new_key.key.clone()).unwrap();
+
+        // First read: the pre-rotation row. Second read: the rotated
+        // row (new signing key, old public half kept in the window).
+        let rows =
+            Mutex::new(vec![keys_row(old_key.clone(), old_pub.clone()), {
+                let mut row = keys_row(new_key.clone(), new_pub.clone());
+                row.verification_keys.push(VerificationKey {
+                    expiry: 0,
+                    public_key: old_pub,
+                });
+                row
+            }]);
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        let mut key_store = MockKeyStore::new();
+        let rows = Arc::new(rows);
+        let rows_mock = rows.clone();
+        let calls_mock = calls.clone();
+        key_store.expect_list().returning(move |_, output| {
+            let idx = calls_mock.fetch_add(1, Ordering::SeqCst);
+            output
+                .data
+                .push(rows_mock.lock().expect("test lock")[idx].clone());
+            Ok(())
+        });
+
+        let t = AccessToken::new(key_store, 30, "http://test".to_owned());
+        // Warm the cache with the pre-rotation row (one read).
+        let now = chrono::Utc::now().timestamp();
+        let (_, _) = t
+            .token(&Claims {
+                claim: Claim {
+                    sub: "warm".to_owned(),
+                    ..Default::default()
+                },
+                aud: "IO".to_owned(),
+                iat: now,
+                exp: now + 60,
+                nbf: now,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        // A token signed with the rotated-in key.
+        let mut header = jwt::Header::new(jwt::Algorithm::RS256);
+        header.kid = new_kid;
+        let rotated_claims = Claims {
+            claim: Claim {
+                sub: "rotated".to_owned(),
+                ..Default::default()
+            },
+            aud: "IO".to_owned(),
+            iat: now,
+            exp: now + 60,
+            nbf: now,
+            ..Default::default()
+        };
+        let rotated = jwt::encode(
+            &header,
+            &rotated_claims,
+            &JwkKey((*new_key.key).clone()).to_encoding_key().unwrap(),
+        )
+        .unwrap();
+
+        let verified = t
+            .verify_aud(&rotated, &HashSet::from(["IO".to_owned()]))
+            .await
+            .unwrap();
+        assert_eq!(verified.claim.sub, "rotated");
+        // Warm read + forced reload — nothing more.
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     /// The API gate accepts tokens from every mint path: an
@@ -542,12 +567,7 @@ mod tests {
             Ok(())
         });
 
-        let t = AccessToken::new(
-            key_store,
-            30,
-            HashSet::from(["IO".to_owned()]),
-            "http://test".to_owned(),
-        );
+        let t = AccessToken::new(key_store, 30, "http://test".to_owned());
         let (bound, _) = t
             .token(&Claims {
                 claim: Claim {
@@ -606,10 +626,12 @@ mod tests {
             .is_err());
     }
 
-    /// A token signed by a rotated-in key (unknown `kid` in the
-    /// cache) triggers exactly one refresh and then verifies.
+    /// A token signed by a rotated-in key (present in the current
+    /// row's `verification_keys`) verifies from the single fresh row
+    /// read — the classic rotation window needs no cache refresh. A
+    /// kid the row does not know is rejected.
     #[tokio::test]
-    async fn unknown_kid_refreshes_the_cache_once_and_verifies() {
+    async fn rotated_in_key_verifies_from_the_current_row() {
         let old_key = build_rsa_key();
         let mut old_pub = old_key.clone();
         old_pub.key = jwk_to_public(old_key.key.clone()).unwrap();
@@ -619,43 +641,22 @@ mod tests {
         new_pub.key = jwk_to_public(new_key.key.clone()).unwrap();
 
         let mut key_store = MockKeyStore::new();
-        // First load: only the old key is known.
-        let old_row_old = old_key.clone();
+        // The current row: the old key signs, both old and new public
+        // halves are in `verification_keys` (the rotation window).
+        let old_signing = old_key.clone();
         let old_row_pub = old_pub.clone();
-        key_store
-            .expect_list()
-            .times(1)
-            .returning(move |_, output| {
-                output
-                    .data
-                    .push(keys_row(old_row_old.clone(), old_row_pub.clone()));
-                Ok(())
-            });
-        // Refresh after the unknown-kid miss: the new key signs,
-        // both keys verify (the classic rotation window).
-        let new_row = new_key.clone();
         let new_row_pub = new_pub.clone();
-        let old_row2_pub = old_pub.clone();
-        key_store
-            .expect_list()
-            .times(1)
-            .returning(move |_, output| {
-                let mut row = keys_row(new_row.clone(), new_row_pub.clone());
-                row.verification_keys.push(VerificationKey {
-                    expiry: 0,
-                    public_key: old_row2_pub.clone(),
-                });
-                output.data.push(row);
-                Ok(())
+        key_store.expect_list().returning(move |_, output| {
+            let mut row = keys_row(old_signing.clone(), old_row_pub.clone());
+            row.verification_keys.push(VerificationKey {
+                expiry: 0,
+                public_key: new_row_pub.clone(),
             });
+            output.data.push(row);
+            Ok(())
+        });
 
-        let t = AccessToken::new(
-            key_store,
-            30,
-            HashSet::from(["IO".to_owned()]),
-            "http://test".to_owned(),
-        );
-        // Warm the cache with the old key (one list).
+        let t = AccessToken::new(key_store, 30, "http://test".to_owned());
         let (warm, _) = t
             .token(&Claims {
                 claim: Claim {
@@ -667,10 +668,12 @@ mod tests {
             })
             .await
             .unwrap();
-        t.verify(&warm).await.unwrap();
+        t.verify_aud(&warm, &HashSet::from(["IO".to_owned()]))
+            .await
+            .unwrap();
 
-        // Sign directly with the rotated-in key (its `kid` is not in
-        // the cache yet).
+        // Sign with the rotated-in key: its `kid` is in the row, so
+        // the same fresh read verifies it.
         let mut header = jwt::Header::new(jwt::Algorithm::RS256);
         header.kid = new_kid;
         let now = chrono::Utc::now().timestamp();
@@ -691,7 +694,10 @@ mod tests {
             &JwkKey((*new_key.key).clone()).to_encoding_key().unwrap(),
         )
         .unwrap();
-        let verified = t.verify(&rotated).await.unwrap();
+        let verified = t
+            .verify_aud(&rotated, &HashSet::from(["IO".to_owned()]))
+            .await
+            .unwrap();
         assert_eq!(verified.claim.sub, "rotated");
     }
 

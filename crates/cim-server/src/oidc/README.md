@@ -98,7 +98,7 @@ POST /token  grant_type=authorization_code
 | `token/refresh.rs` | `refresh_token` grant | — |
 | `token/client_credentials.rs` | `client_credentials` grant(服务主体) | — |
 | `token/tokenx.rs` | `AccessToken` 实现 `Token` trait;`Restriction`(a3s STS);`Claims` 字段定义 | `AccessToken`、`Claims`、`Restriction` |
-| `token/mod.rs` | `self_provider_id()`、`Token` trait | `pub use tokenx::AccessToken` |
+| `token/mod.rs` | `Token` trait、`TokenResponse`、`RefreshTokenHandler` | `pub use tokenx::AccessToken` |
 
 ## 三、关键不变量
 
@@ -120,8 +120,10 @@ POST /token  grant_type=authorization_code
 - **登录状态无副本亲和**:pending `/authorize` 落 `auth_request` 表(而非
   进程内存),`cim_oidc_state` cookie 里的 `state` 就是 lookup key——
   `GET /login` 打到 replica A、`POST /login/callback` 打到 replica B
-  也能完成流程。`cim-server` 因此是水平可扩展的无状态工作负载(轮转
-  与 JWKS 缓存均按副本收敛,见 `docs/operator/reconcile.md` §4.2)。
+  也能完成流程。`cim-server` 因此是水平可扩展的无状态工作负载:
+  协议状态全部在 MariaDB,签名/验签路径经进程内 TTL 缓存读 `key` 行
+  (unknown-`kid` 触发强制重读,见 `token/tokenx.rs`),self provider
+  id 同理短 TTL 缓存(见 `app.rs`)。
 - **CSRF 双闸**:`state` 同时走 cookie(`cim_oidc_state`,`HttpOnly + Secure
   + SameSite=Lax + path=/login`)和表单隐藏域;任何一边对不上就在
   `login_callback` 里 400 + 清理 cookie。见
@@ -257,8 +259,9 @@ trait Authenticator: Send + Sync {
 
 cim-server 是**无状态**的:所有协议状态(auth_request / auth_code /
 refresh_token / sts_session / key)都在 MariaDB,副本只持有可重建的
-进程内缓存(JWKS、正则、self provider id),因此**直接加副本是可行
-的**——但"能跑"和"高可用"之间还有四道闸:
+进程内缓存(远端 IdP JWKS 网络缓存、策略正则);审计事件同步写库,
+无进程内队列,因此
+**直接加副本是可行的**——但"能跑"和"高可用"之间还有四道闸:
 
 1. **并发安全由存储层保证,不在进程内**:
    - auth code 单次兑用是原子 `DELETE` + 影响行数校验(`consume_auth_code`),

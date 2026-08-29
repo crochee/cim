@@ -158,8 +158,8 @@ impl RotationGuard for cim_storage::KeysImpl {
 /// - `wrote = true` — this call's CAS write landed.
 /// - `wrote = false` — the row was not due, another replica won the
 ///   CAS race, or no row existed; `next_rotation` is the value this
-///   call observed (or computed) so the caller can detect staleness
-///   against its local cache and converge.
+///   call observed (or computed) so the caller can log how far the
+///   rotation is out.
 async fn rotate_if_due<S>(store: &S) -> Result<(bool, i64)>
 where
     S: RotationGuard,
@@ -180,48 +180,25 @@ where
 }
 
 /// One rotation-loop wake: rotate when due (CAS-guarded, only one
-/// replica can win) and keep this replica's JWKS cache converged with
-/// the shared `key` row.
-///
-/// Every replica runs this loop every [`CHECK_INTERVAL`] with one tiny
-/// read of the `key` row. Convergence, not coordination, keeps the
-/// caches coherent:
-/// - the CAS winner refreshes its cache immediately (signing switches
-///   to the new key with no TTL window);
-/// - a loser or an observer whose cached `next_rotation` differs from
-///   the stored row refreshes too — so a rotation performed by any
-///   replica propagates to every other replica within one check
-///   interval, well under the 10-minute JWKS TTL;
-/// - the unknown-`kid` path in [`crate::oidc::token::tokenx`] remains
-///   the zero-latency fallback for the rare race between a rotation
-///   and an in-flight token minted with the retired key.
+/// replica can win) and refresh the observability gauge. The mint and
+/// verify paths read through a TTL cache; the unknown-`kid` reload
+/// fallback in [`crate::oidc::token::tokenx`] covers the window until
+/// the cache converges on the rotated row.
 async fn sync_keys(state: &AppState) -> Result<()> {
-    let (wrote, next_rotation) = rotate_if_due(&state.store.key).await?;
+    let (_, next_rotation) = rotate_if_due(&state.store.key).await?;
     crate::metrics::set_key_next_rotation((next_rotation - time_now()) as f64);
-    if wrote {
-        state.access_token.refresh_cache().await?;
-        return Ok(());
-    }
-    if state.access_token.cached_next_rotation().await != Some(next_rotation) {
-        state.access_token.refresh_cache().await?;
-    }
     Ok(())
 }
 
 /// Background signing-key rotation, owned by the server process.
 ///
-/// Every replica runs this loop: every [`CHECK_INTERVAL`] it re-reads
-/// the `key` row directly from the store (one tiny read per minute,
-/// negligible next to the hot token path) and rotates when
-/// `next_rotation` is due. The due-decision deliberately bypasses the
-/// JWKS cache — the cache can be up to a TTL stale, and a due
-/// rotation must not wait on it. Concurrent replicas race under the
-/// `next_rotation` compare-and-swap guard (see
+/// Every replica runs this loop: every [`CHECK_INTERVAL`] it reads the
+/// `key` row and rotates when `next_rotation` is due. Concurrent
+/// replicas race under the `next_rotation` compare-and-swap guard (see
 /// [`cim_storage::KeysImpl::rotate_if_next_rotation`]); the loser
-/// simply skips. After a successful rotation the writer refreshes its
-/// JWKS cache immediately and the rest converge on the next wake (see
-/// [`sync_keys`]) — no TTL window, no unknown-`kid` retries on the hot
-/// path.
+/// simply skips. Each replica's mint/verify cache converges on the
+/// rotated row within one TTL; the unknown-`kid` fallback in
+/// [`crate::oidc::token::tokenx`] reloads it on the spot.
 pub fn spawn_key_rotation(state: AppState) {
     tokio::spawn(async move {
         loop {

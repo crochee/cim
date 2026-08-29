@@ -5,7 +5,7 @@ use cim_slo::{errors, Result};
 use cim_storage::refresh_token;
 
 use crate::oidc::provider::valid_scope;
-use crate::oidc::store::OIDCStore;
+use crate::oidc::store::{OIDCStore, OIDCStoreImpl};
 use crate::oidc::token;
 
 #[derive(Debug, Deserialize)]
@@ -120,9 +120,7 @@ where
 
         valid_scope(&scopes).await?;
 
-        let audience =
-            crate::oidc::provider::audience_for(&refresh_token.client_id);
-        let aud = audience.first().cloned().unwrap_or_default();
+        let aud = crate::oidc::provider::audience_for(&refresh_token.client_id);
         let claim = refresh_token.claim.clone();
         let identity = self
             .update_refresh_token(
@@ -153,11 +151,10 @@ where
         Ok(token::TokenResponse {
             access_token,
             token_type: "bearer".to_owned(),
-            expires_in: Some(expires_in),
+            expires_in,
             refresh_token: Some(refresh_token_value),
             id_token: Some(id_token),
             scopes: Some(scopes),
-            issued_token_type: None,
         })
     }
 
@@ -242,10 +239,10 @@ impl crate::oidc::token::grant::Grant for RefreshGrantHandler {
     async fn handle(
         &self,
         app: &crate::AppState,
-        store: &dyn OIDCStore,
         form: &[u8],
         _headers: &http::HeaderMap,
     ) -> Result<crate::oidc::token::grant::GrantOutcome> {
+        let store: &dyn OIDCStore = &OIDCStoreImpl::new(app.clone());
         let opts: RefreshGrantOptions =
             crate::oidc::token::grant::decode(form)?;
         let grant = RefreshGrant {
@@ -302,7 +299,6 @@ mod tests {
         impl Token for RefreshMint {
             async fn token(&self, claims: &Claims) -> SloResult<(String, i64)>;
             async fn token_with_ttl(&self, claims: &Claims, ttl_sec: i64) -> SloResult<(String, i64)>;
-            async fn verify(&self, token: &str) -> SloResult<Claims>;
         }
     }
 

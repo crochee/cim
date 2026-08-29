@@ -44,11 +44,7 @@ async fn create_group_user(
     app: AppState,
     Valid(Json(input)): Valid<Json<Content>>,
 ) -> Result<(StatusCode, Json<ID>)> {
-    let chain = app
-        .store
-        .account_impl
-        .chain(&info.default_account())
-        .await?;
+    let chain = app.store.account.chain(&info.default_account()).await?;
     let platform = is_platform_chain(&app, &chain).await;
 
     let mut group_row = group::Group {
@@ -112,7 +108,7 @@ async fn list_group_user(
 
     // Tenant scoping: non-platform callers only see memberships of
     // groups owned by their own chain (SQL-side subquery filter).
-    let chain = app.store.account_impl.chain(&target).await?;
+    let chain = app.store.account.chain(&target).await?;
     if !is_platform_chain(&app, &chain).await {
         let Some(scope) = chain.first().cloned() else {
             return Err(errors::forbidden("unknown account").into());

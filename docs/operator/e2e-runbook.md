@@ -227,8 +227,10 @@ curl -sS http://127.0.0.1:9090/metrics  # → Prometheus text format
 Key rotation runs **in-process** inside `cim-server`: every replica's
 periodic task (`spawn_key_rotation`,
 `crates/cim-server/src/services/key.rs`) checks
-`Keys.next_rotation` every 60s and, when due, rotates the row and
-refreshes that replica's JWKS cache. There is no CronJob, no CLI, no
+`Keys.next_rotation` every 60s and, when due, rotates the row. The
+server holds no JWKS cache — every mint/verify reads the row fresh,
+so the new key is live from the next operation on any replica. There
+is no CronJob, no CLI, no
 `/v1/keys` webhook, and no JWKS Secret patching — the operator is not
 involved. To force a rotation, age the row and let any replica's loop
 pick it up within 60s:

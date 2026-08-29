@@ -15,8 +15,8 @@
 //!
 //! It also owns [`valid_scope`] — the single gate every grant runs
 //! through. The actual audience for issued tokens is the self
-//! provider id; [`audience_for`] returns it as a one-element slice so
-//! grant handlers stop encoding it themselves.
+//! provider id; [`audience_for`] returns it so grant handlers stop
+//! encoding it themselves.
 
 pub mod authorize;
 mod discovery;
@@ -102,11 +102,13 @@ pub async fn valid_scope(scopes: &[String]) -> Result<()> {
 /// The audience for tokens issued to the self provider row. With the
 /// client registry retired the relying party of record is cim itself,
 /// so the audience is its id (or the canonical name as a fallback).
-pub fn audience_for(provider_id: &str) -> Vec<String> {
+/// Single string — RFC 7519 §4.1.3 single-aud form, which is all the
+/// OP ever mints.
+pub fn audience_for(provider_id: &str) -> String {
     if provider_id.is_empty() {
-        vec![crate::oidc::SELF_PROVIDER_NAME.to_owned()]
+        crate::oidc::SELF_PROVIDER_NAME.to_owned()
     } else {
-        vec![provider_id.to_owned()]
+        provider_id.to_owned()
     }
 }
 
@@ -127,14 +129,11 @@ mod tests {
 
     #[test]
     fn audience_for_returns_self_name_when_id_empty() {
-        assert_eq!(
-            audience_for(""),
-            vec![crate::oidc::SELF_PROVIDER_NAME.to_owned()]
-        );
+        assert_eq!(audience_for(""), crate::oidc::SELF_PROVIDER_NAME);
     }
 
     #[test]
     fn audience_for_returns_id_otherwise() {
-        assert_eq!(audience_for("abc"), vec!["abc".to_owned()]);
+        assert_eq!(audience_for("abc"), "abc");
     }
 }

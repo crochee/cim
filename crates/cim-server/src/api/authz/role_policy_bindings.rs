@@ -50,11 +50,7 @@ async fn create_role_policy_binding(
     app: AppState,
     Valid(Json(input)): Valid<Json<Content>>,
 ) -> Result<(StatusCode, Json<ID>)> {
-    let chain = app
-        .store
-        .account_impl
-        .chain(&info.default_account())
-        .await?;
+    let chain = app.store.account.chain(&info.default_account()).await?;
     let platform = is_platform_chain(&app, &chain).await;
 
     // The role decides the binding's owning account (the storage layer
@@ -124,7 +120,7 @@ async fn list_role_policy_binding(
 
     // Tenant scoping: non-platform callers only see their own chain's
     // bindings (SQL-side filter on the denormalised account_id).
-    let chain = app.store.account_impl.chain(&target).await?;
+    let chain = app.store.account.chain(&target).await?;
     if !is_platform_chain(&app, &chain).await {
         let Some(scope) = chain.first().cloned() else {
             return Err(errors::forbidden("unknown account").into());
@@ -148,11 +144,7 @@ async fn load_authorized(
     };
     app.store.role_policy_binding.get(&mut result).await?;
     if result.account_id.is_empty() {
-        let chain = app
-            .store
-            .account_impl
-            .chain(&info.default_account())
-            .await?;
+        let chain = app.store.account.chain(&info.default_account()).await?;
         if !is_platform_chain(app, &chain).await {
             return Err(errors::forbidden(
                 "binding does not belong to an authorized account",

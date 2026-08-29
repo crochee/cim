@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use axum::Json;
 use axum_extra::{
     headers::{authorization::Bearer, Authorization},
@@ -6,6 +8,7 @@ use axum_extra::{
 use serde::Serialize;
 
 use crate::error::Result;
+use crate::oidc::store::OIDCStore;
 use crate::oidc::token::Claims;
 use crate::AppState;
 
@@ -49,13 +52,14 @@ pub(crate) async fn userinfo(
     app: AppState,
     TypedHeader(info): TypedHeader<Authorization<Bearer>>,
 ) -> Result<Json<UserInfo>> {
-    // The shared `AccessToken` is constructed before bootstrap runs,
-    // so its audience set is empty; resolve the self provider id
-    // through the process-lifetime cache (`App::oidc_token_audience`)
-    // — one database read per process on first hit, zero afterwards.
+    // The self provider row is the audience every code-grant token is
+    // minted for. It is served from the process-local TTL cache (see
+    // `crate::app::SELF_PROVIDER_ID_CACHE_TTL`) — the store read
+    // happens at most once per TTL per replica.
     let store = crate::oidc::store::OIDCStoreImpl::new(app.clone());
-    let aud = app.oidc_token_audience(&store).await?;
-    let claims = app.access_token.verify_aud(info.token(), aud).await?;
+    let aud: HashSet<String> =
+        std::iter::once(store.self_provider_id().await?).collect();
+    let claims = app.access_token.verify_aud(info.token(), &aud).await?;
     Ok(Json(claims.into()))
 }
 

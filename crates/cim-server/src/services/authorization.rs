@@ -30,7 +30,7 @@ pub async fn check(
             check_account_scope(app, &restriction.accounts, input).await?;
         }
     }
-    let statements = app.store.statement.get_statement(input).await?;
+    let statements = app.store.policy.get_statement(input).await?;
     match app.matcher.is_allow(&statements, input) {
         Ok(()) => Ok(()),
         Err(err) => {
@@ -146,7 +146,7 @@ async fn check_account_scope(
     };
     let target: String =
         serde_json::from_str(raw.get()).map_err(errors::any)?;
-    let chain = app.store.account_impl.chain(&target).await?;
+    let chain = app.store.account.chain(&target).await?;
     if chain.is_empty() {
         return Err(errors::not_found("unknown account"));
     }

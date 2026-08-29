@@ -1,6 +1,7 @@
 pub mod api;
 mod app;
 pub mod auth;
+mod cache;
 mod config;
 pub mod error;
 mod health;
