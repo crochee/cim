@@ -10,9 +10,49 @@ import { Modal } from '../components/Modal';
 import { useToast } from '../components/Toast';
 import { SearchBox } from '../components/SearchBox';
 import { dangerButton, primaryButton, secondaryButton } from '../components/buttons';
+import { ResourcePicker, usePickerOptions, type PickerOption } from '../components/ResourcePicker';
 import type { PrincipalType, RoleAssignment, RolePolicyBinding } from '@cim/sdk';
 
 const PRINCIPAL_TYPES: PrincipalType[] = ['User', 'Group', 'ServiceAccount', 'OidcProvider'];
+
+/** One page of options for the pickers; names only, ids hidden. */
+const pickerPage = { limit: 100, order: 'asc' } as const;
+
+function roleOptions(): Promise<PickerOption[]> {
+  return client.roles
+    .list(pickerPage)
+    .then((result) => result.data.map((row) => ({ id: row.id, name: row.name || row.id })));
+}
+
+function policyOptions(): Promise<PickerOption[]> {
+  return client.policies
+    .list(pickerPage)
+    .then((result) => result.data.map((row) => ({ id: row.id, name: row.desc || row.id })));
+}
+
+/** Principal id options follow the selected principal type. */
+function principalOptions(type: PrincipalType): Promise<PickerOption[]> {
+  switch (type) {
+    case 'User':
+      return client.users
+        .list(pickerPage)
+        .then((result) =>
+          result.data.map((row) => ({ id: row.id, name: row.name ?? row.desc ?? row.id })),
+        );
+    case 'Group':
+      return client.groups
+        .list(pickerPage)
+        .then((result) => result.data.map((row) => ({ id: row.id, name: row.name || row.id })));
+    case 'ServiceAccount':
+      return client.serviceAccounts
+        .list(pickerPage)
+        .then((result) => result.data.map((row) => ({ id: row.id, name: row.name || row.id })));
+    case 'OidcProvider':
+      return client.oidcProviders
+        .list(pickerPage)
+        .then((result) => result.data.map((row) => ({ id: row.id, name: row.name || row.id })));
+  }
+}
 
 /**
  * Map a principal type onto its scope:
@@ -43,7 +83,7 @@ export function AssignmentsPage() {
   const [tab, setTab] = useState<'roles' | 'policies'>('roles');
 
   return (
-    <div>
+    <div className="cim-page">
       <div className="cim-page__header">
         <div>
           <h1 className="cim-page__title">Assignments</h1>
@@ -91,7 +131,7 @@ const tabIdle = {
 
 function RoleAssignments() {
   const list = useResourceList<RoleAssignment>(
-    () => client.roleAssignments.list({ limit: 500 }),
+    (params) => client.roleAssignments.list(params),
     'role-assignments',
     (row, query) =>
       row.role_id.includes(query) ||
@@ -107,6 +147,9 @@ function RoleAssignments() {
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
+
+  const roles = usePickerOptions(roleOptions, open, []);
+  const principals = usePickerOptions(() => principalOptions(form.type), open, [form.type]);
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
@@ -180,7 +223,14 @@ function RoleAssignments() {
         toolbar={
           <>
             <SearchBox label="Assignments" value={list.query} onChange={list.setQuery} />
-            <button type="button" style={primaryButton} onClick={() => setOpen(true)}>
+            <button
+              type="button"
+              style={primaryButton}
+              onClick={() => {
+                setForm({ roleId: '', principalId: '', type: 'User' });
+                setOpen(true);
+              }}
+            >
               + Assign role
             </button>
           </>
@@ -188,6 +238,18 @@ function RoleAssignments() {
         emptyTitle="No role assignments"
         emptyDescription="Assign roles to users, groups, service accounts or OIDC providers."
         onRetry={list.refresh}
+        pagination={{
+          total: list.total,
+          page: list.page,
+          pageSize: list.pageSize,
+          order: list.order,
+          hasPrev: list.hasPrev,
+          hasNext: list.hasNext,
+          onPrev: list.goPrev,
+          onNext: list.goNext,
+          onPageSizeChange: list.setPageSize,
+          onOrderChange: list.toggleOrder,
+        }}
       />
 
       <Modal
@@ -211,20 +273,30 @@ function RoleAssignments() {
         }
       >
         <form id="assign-role" className="cim-form" onSubmit={submit}>
-          <label className="cim-form__label">
+          <div className="cim-form__label">
             Role id
-            <input
+            <ResourcePicker
+              ariaLabel="Role id"
               value={form.roleId}
-              onChange={(event) => setForm({ ...form, roleId: event.target.value })}
-              required
+              onChange={(roleId) => setForm({ ...form, roleId })}
+              options={roles.options}
+              loading={roles.loading}
+              placeholder="Pick a role…"
             />
-          </label>
+          </div>
           <div className="cim-form__row">
             <label className="cim-form__label">
               Principal type
               <select
+                aria-label="Principal type"
                 value={form.type}
-                onChange={(event) => setForm({ ...form, type: event.target.value as PrincipalType })}
+                onChange={(event) =>
+                  setForm({
+                    ...form,
+                    type: event.target.value as PrincipalType,
+                    principalId: '',
+                  })
+                }
               >
                 {PRINCIPAL_TYPES.map((type) => (
                   <option key={type} value={type}>
@@ -233,14 +305,17 @@ function RoleAssignments() {
                 ))}
               </select>
             </label>
-            <label className="cim-form__label">
+            <div className="cim-form__label">
               Principal id
-              <input
+              <ResourcePicker
+                ariaLabel="Principal id"
                 value={form.principalId}
-                onChange={(event) => setForm({ ...form, principalId: event.target.value })}
-                required
+                onChange={(principalId) => setForm({ ...form, principalId })}
+                options={principals.options}
+                loading={principals.loading}
+                placeholder={`Pick a ${form.type}…`}
               />
-            </label>
+            </div>
           </div>
           {error !== undefined && (
             <p className="cim-form__error" role="alert">
@@ -255,7 +330,7 @@ function RoleAssignments() {
 
 function PolicyBindings() {
   const list = useResourceList<RolePolicyBinding>(
-    () => client.rolePolicyBindings.list({ limit: 500 }),
+    (params) => client.rolePolicyBindings.list(params),
     'role-policy-bindings',
     (row, query) =>
       row.policy_id.includes(query) ||
@@ -268,6 +343,9 @@ function PolicyBindings() {
   const [roleId, setRoleId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
+
+  const policies = usePickerOptions(policyOptions, open, []);
+  const roles = usePickerOptions(roleOptions, open, []);
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
@@ -354,7 +432,15 @@ function PolicyBindings() {
         toolbar={
           <>
             <SearchBox label="Bindings" value={list.query} onChange={list.setQuery} />
-            <button type="button" style={primaryButton} onClick={() => setOpen(true)}>
+            <button
+              type="button"
+              style={primaryButton}
+              onClick={() => {
+                setPolicyId('');
+                setRoleId('');
+                setOpen(true);
+              }}
+            >
               + Attach policy
             </button>
           </>
@@ -362,6 +448,18 @@ function PolicyBindings() {
         emptyTitle="No policy bindings"
         emptyDescription="Bind policies to roles so assigned principals inherit their statements."
         onRetry={list.refresh}
+        pagination={{
+          total: list.total,
+          page: list.page,
+          pageSize: list.pageSize,
+          order: list.order,
+          hasPrev: list.hasPrev,
+          hasNext: list.hasNext,
+          onPrev: list.goPrev,
+          onNext: list.goNext,
+          onPageSizeChange: list.setPageSize,
+          onOrderChange: list.toggleOrder,
+        }}
       />
 
       <Modal
@@ -386,14 +484,28 @@ function PolicyBindings() {
       >
         <form id="attach-policy" className="cim-form" onSubmit={submit}>
           <div className="cim-form__row">
-            <label className="cim-form__label">
+            <div className="cim-form__label">
               Policy id
-              <input value={policyId} onChange={(event) => setPolicyId(event.target.value)} required />
-            </label>
-            <label className="cim-form__label">
+              <ResourcePicker
+                ariaLabel="Policy id"
+                value={policyId}
+                onChange={setPolicyId}
+                options={policies.options}
+                loading={policies.loading}
+                placeholder="Pick a policy…"
+              />
+            </div>
+            <div className="cim-form__label">
               Role id
-              <input value={roleId} onChange={(event) => setRoleId(event.target.value)} required />
-            </label>
+              <ResourcePicker
+                ariaLabel="Role id"
+                value={roleId}
+                onChange={setRoleId}
+                options={roles.options}
+                loading={roles.loading}
+                placeholder="Pick a role…"
+              />
+            </div>
           </div>
           {error !== undefined && (
             <p className="cim-form__error" role="alert">

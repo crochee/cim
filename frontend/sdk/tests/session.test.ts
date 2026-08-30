@@ -206,7 +206,7 @@ describe('SessionManager', () => {
 
     enqueue(401, { code: '1010003', message: 'revoked' });
     enqueue(200, tokenResponse({ access_token: 'alive' }));
-    enqueue(200, { data: [{ id: 'r1' }], limit: 20, offset: 0 });
+    enqueue(200, { data: [{ id: 'r1' }], limit: 20 });
 
     const roles = await wired.roles.list();
     expect(roles.data[0]?.id).toBe('r1');

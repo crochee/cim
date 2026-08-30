@@ -11,6 +11,7 @@ import { useToast } from '../components/Toast';
 import { SearchBox } from '../components/SearchBox';
 import { dangerButton, primaryButton, secondaryButton } from '../components/buttons';
 import type { Policy, Statement } from '@cim/sdk';
+import { ScopePill } from '../components/ScopePill';
 
 const DEFAULT_STATEMENTS: Statement[] = [
   {
@@ -100,18 +101,9 @@ function StatementCard({ statement, index }: { statement: Statement; index: numb
   );
 }
 
-/** Account scope pill — global vs explicit account. */
-function ScopePill({ accountId }: { accountId: string | null }): JSX.Element {
-  return accountId === null ? (
-    <span className="cim-pill cim-pill--yellow">global</span>
-  ) : (
-    <span className="cim-table__id">{accountId}</span>
-  );
-}
-
 export function PoliciesPage() {
   const list = useResourceList<Policy>(
-    () => client.policies.list({ limit: 200 }),
+    (params) => client.policies.list(params),
     'policies',
     (row, query) => {
       const summary = summarizeStatements(row.statement);
@@ -238,6 +230,18 @@ export function PoliciesPage() {
       emptyTitle="No policies"
       emptyDescription="Policies hold Allow/Deny statements and attach to roles."
       onRetry={list.refresh}
+      pagination={{
+        total: list.total,
+        page: list.page,
+        pageSize: list.pageSize,
+        order: list.order,
+        hasPrev: list.hasPrev,
+        hasNext: list.hasNext,
+        onPrev: list.goPrev,
+        onNext: list.goNext,
+        onPageSizeChange: list.setPageSize,
+        onOrderChange: list.toggleOrder,
+      }}
     />
 
     <Modal

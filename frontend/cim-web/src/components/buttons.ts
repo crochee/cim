@@ -1,9 +1,12 @@
 import type { CSSProperties } from 'react';
 
-/** Primary action button (industry console blue). */
+/**
+ * Button style presets. Primary/secondary/danger now carry a `cim-btn`
+ * class whose gradient/glow/hover live in page.css; the inline object
+ * keeps the remaining per-variant tokens (colors, borders, radii).
+ */
 export const primaryButton: CSSProperties = {
   border: 'none',
-  background: 'var(--accent-primary)',
   color: '#fff',
   borderRadius: 'var(--radius-md)',
   padding: '7px 14px',
@@ -11,6 +14,7 @@ export const primaryButton: CSSProperties = {
   fontWeight: 500,
   cursor: 'pointer',
   whiteSpace: 'nowrap',
+  background: 'var(--gradient-primary)',
 };
 
 /** Secondary action button (neutral). */

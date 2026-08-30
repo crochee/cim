@@ -45,20 +45,18 @@ export interface ClaimOpts {
 export interface Pagination {
     /** Page size, default 20. */
     limit?: number;
-    /** Page offset, default 0. */
-    offset?: number;
-    /**
-     * SQL-ish ordering, e.g. `created_at desc` or `name asc,created_at desc`.
-     * Server-validated: `^[a-z][a-z_]{0,30}[a-z](\s(asc|ASC|desc|DESC))?(,...)*$`.
-     */
-    order_by?: string;
+    /** Opaque keyset cursor from the previous page's `next_cursor`. */
+    cursor?: string;
+    /** Sort direction for the first page: `asc` or `desc` (default `desc`). */
+    order?: 'asc' | 'desc';
 }
 /** List envelope returned by every collection GET. */
 export interface ListResult<T> {
     data: T[];
     limit: number;
-    offset: number;
     total?: number;
+    /** Opaque keyset cursor for the next page; absent on the last page. */
+    next_cursor?: string;
 }
 /** Create response: always an id, credentials only where the server returns them. */
 export interface Created {
@@ -367,6 +365,22 @@ export interface TokenClaims extends ClaimOpts {
     /** Set on exchanged tokens: the parent token's subject. */
     act?: string;
     restriction?: TokenRestriction;
+}
+/**
+ * GET /userinfo response — the OIDC identity claims for the current
+ * bearer token. The server whitelists exactly these fields (no
+ * account_id, timestamps or token internals leak to the wire).
+ */
+export interface UserInfo {
+    sub: string;
+    name?: string;
+    email?: string;
+    email_verified?: boolean;
+    picture?: string;
+    locale?: string;
+    preferred_username?: string;
+    /** Group memberships of the token's subject; absent for non-users. */
+    groups?: string[];
 }
 /** POST /authz request. */
 export interface AuthzCheck {

@@ -29,7 +29,7 @@ use cim_slo::Result;
 #[cfg(feature = "mariadb")]
 #[allow(unused_imports)]
 pub use mariadb::*;
-pub use model::{Claim, ClaimOpts, List, Pagination, ID};
+pub use model::{encode_cursor, Claim, ClaimOpts, List, Pagination, ID};
 #[cfg(feature = "mariadb")]
 pub use pool::{connection_manager, with_advisory_lock};
 

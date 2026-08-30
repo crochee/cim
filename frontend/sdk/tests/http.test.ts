@@ -39,15 +39,15 @@ describe('Http', () => {
       fetch: fetchMock as unknown as typeof fetch,
       getAccessToken: async () => 'tok',
     });
-    enqueue(200, { data: [], limit: 20, offset: 0 });
+    enqueue(200, { data: [], limit: 20 });
 
-    await http.get('/apis/v1/users', { limit: 10, offset: undefined, id: '7' });
+    await http.get('/apis/v1/users', { limit: 10, cursor: undefined, id: '7' });
 
     const { url, init } = calls[0]!;
     expect(url.pathname).toBe('/apis/v1/users');
     expect(url.searchParams.get('limit')).toBe('10');
     expect(url.searchParams.get('id')).toBe('7');
-    expect(url.searchParams.has('offset')).toBe(false);
+    expect(url.searchParams.has('cursor')).toBe(false);
     expect(new Headers(init.headers).get('Authorization')).toBe('Bearer tok');
   });
 
@@ -78,7 +78,7 @@ describe('Http', () => {
       },
     });
     enqueue(401, { code: '1010003', message: 'expired' });
-    enqueue(200, { data: [1], limit: 20, offset: 0 });
+    enqueue(200, { data: [1], limit: 20 });
 
     const result = await http.get<{ data: number[] }>('/apis/v1/roles');
     expect(result.data).toEqual([1]);
@@ -119,7 +119,7 @@ describe('resources', () => {
       fetch: fetchMock as unknown as typeof fetch,
     });
 
-    enqueue(200, { data: [], limit: 20, offset: 0 });
+    enqueue(200, { data: [], limit: 20 });
     await client.users.list({ account_id: 'a1' });
     expect(calls[0]!.url.pathname).toBe('/apis/v1/users');
     expect(calls[0]!.url.searchParams.get('account_id')).toBe('a1');

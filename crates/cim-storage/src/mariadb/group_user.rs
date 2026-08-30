@@ -3,7 +3,7 @@ use sqlx::{MySqlPool, Row};
 
 use cim_slo::{errors, Result};
 
-use crate::{group_user::*, Interface, List};
+use crate::{encode_cursor, group_user::*, Interface, List};
 
 #[derive(Clone, Debug)]
 pub struct GroupUserImpl {
@@ -143,10 +143,9 @@ impl Interface for GroupUserImpl {
             output.total = result.try_get("count").map_err(errors::any)?;
         }
 
-        opts.pagination.convert(&mut wheres);
+        opts.pagination.convert(&mut wheres)?;
 
         output.limit = opts.pagination.limit;
-        output.offset = opts.pagination.offset;
 
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"SELECT `id`,`account_id`,`group_id`,`user_id`,`created_at`,`updated_at`
@@ -157,7 +156,7 @@ impl Interface for GroupUserImpl {
         .fetch_all(self.list_pool())
         .await
         .map_err(errors::any)?;
-        for row in rows {
+        for row in rows.iter() {
             output.data.push(Self::T {
                 id: row
                     .try_get::<u64, _>("id")
@@ -179,6 +178,18 @@ impl Interface for GroupUserImpl {
                 updated_at: row.try_get("updated_at").map_err(errors::any)?,
             });
         }
+
+        // Keyset page boundary: the query fetched limit+1 rows; when a
+        // surplus row exists another page follows, pinned by the id of
+        // the last row actually returned.
+        if output.limit > 0 && rows.len() > output.limit as usize {
+            output.next_cursor = output
+                .data
+                .get(output.limit as usize - 1)
+                .map(|entity| encode_cursor(&entity.id));
+            output.data.truncate(output.limit as usize);
+        }
+
         Ok(())
     }
 }

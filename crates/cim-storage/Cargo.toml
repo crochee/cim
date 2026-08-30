@@ -10,6 +10,7 @@ cim-slo = { workspace = true }
 cim-pim = { workspace = true }
 
 async-trait = { workspace = true }
+base64 = { workspace = true }
 chrono = { workspace = true }
 serde = { workspace = true }
 validator = { workspace = true }

@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { client } from '../sdk';
 
 import { withAuth } from '../auth/AuthContext';
+import { useCurrentUser } from '../hooks/useCurrentUser';
 import { useResourceList } from '../hooks/useResourceList';
 import { ResourceList } from '../components/ResourceList';
 import { Modal } from '../components/Modal';
@@ -62,8 +63,9 @@ function CredentialPanel({
 }
 
 export function ServiceAccountsPage() {
+  const current = useCurrentUser();
   const list = useResourceList<ServiceAccount>(
-    () => client.serviceAccounts.list({ limit: 200 }),
+    (params) => client.serviceAccounts.list(params),
     'service-accounts',
     (row, query) =>
       row.name.toLowerCase().includes(query) ||
@@ -72,7 +74,7 @@ export function ServiceAccountsPage() {
   );
   const toast = useToast();
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ name: '', desc: '', accountId: '' });
+  const [form, setForm] = useState({ name: '', desc: '' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const [issued, setIssued] = useState<{ id: string; secret: string } | undefined>(undefined);
@@ -87,13 +89,15 @@ export function ServiceAccountsPage() {
         client.serviceAccounts.create({
           name: form.name.trim(),
           desc: form.desc.trim() || form.name.trim(),
-          account_id: form.accountId.trim(),
+          // The console is account-isolated: machine identities are
+          // created inside the signed-in user's own account.
+          account_id: current?.accountId ?? '',
         }),
       );
       // client_secret appears exactly once, on this response.
       setIssued({ id: created.client_id ?? created.id, secret: created.client_secret ?? '' });
       setOpen(false);
-      setForm({ name: '', desc: '', accountId: '' });
+      setForm({ name: '', desc: '' });
       list.refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -186,6 +190,18 @@ export function ServiceAccountsPage() {
       emptyTitle="No service accounts"
       emptyDescription="Give CI/CD pipelines and internal services a machine identity."
       onRetry={list.refresh}
+      pagination={{
+        total: list.total,
+        page: list.page,
+        pageSize: list.pageSize,
+        order: list.order,
+        hasPrev: list.hasPrev,
+        hasNext: list.hasNext,
+        onPrev: list.goPrev,
+        onNext: list.goNext,
+        onPageSizeChange: list.setPageSize,
+        onOrderChange: list.toggleOrder,
+      }}
     />
 
     <Modal
@@ -201,7 +217,9 @@ export function ServiceAccountsPage() {
             type="submit"
             form="create-sa"
             style={primaryButton}
-            disabled={busy || form.name.trim().length === 0 || form.accountId.trim().length === 0}
+            disabled={
+              busy || form.name.trim().length === 0 || current?.accountId === undefined
+            }
           >
             {busy ? 'Creating…' : 'Create'}
           </button>
@@ -226,15 +244,9 @@ export function ServiceAccountsPage() {
             placeholder="optional"
           />
         </label>
-        <label className="cim-form__label">
-          Account id
-          <input
-            value={form.accountId}
-            onChange={(event) => setForm({ ...form, accountId: event.target.value })}
-            placeholder="tenant account"
-            required
-          />
-        </label>
+        <span className="cim-form__hint">
+          Created inside the signed-in user's account ({current?.accountId ?? '…'}).
+        </span>
         {error !== undefined && (
           <p className="cim-form__error" role="alert">
             {error}

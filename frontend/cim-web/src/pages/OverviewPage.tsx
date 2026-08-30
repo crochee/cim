@@ -5,7 +5,6 @@ import { withAuth } from '../auth/AuthContext';
 import { PageHeader } from '../components/AppShell';
 
 interface Counters {
-  accounts: number;
   users: number;
   groups: number;
   serviceAccounts: number;
@@ -14,7 +13,6 @@ interface Counters {
 }
 
 const COUNTERS: { key: keyof Counters; label: string; to: string }[] = [
-  { key: 'accounts', label: 'Accounts', to: '/accounts' },
   { key: 'users', label: 'Users', to: '/users' },
   { key: 'groups', label: 'Groups', to: '/groups' },
   { key: 'serviceAccounts', label: 'Service Accounts', to: '/service-accounts' },
@@ -23,7 +21,6 @@ const COUNTERS: { key: keyof Counters; label: string; to: string }[] = [
 ];
 
 const EMPTY: Counters = {
-  accounts: 0,
   users: 0,
   groups: 0,
   serviceAccounts: 0,
@@ -42,7 +39,6 @@ export function OverviewPage() {
     // limit=1 page per resource carries the total.
     const counts = withAuth(async () =>
       Promise.all([
-        client.accounts.list({ limit: 1 }),
         client.users.list({ limit: 1 }),
         client.groups.list({ limit: 1 }),
         client.serviceAccounts.list({ limit: 1 }),
@@ -54,12 +50,11 @@ export function OverviewPage() {
       .then((results) => {
         if (cancelled) return;
         setCounters({
-          accounts: results[0]?.total ?? results[0]?.data.length ?? 0,
-          users: results[1]?.total ?? results[1]?.data.length ?? 0,
-          groups: results[2]?.total ?? results[2]?.data.length ?? 0,
-          serviceAccounts: results[3]?.total ?? results[3]?.data.length ?? 0,
-          roles: results[4]?.total ?? results[4]?.data.length ?? 0,
-          policies: results[5]?.total ?? results[5]?.data.length ?? 0,
+          users: results[0]?.total ?? results[0]?.data.length ?? 0,
+          groups: results[1]?.total ?? results[1]?.data.length ?? 0,
+          serviceAccounts: results[2]?.total ?? results[2]?.data.length ?? 0,
+          roles: results[3]?.total ?? results[3]?.data.length ?? 0,
+          policies: results[4]?.total ?? results[4]?.data.length ?? 0,
         });
         setLoaded(true);
       })

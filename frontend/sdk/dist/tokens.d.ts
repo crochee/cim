@@ -1,5 +1,5 @@
 import type { Http } from './http.js';
-import type { DiscoveryDocument, TokenResponse } from './types.js';
+import type { DiscoveryDocument, TokenResponse, UserInfo } from './types.js';
 export interface ClientCredentials {
     client_id: string;
     client_secret: string;
@@ -62,5 +62,5 @@ export declare class TokenEndpoint {
 export declare class UserInfoEndpoint {
     private readonly http;
     constructor(http: Http);
-    claims(): Promise<Record<string, unknown>>;
+    claims(): Promise<UserInfo>;
 }

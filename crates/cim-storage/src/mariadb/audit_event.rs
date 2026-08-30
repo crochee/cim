@@ -6,7 +6,7 @@ use cim_slo::{errors, Result};
 
 use crate::{
     audit_event::{AuditEvent, ListParams},
-    Interface, List,
+    encode_cursor, Interface, List,
 };
 
 #[derive(Clone, Debug)]
@@ -147,18 +147,14 @@ impl Interface for AuditEventImpl {
             output.total = result.try_get("count").map_err(errors::any)?;
         }
 
-        // 查询列表: pagination.convert appends ORDER BY/LIMIT/OFFSET to
-        // wheres; recombine with the predicate captured above.
+        // 查询列表: pagination.convert appends the keyset predicate,
+        // ORDER BY and LIMIT to the tail; recombine with the predicate
+        // captured above (the audit table has no soft-delete column).
         let mut tail = String::new();
-        opts.pagination.convert(&mut tail);
-        let full_clause = match (where_clause.is_empty(), tail.is_empty()) {
-            (true, true) => String::new(),
-            (true, false) => tail,
-            (false, _) => format!("{where_clause} {tail}"),
-        };
+        opts.pagination.convert(&mut tail)?;
+        let full_clause = build_full_clause(&where_clause, &tail);
 
         output.limit = opts.pagination.limit;
-        output.offset = opts.pagination.offset;
 
         let rows = sqlx::query(sqlx::AssertSqlSafe( format!(
                 r#"SELECT `id`,`account_id`,`category`,`action`,`subject`,`ip`,`detail`,`created_at`
@@ -188,6 +184,17 @@ impl Interface for AuditEventImpl {
                     .map(|v| RawValue::from_string(v).unwrap()),
                 created_at: row.try_get("created_at").map_err(errors::any)?,
             });
+        }
+
+        // Keyset page boundary: the query fetched limit+1 rows; when a
+        // surplus row exists another page follows, pinned by the id of
+        // the last row actually returned.
+        if output.limit > 0 && rows.len() > output.limit as usize {
+            output.next_cursor = output
+                .data
+                .get(output.limit as usize - 1)
+                .map(|entity| encode_cursor(&entity.id));
+            output.data.truncate(output.limit as usize);
         }
 
         Ok(())
@@ -226,4 +233,65 @@ fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Recombine the WHERE predicate with the pagination tail into the SQL
+/// clause between `FROM \`audit_event\`` and the terminating `;`.
+///
+/// `where_clause` is the `WHERE …` form of the combine_param output
+/// (empty when the audit table had no filters), `tail` is what
+/// `Pagination::convert` appended: a keyset predicate (cursor given),
+/// bare `ORDER BY … LIMIT …` (no cursor), or nothing (limit 0). A
+/// `WHERE` keyword is only valid when the tail actually carries a
+/// predicate — prefixing it onto a bare ORDER BY/LIMIT tail yields
+/// `WHERE  ORDER BY …`, a MariaDB 1064.
+fn build_full_clause(where_clause: &str, tail: &str) -> String {
+    if !where_clause.is_empty() {
+        return format!("{where_clause} {tail}");
+    }
+    if tail.is_empty() {
+        return String::new();
+    }
+    if tail.trim_start().starts_with("ORDER BY") {
+        tail.to_owned()
+    } else {
+        format!("WHERE {tail}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_full_clause;
+
+    #[test]
+    fn empty_filter_no_cursor_emits_bare_order_by() {
+        assert_eq!(
+            build_full_clause("", " ORDER BY `id` desc LIMIT 21"),
+            " ORDER BY `id` desc LIMIT 21"
+        );
+    }
+
+    #[test]
+    fn empty_filter_with_cursor_prepends_where() {
+        assert_eq!(
+            build_full_clause("", " `id` < 123 ORDER BY `id` desc LIMIT 21"),
+            "WHERE  `id` < 123 ORDER BY `id` desc LIMIT 21"
+        );
+    }
+
+    #[test]
+    fn predicate_with_tail_keeps_where() {
+        assert_eq!(
+            build_full_clause(
+                "WHERE `category` = 'login'",
+                " AND `id` < 123 ORDER BY `id` desc LIMIT 21"
+            ),
+            "WHERE `category` = 'login'  AND `id` < 123 ORDER BY `id` desc LIMIT 21"
+        );
+    }
+
+    #[test]
+    fn all_empty_emits_nothing() {
+        assert_eq!(build_full_clause("", ""), "");
+    }
 }

@@ -20,7 +20,7 @@ export function SessionsPage() {
 
 function LoginSessions() {
   const list = useResourceList<RefreshTokenSession>(
-    () => client.refreshTokens.list({ limit: 200 }),
+    (params) => client.refreshTokens.list(params),
     'refresh-tokens',
     (row, query) =>
       row.sub.includes(query) || row.client_id.includes(query) || row.id.includes(query),
@@ -89,6 +89,18 @@ function LoginSessions() {
       emptyTitle="No login sessions"
       emptyDescription="Password or authorization-code logins appear here with their refresh tokens."
       onRetry={list.refresh}
+      pagination={{
+        total: list.total,
+        page: list.page,
+        pageSize: list.pageSize,
+        order: list.order,
+        hasPrev: list.hasPrev,
+        hasNext: list.hasNext,
+        onPrev: list.goPrev,
+        onNext: list.goNext,
+        onPageSizeChange: list.setPageSize,
+        onOrderChange: list.toggleOrder,
+      }}
     />
   );
 }

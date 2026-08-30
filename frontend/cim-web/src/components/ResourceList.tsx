@@ -1,9 +1,25 @@
 import type { ReactNode } from 'react';
+import { PAGE_SIZE_OPTIONS } from '../hooks/useResourceList';
 
 export interface Column<T> {
   header: string;
   /** Cell renderer; defaults to a plain text cell. */
   cell: (row: T) => ReactNode;
+}
+
+/** Cursor-pagination state, wired from `useResourceList`. */
+export interface PaginationProps {
+  total: number | undefined;
+  /** 1-based index of the currently loaded page. */
+  page: number;
+  pageSize: number;
+  order: 'asc' | 'desc';
+  hasPrev: boolean;
+  hasNext: boolean;
+  onPrev: () => void;
+  onNext: () => void;
+  onPageSizeChange: (size: number) => void;
+  onOrderChange: () => void;
 }
 
 export interface ResourceListProps<T> {
@@ -21,9 +37,11 @@ export interface ResourceListProps<T> {
   emptyTitle: string;
   emptyDescription: string;
   onRetry?: () => void;
+  /** Shows the pager when the server reports a non-empty collection. */
+  pagination?: PaginationProps;
 }
 
-/** Shared list scaffold: toolbar, table, skeleton, empty and error states. */
+/** Shared list scaffold: toolbar, table, pager, skeleton, empty and error states. */
 export function ResourceList<T>(props: ResourceListProps<T>) {
   const {
     title,
@@ -38,10 +56,11 @@ export function ResourceList<T>(props: ResourceListProps<T>) {
     emptyTitle,
     emptyDescription,
     onRetry,
+    pagination,
   } = props;
 
   return (
-    <div>
+    <div className="cim-resource-list">
       <div className="cim-page__header">
         <div>
           <h1 className="cim-page__title">{title}</h1>
@@ -119,6 +138,71 @@ export function ResourceList<T>(props: ResourceListProps<T>) {
           </table>
         </div>
       ) : null}
+
+      {pagination !== undefined &&
+        pagination.total !== undefined &&
+        pagination.total > 0 && (
+          <div className="cim-pagination">
+            <span className="cim-pagination__info">
+              {(() => {
+                // Cursor pages have no page count; the range is
+                // inferred from the visited-page index and total.
+                const first =
+                  (pagination.page - 1) * pagination.pageSize + 1;
+                const clampedFirst =
+                  first > pagination.total ? pagination.total : first;
+                const last = Math.min(
+                  pagination.page * pagination.pageSize,
+                  pagination.total,
+                );
+                return `${clampedFirst}–${last} of ${pagination.total}`;
+              })()}
+            </span>
+            <div className="cim-pagination__controls">
+              <button
+                type="button"
+                className="cim-pagination__button"
+                disabled={!pagination.hasPrev}
+                onClick={pagination.onPrev}
+                aria-label="Previous page"
+              >
+                ‹
+              </button>
+              <button
+                type="button"
+                className="cim-pagination__button"
+                disabled={!pagination.hasNext}
+                onClick={pagination.onNext}
+                aria-label="Next page"
+              >
+                ›
+              </button>
+              <button
+                type="button"
+                className="cim-pagination__button"
+                onClick={pagination.onOrderChange}
+                aria-pressed={pagination.order === 'asc'}
+                title={`Sorted by id ${pagination.order === 'desc' ? 'descending' : 'ascending'}`}
+              >
+                {pagination.order === 'desc' ? 'Newest first ↓' : 'Oldest first ↑'}
+              </button>
+              <label className="cim-pagination__size">
+                <span className="cim-pagination__size-label">Rows per page</span>
+                <select
+                  aria-label="Rows per page"
+                  value={pagination.pageSize}
+                  onChange={(event) => pagination.onPageSizeChange(Number(event.target.value))}
+                >
+                  {PAGE_SIZE_OPTIONS.map((size) => (
+                    <option key={size} value={size}>
+                      {size}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </div>
+        )}
     </div>
   );
 }

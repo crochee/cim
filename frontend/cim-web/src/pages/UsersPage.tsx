@@ -15,7 +15,7 @@ const PASSWORD_HINT = 'Starts with a letter; ≥14 chars of [A-Za-z0-9_#@$]';
 
 export function UsersPage() {
   const list = useResourceList<User>(
-    () => client.users.list({ limit: 200 }),
+    (params) => client.users.list(params),
     'users',
     (row, query) =>
       row.id.includes(query) ||
@@ -25,7 +25,7 @@ export function UsersPage() {
   );
   const toast = useToast();
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ desc: '', email: '', password: '', accountId: '' });
+  const [form, setForm] = useState({ desc: '', email: '', password: '' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const [pending, setPending] = useState<Record<string, boolean>>({});
@@ -39,13 +39,12 @@ export function UsersPage() {
         client.users.create({
           desc: form.desc.trim(),
           ...(form.email.trim() !== '' ? { email: form.email.trim() } : {}),
-          ...(form.accountId.trim() !== '' ? { account_id: form.accountId.trim() } : {}),
           password: form.password,
         }),
       );
       toast.push('success', `User ${created.id} created.`);
       setOpen(false);
-      setForm({ desc: '', email: '', password: '', accountId: '' });
+      setForm({ desc: '', email: '', password: '' });
       list.refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -117,6 +116,18 @@ export function UsersPage() {
       emptyTitle="No users"
       emptyDescription="Create a user, or bootstrap the platform by creating the first one without signing in."
       onRetry={list.refresh}
+      pagination={{
+        total: list.total,
+        page: list.page,
+        pageSize: list.pageSize,
+        order: list.order,
+        hasPrev: list.hasPrev,
+        hasNext: list.hasNext,
+        onPrev: list.goPrev,
+        onNext: list.goNext,
+        onPageSizeChange: list.setPageSize,
+        onOrderChange: list.toggleOrder,
+      }}
     />
 
     <Modal
@@ -149,25 +160,15 @@ export function UsersPage() {
             required
           />
         </label>
-        <div className="cim-form__row">
-          <label className="cim-form__label">
-            Email
-            <input
-              type="email"
-              value={form.email}
-              onChange={(event) => setForm({ ...form, email: event.target.value })}
-              placeholder="optional"
-            />
-          </label>
-          <label className="cim-form__label">
-            Account id
-            <input
-              value={form.accountId}
-              onChange={(event) => setForm({ ...form, accountId: event.target.value })}
-              placeholder="defaults to caller's account"
-            />
-          </label>
-        </div>
+        <label className="cim-form__label">
+          Email
+          <input
+            type="email"
+            value={form.email}
+            onChange={(event) => setForm({ ...form, email: event.target.value })}
+            placeholder="optional"
+          />
+        </label>
         <label className="cim-form__label">
           Password
           <input

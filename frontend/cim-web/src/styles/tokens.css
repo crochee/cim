@@ -64,6 +64,13 @@
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
   --shadow-md: 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
   --shadow-lg: 0 4px 12px rgba(0, 0, 0, 0.06);
+  --glow-primary: 0 0 0 1px rgba(37, 99, 235, 0.08), 0 4px 18px rgba(37, 99, 235, 0.14);
+  --glow-cyan: 0 4px 20px rgba(8, 145, 178, 0.18);
+
+  /* ---- Gradients (tech accents) ---- */
+  --gradient-brand: linear-gradient(120deg, #2563eb 0%, #0891b2 55%, #7c3aed 100%);
+  --gradient-primary: linear-gradient(120deg, #2563eb 0%, #1d4ed8 100%);
+  --gradient-soft: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(250, 250, 250, 0.6) 100%);
 
   /* ---- Typography ---- */
   --font-sans:

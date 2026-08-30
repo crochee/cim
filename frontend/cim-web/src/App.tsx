@@ -8,10 +8,6 @@ import { AuthSplash } from './components/AuthSplash';
 import { CallbackPage } from './pages/CallbackPage';
 import { redirectToLogin } from './auth/oidc';
 
-const AccountsPage = lazy(() => import('./pages/AccountsPage').then((m) => ({ default: m.AccountsPage })));
-const AccountDetailPage = lazy(() =>
-  import('./pages/AccountsPage').then((m) => ({ default: m.AccountDetailPage })),
-);
 const UsersPage = lazy(() => import('./pages/UsersPage').then((m) => ({ default: m.UsersPage })));
 const UserDetailPage = lazy(() => import('./pages/UsersPage').then((m) => ({ default: m.UserDetailPage })));
 const GroupsPage = lazy(() => import('./pages/GroupsPage').then((m) => ({ default: m.GroupsPage })));
@@ -86,8 +82,6 @@ export default function App() {
               }
             >
               <Route path="/overview" element={<OverviewPage />} />
-              <Route path="/accounts" element={<AccountsPage />} />
-              <Route path="/accounts/:id" element={<AccountDetailPage />} />
               <Route path="/users" element={<UsersPage />} />
               <Route path="/users/:id" element={<UserDetailPage />} />
               <Route path="/groups" element={<GroupsPage />} />

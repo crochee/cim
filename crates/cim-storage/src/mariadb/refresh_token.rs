@@ -4,8 +4,8 @@ use sqlx::{types::Json, MySqlPool, Row};
 use cim_slo::{errors, Result};
 
 use crate::{
-    refresh_token::ListParams, refresh_token::RefreshToken, Claim, Interface,
-    List,
+    encode_cursor, refresh_token::ListParams, refresh_token::RefreshToken,
+    Claim, Interface, List,
 };
 #[derive(Clone, Debug)]
 pub struct RefreshTokenImpl {
@@ -234,9 +234,8 @@ impl Interface for RefreshTokenImpl {
             output.total = result.try_get("count").map_err(errors::any)?;
         }
 
-        opts.pagination.convert(&mut wheres);
+        opts.pagination.convert(&mut wheres)?;
         output.limit = opts.pagination.limit;
-        output.offset = opts.pagination.offset;
 
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT `id`,`client_id`,`scopes`,`nonce`,`token`,`obsolete_token`,
@@ -279,6 +278,18 @@ impl Interface for RefreshTokenImpl {
                 revoked_at: row.try_get("revoked_at").map_err(errors::any)?,
             });
         }
+
+        // Keyset page boundary: the query fetched limit+1 rows; when a
+        // surplus row exists another page follows, pinned by the id of
+        // the last row actually returned.
+        if output.limit > 0 && rows.len() > output.limit as usize {
+            output.next_cursor = output
+                .data
+                .get(output.limit as usize - 1)
+                .map(|entity| encode_cursor(&entity.id));
+            output.data.truncate(output.limit as usize);
+        }
+
         Ok(())
     }
 }

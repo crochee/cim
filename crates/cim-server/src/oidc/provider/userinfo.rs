@@ -66,7 +66,7 @@ async fn group_ids_for_user(
 ) -> Result<Vec<String>> {
     const PAGE: u64 = 100;
     let mut groups = Vec::new();
-    let mut offset = 0u64;
+    let mut cursor = None;
     loop {
         let mut list = List::default();
         app.store
@@ -79,7 +79,7 @@ async fn group_ids_for_user(
                     account_id: None,
                     pagination: Pagination {
                         limit: PAGE,
-                        offset,
+                        cursor,
                         count_disable: true,
                         ..Default::default()
                     },
@@ -90,10 +90,10 @@ async fn group_ids_for_user(
         for row in &list.data {
             groups.push(row.group_id.clone());
         }
-        if (list.data.len() as u64) < PAGE {
-            break;
+        match list.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => break,
         }
-        offset += PAGE;
     }
     Ok(groups)
 }

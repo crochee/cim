@@ -12,9 +12,9 @@ import type { AuditEvent, OidcProvider, Statement } from '@cim/sdk';
 export function AuditPage() {
   const [category, setCategory] = useState('');
   const list = useResourceList<AuditEvent>(
-    () =>
+    (params) =>
       client.auditEvents.list({
-        limit: 200,
+        ...params,
         ...(category !== '' ? { category } : {}),
       }),
     `audit-${category}`,
@@ -78,6 +78,18 @@ export function AuditPage() {
       emptyTitle="No audit events"
       emptyDescription="Authentication and authorization events will appear here."
       onRetry={list.refresh}
+      pagination={{
+        total: list.total,
+        page: list.page,
+        pageSize: list.pageSize,
+        order: list.order,
+        hasPrev: list.hasPrev,
+        hasNext: list.hasNext,
+        onPrev: list.goPrev,
+        onNext: list.goNext,
+        onPageSizeChange: list.setPageSize,
+        onOrderChange: list.toggleOrder,
+      }}
     />
     </>
   );
@@ -85,7 +97,7 @@ export function AuditPage() {
 
 export function ProvidersPage() {
   const list = useResourceList<OidcProvider>(
-    () => client.oidcProviders.list({ limit: 200 }),
+    (params) => client.oidcProviders.list(params),
     'oidc-providers',
     (row, query) => row.name.toLowerCase().includes(query) || row.issuer.toLowerCase().includes(query),
   );
@@ -173,6 +185,18 @@ export function ProvidersPage() {
       emptyTitle="No providers"
       emptyDescription="Trust an external OIDC IdP so external workloads can exchange its JWTs for cim sessions."
       onRetry={list.refresh}
+      pagination={{
+        total: list.total,
+        page: list.page,
+        pageSize: list.pageSize,
+        order: list.order,
+        hasPrev: list.hasPrev,
+        hasNext: list.hasNext,
+        onPrev: list.goPrev,
+        onNext: list.goNext,
+        onPageSizeChange: list.setPageSize,
+        onOrderChange: list.toggleOrder,
+      }}
     />
 
     <Modal

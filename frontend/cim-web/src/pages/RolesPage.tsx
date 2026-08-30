@@ -9,10 +9,11 @@ import { useToast } from '../components/Toast';
 import { SearchBox } from '../components/SearchBox';
 import { dangerButton, primaryButton, secondaryButton } from '../components/buttons';
 import type { Role, RoleAssignment, RolePolicyBinding } from '@cim/sdk';
+import { ScopePill } from '../components/ScopePill';
 
 export function RolesPage() {
   const list = useResourceList<Role>(
-    () => client.roles.list({ limit: 200 }),
+    (params) => client.roles.list(params),
     'roles',
     (row, query) =>
       row.name.toLowerCase().includes(query) ||
@@ -63,7 +64,7 @@ export function RolesPage() {
         },
         { header: 'Name', cell: (row) => <span className="cim-table__name">{row.name}</span> },
         { header: 'Description', cell: (row) => <span className="cim-table__desc">{row.desc}</span> },
-        { header: 'Account', cell: (row) => <span className="cim-table__id">{row.account_id}</span> },
+        { header: 'Scope', cell: (row) => <ScopePill accountId={row.account_id} /> },
         {
           header: '',
           cell: (row) => (
@@ -114,6 +115,18 @@ export function RolesPage() {
       emptyTitle="No roles"
       emptyDescription="Create roles like reader or deployer, then attach policies to them."
       onRetry={list.refresh}
+      pagination={{
+        total: list.total,
+        page: list.page,
+        pageSize: list.pageSize,
+        order: list.order,
+        hasPrev: list.hasPrev,
+        hasNext: list.hasNext,
+        onPrev: list.goPrev,
+        onNext: list.goNext,
+        onPageSizeChange: list.setPageSize,
+        onOrderChange: list.toggleOrder,
+      }}
     />
 
     <Modal
@@ -225,8 +238,10 @@ export function RoleDetailPage() {
           <dd>{role.name}</dd>
           <dt>Description</dt>
           <dd>{role.desc}</dd>
-          <dt>Account</dt>
-          <dd className="cim-table__id">{role.account_id}</dd>
+          <dt>Scope</dt>
+          <dd>
+            <ScopePill accountId={role.account_id} />
+          </dd>
           <dt>Created</dt>
           <dd className="cim-table__time">{role.created_at}</dd>
           <dt>Updated</dt>

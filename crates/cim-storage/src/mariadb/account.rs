@@ -5,7 +5,7 @@ use cim_slo::{errors, Result};
 
 use crate::{
     account::{Account, ListParams},
-    Interface, List,
+    encode_cursor, Interface, List,
 };
 
 #[derive(Clone, Debug)]
@@ -204,10 +204,9 @@ impl Interface for AccountImpl {
         }
 
         // 查询列表
-        opts.pagination.convert(&mut wheres);
+        opts.pagination.convert(&mut wheres)?;
 
         output.limit = opts.pagination.limit;
-        output.offset = opts.pagination.offset;
 
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT `id`,`name`,`desc`,`created_at`,`updated_at`
@@ -229,6 +228,17 @@ impl Interface for AccountImpl {
                 created_at: row.try_get("created_at").map_err(errors::any)?,
                 updated_at: row.try_get("updated_at").map_err(errors::any)?,
             });
+        }
+
+        // Keyset page boundary: the query fetched limit+1 rows; when a
+        // surplus row exists another page follows, pinned by the id of
+        // the last row actually returned.
+        if output.limit > 0 && rows.len() > output.limit as usize {
+            output.next_cursor = output
+                .data
+                .get(output.limit as usize - 1)
+                .map(|entity| encode_cursor(&entity.id));
+            output.data.truncate(output.limit as usize);
         }
 
         Ok(())

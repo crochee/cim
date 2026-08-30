@@ -74,11 +74,15 @@ pub struct ClaimOpts {
 pub struct Pagination {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<u64>,
+    /// Opaque keyset cursor taken from a previous page's
+    /// `next_cursor`; omit for the first page.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub offset: Option<u64>,
-    /// e.g. `created_at desc`. Server-validated.
+    pub cursor: Option<String>,
+    /// Sort direction for the first page: `asc` or `desc` (default
+    /// `desc`). The direction is embedded into the returned cursor and
+    /// must stay stable across pages.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub order_by: Option<String>,
+    pub order: Option<String>,
 }
 
 /// List envelope returned by every collection GET.
@@ -86,9 +90,11 @@ pub struct Pagination {
 pub struct ListResult<T> {
     pub data: Vec<T>,
     pub limit: u64,
-    pub offset: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
+    /// Opaque keyset cursor for the next page; absent on the last page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 /// Create response: always an id, credentials only where returned.

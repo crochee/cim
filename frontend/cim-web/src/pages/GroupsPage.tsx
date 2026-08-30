@@ -12,7 +12,7 @@ import type { Group, GroupUser, User } from '@cim/sdk';
 
 export function GroupsPage() {
   const list = useResourceList<Group>(
-    () => client.groups.list({ limit: 200 }),
+    (params) => client.groups.list(params),
     'groups',
     (row, query) =>
       row.name.toLowerCase().includes(query) ||
@@ -103,6 +103,18 @@ export function GroupsPage() {
       emptyTitle="No groups"
       emptyDescription="Groups let you assign a role to many users at once."
       onRetry={list.refresh}
+      pagination={{
+        total: list.total,
+        page: list.page,
+        pageSize: list.pageSize,
+        order: list.order,
+        hasPrev: list.hasPrev,
+        hasNext: list.hasNext,
+        onPrev: list.goPrev,
+        onNext: list.goNext,
+        onPageSizeChange: list.setPageSize,
+        onOrderChange: list.toggleOrder,
+      }}
     />
 
     <Modal

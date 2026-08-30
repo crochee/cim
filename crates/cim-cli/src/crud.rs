@@ -128,8 +128,11 @@ macro_rules! crud {
                     if let Some(limit) = matches.get_one::<u64>("limit") {
                         params.pagination.limit = Some(*limit);
                     }
-                    if let Some(offset) = matches.get_one::<u64>("offset") {
-                        params.pagination.offset = Some(*offset);
+                    if let Some(cursor) = matches.get_one::<String>("cursor") {
+                        params.pagination.cursor = Some(cursor.clone());
+                    }
+                    if let Some(order) = matches.get_one::<String>("order") {
+                        params.pagination.order = Some(order.clone());
                     }
                     apply_filters(matches, &mut params)?;
                     let list = client

@@ -169,9 +169,15 @@ fn list_command() -> Command {
                 .value_parser(clap::value_parser!(u64)),
         )
         .arg(
-            Arg::new("offset")
-                .long("offset")
-                .value_parser(clap::value_parser!(u64)),
+            Arg::new("cursor")
+                .long("cursor")
+                .help("Opaque cursor from a previous page's next_cursor (omit for the first page)"),
+        )
+        .arg(
+            Arg::new("order")
+                .long("order")
+                .value_parser(["asc", "desc"])
+                .help("Sort direction: asc or desc (default desc)"),
         )
         .arg(
             Arg::new("filter")
@@ -256,8 +262,11 @@ async fn dispatch_command(
             if let Some(limit) = sub.get_one::<u64>("limit") {
                 params.pagination.limit = Some(*limit);
             }
-            if let Some(offset) = sub.get_one::<u64>("offset") {
-                params.pagination.offset = Some(*offset);
+            if let Some(cursor) = sub.get_one::<String>("cursor") {
+                params.pagination.cursor = Some(cursor.clone());
+            }
+            if let Some(order) = sub.get_one::<String>("order") {
+                params.pagination.order = Some(order.clone());
             }
             if let Some(filters) = sub.get_many::<String>("filter") {
                 for filter in filters {

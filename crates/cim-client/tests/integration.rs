@@ -59,7 +59,6 @@ async fn spawn_mock_with_capture(
                     "updated_at": "2026-01-01T00:00:00"
                 }],
                 "limit": 20,
-                "offset": 0,
                 "total": 1
             }))
             .into_response()

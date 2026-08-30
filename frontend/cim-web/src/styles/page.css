@@ -2,6 +2,12 @@
 
 /* ---- App shell ---- */
 
+body {
+  /* Subtle tech grid: faint dot lattice over the shell. */
+  background-image: radial-gradient(rgba(37, 99, 235, 0.045) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
 .cim-app {
   display: flex;
   height: 100%;
@@ -11,7 +17,9 @@
 .cim-sidebar {
   width: var(--sidebar-width);
   flex-shrink: 0;
-  background: var(--bg-secondary);
+  background: var(--gradient-soft);
+  -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  backdrop-filter: blur(14px) saturate(1.4);
   border-right: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
@@ -29,6 +37,10 @@
   font-size: var(--fs-md);
   font-weight: var(--fw-bold);
   letter-spacing: -0.01em;
+  background: var(--gradient-brand);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 .cim-sidebar__brand-tag {
@@ -63,7 +75,8 @@
   color: var(--text-secondary);
   font-weight: var(--fw-medium);
   font-size: var(--fs-base);
-  transition: background var(--transition-fast), color var(--transition-fast);
+  transition: background var(--transition-fast), color var(--transition-fast),
+    border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
 .cim-sidebar__link:hover {
@@ -76,6 +89,7 @@
   background: var(--accent-primary-subtle);
   border-left-color: var(--accent-primary);
   color: var(--accent-primary);
+  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.06), var(--glow-primary);
 }
 
 .cim-sidebar__footer {
@@ -95,7 +109,9 @@
 .cim-header {
   height: var(--header-height);
   flex-shrink: 0;
-  background: var(--bg-secondary);
+  background: var(--gradient-soft);
+  -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  backdrop-filter: blur(14px) saturate(1.4);
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
@@ -132,6 +148,156 @@
 
 .cim-header__user-id {
   font-family: var(--font-mono);
+}
+
+/* ---- User menu (top-right account dropdown) ---- */
+
+.cim-user-menu {
+  position: relative;
+}
+
+.cim-user-menu__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: none;
+  font: inherit;
+  color: var(--text-secondary);
+  cursor: pointer;
+  max-width: 320px;
+}
+
+.cim-user-menu__trigger:hover,
+.cim-user-menu__trigger[aria-expanded='true'] {
+  border-color: var(--border-strong);
+  background: var(--bg-primary);
+}
+
+.cim-user-menu__trigger-name {
+  font-weight: var(--fw-medium);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cim-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--gradient-primary);
+  color: var(--text-inverse);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
+  user-select: none;
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.16), var(--glow-primary);
+}
+
+.cim-avatar--lg {
+  width: 40px;
+  height: 40px;
+  font-size: var(--fs-base);
+}
+
+.cim-user-menu__backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+}
+
+.cim-user-menu__panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 50;
+  min-width: 240px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  padding: var(--spacing-sm);
+  animation: cim-modal-rise 120ms ease;
+}
+
+.cim-user-menu__header {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  padding: 6px 8px;
+}
+
+.cim-user-menu__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.cim-user-menu__name {
+  font-weight: var(--fw-medium);
+  color: var(--text-primary);
+  font-size: var(--fs-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cim-user-menu__email {
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cim-user-menu__id {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cim-user-menu__divider {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: var(--spacing-sm) 0;
+}
+
+.cim-user-menu__item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: none;
+  font: inherit;
+  font-size: var(--fs-sm);
+  color: var(--text-primary);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.cim-user-menu__item:hover {
+  background: var(--bg-primary);
+}
+
+.cim-user-menu__item--danger {
+  color: var(--accent-red);
+}
+
+.cim-user-menu__item--danger:hover {
+  background: rgba(220, 38, 38, 0.07);
 }
 
 .cim-header__logout {
@@ -178,6 +344,24 @@
   outline-offset: 2px;
 }
 
+/* Inline-styled action buttons get a uniform hover/active response. */
+button {
+  transition: filter var(--transition-fast), box-shadow var(--transition-fast),
+    transform var(--transition-fast);
+}
+
+button:hover {
+  filter: brightness(1.06);
+}
+
+button:active {
+  filter: brightness(0.97);
+}
+
+button:disabled {
+  filter: none;
+}
+
 .cim-content {
   flex: 1;
   overflow-y: auto;
@@ -185,9 +369,31 @@
   max-width: 1200px;
   width: 100%;
   margin: 0 auto;
+  display: flex;
+  flex-direction: column;
 }
 
 /* ---- Page scaffold ---- */
+
+/* Pages that wrap ResourceList in their own container (e.g. tabbed
+   pages) must fill the flex column so the nested list can stretch and
+   pin its pager to the page bottom. The list is height-constrained
+   (min-height: 0): the table wrap inside it becomes the vertical
+   scroll container, so rows scroll inside the table instead of the
+   page. */
+.cim-page {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.cim-resource-list {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 
 .cim-page__header {
   display: flex;
@@ -202,6 +408,10 @@
   font-weight: var(--fw-semibold);
   letter-spacing: -0.02em;
   margin: 0;
+  background: var(--gradient-brand);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 .cim-page__subtitle {
@@ -242,11 +452,24 @@
 /* ---- Data table ---- */
 
 .cim-table-wrap {
-  background: var(--bg-secondary);
+  background: var(--gradient-soft);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-md);
   overflow: auto;
+  /* The wrap is the list's vertical scroll container: it fills the
+     remaining page height and rows scroll inside it (scrollbar on the
+     right, under the sticky header) instead of scrolling the page.
+     Horizontal overflow also scrolls here when columns are wider
+     than the page. */
+  flex: 1;
+  min-height: 0;
+}
+
+.cim-table-wrap table.cim-table {
+  min-width: 720px;
 }
 
 table.cim-table {
@@ -266,12 +489,20 @@ table.cim-table {
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-secondary);
   white-space: nowrap;
+  position: sticky;
+  top: 0;
+  z-index: 1;
 }
 
 .cim-table td {
   padding: 10px 14px;
   border-bottom: 1px solid var(--border-subtle);
   vertical-align: top;
+  transition: background var(--transition-fast);
+}
+
+.cim-table tbody tr:hover td {
+  background: rgba(37, 99, 235, 0.035);
 }
 
 .cim-table tr:last-child td {
@@ -312,6 +543,96 @@ table.cim-table {
 .cim-table__actions {
   text-align: right;
   white-space: nowrap;
+}
+
+/* ---- Pagination ---- */
+
+.cim-pagination {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-md);
+  flex-wrap: wrap;
+  padding: var(--spacing-sm) 2px;
+  /* Frosted footer bar: stays pinned to the viewport bottom while
+     the page scrolls; the translucent surface keeps rows sliding
+     underneath legible instead of piling on top. */
+  background: rgba(250, 250, 250, 0.82);
+  -webkit-backdrop-filter: blur(12px) saturate(1.3);
+  backdrop-filter: blur(12px) saturate(1.3);
+  border-top: 1px solid rgba(37, 99, 235, 0.1);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+
+.cim-pagination__info {
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}
+
+.cim-pagination__controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.cim-pagination__button {
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cim-pagination__button:hover:not(:disabled) {
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+}
+
+.cim-pagination__button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.cim-pagination__button--active {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: var(--text-inverse);
+}
+
+.cim-pagination__ellipsis {
+  color: var(--text-muted);
+  padding: 0 2px;
+}
+
+.cim-pagination__size {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: var(--spacing-sm);
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}
+
+.cim-pagination__size select {
+  font: inherit;
+  font-size: var(--fs-sm);
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
 }
 
 /* ---- Pills / badges ---- */
@@ -537,17 +858,24 @@ table.cim-table {
 
 .cim-stat-card {
   display: block;
-  background: var(--bg-secondary);
+  background: var(--gradient-soft);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
   padding: var(--spacing-md) var(--spacing-lg);
   color: inherit;
   text-decoration: none;
+  transition: transform var(--transition-base), box-shadow var(--transition-base),
+    border-color var(--transition-base);
 }
 
 .cim-stat-card:hover {
   border-color: rgba(37, 99, 235, 0.35);
+  box-shadow: var(--glow-primary);
+  transform: translateY(-2px);
+  text-decoration: none;
 }
 
 .cim-stat-card:focus-visible {
@@ -558,6 +886,10 @@ table.cim-table {
 .cim-stat-card__value {
   font-size: var(--fs-2xl, 28px);
   font-weight: var(--fw-semibold);
+  background: var(--gradient-brand);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 .cim-stat-card__label {
@@ -625,6 +957,75 @@ table.cim-table {
   margin: 0;
 }
 
+/* ---- Resource picker (combobox) ---- */
+
+.cim-resource-picker {
+  position: relative;
+}
+
+.cim-resource-picker > input {
+  font: inherit;
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  width: 100%;
+  transition: border-color var(--transition-fast);
+}
+
+.cim-resource-picker > input:focus {
+  border-color: var(--accent-primary);
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.cim-resource-picker__list {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  max-height: 220px;
+  overflow-y: auto;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+}
+
+.cim-resource-picker__option {
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-size: var(--fs-base);
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cim-resource-picker__option:hover,
+.cim-resource-picker__option--active {
+  background: var(--accent-primary-subtle);
+  color: var(--accent-primary);
+}
+
+.cim-resource-picker__empty {
+  padding: 6px 10px;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+}
+
+/* The modal body scrolls for long forms; while a picker is open the
+   dropdown must float over the footer instead of being clipped. */
+.cim-modal__body:has(.cim-resource-picker--open) {
+  overflow: visible;
+}
+
 .cim-link-button {
   border: none;
   background: none;
@@ -639,7 +1040,9 @@ table.cim-table {
 .cim-modal__backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(24, 24, 27, 0.4);
+  background: rgba(24, 24, 27, 0.32);
+  -webkit-backdrop-filter: blur(6px) saturate(1.2);
+  backdrop-filter: blur(6px) saturate(1.2);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -648,10 +1051,12 @@ table.cim-table {
 }
 
 .cim-modal__panel {
-  background: var(--bg-elevated);
+  background: var(--gradient-soft);
+  -webkit-backdrop-filter: blur(20px) saturate(1.4);
+  backdrop-filter: blur(20px) saturate(1.4);
   border-radius: var(--radius-lg);
-  border: 1px solid var(--border-subtle);
-  box-shadow: var(--shadow-lg);
+  border: 1px solid rgba(37, 99, 235, 0.16);
+  box-shadow: var(--glow-primary);
   width: 540px;
   max-width: 100%;
   max-height: 85vh;

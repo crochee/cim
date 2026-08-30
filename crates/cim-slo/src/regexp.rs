@@ -2,12 +2,12 @@ use regex::Regex;
 use validator::ValidationError;
 
 lazy_static::lazy_static! {
-    static ref ORDER_BY_REGEX: Regex = Regex::new(
-        r"^[a-z][a-z_]{0,30}[a-z](\s(asc|ASC|desc|DESC))?(,[a-z][a-z_]{0,30}[a-z](\s(asc|ASC|desc|DESC))?)*$",
-    ).unwrap();
-
     static ref PASSWORD_REGEX: Regex = Regex::new(
         r"^[a-zA-Z][a-zA-Z0-9_#@\$]{14,254}$",
+    ).unwrap();
+
+    static ref ORDER_REGEX: Regex = Regex::new(
+        r"^(?i:asc|desc)$",
     ).unwrap();
 }
 
@@ -19,9 +19,10 @@ pub fn check_password(password: &str) -> Result<(), ValidationError> {
     Err(ValidationError::new("invalid password"))
 }
 
-pub fn check_order_by(sort: &str) -> Result<(), ValidationError> {
-    if ORDER_BY_REGEX.is_match(sort) {
+/// Keyset pagination direction: `asc` or `desc` (case-insensitive).
+pub fn check_order(order: &str) -> Result<(), ValidationError> {
+    if ORDER_REGEX.is_match(order) {
         return Ok(());
     }
-    Err(ValidationError::new("invalid order by"))
+    Err(ValidationError::new("invalid order"))
 }

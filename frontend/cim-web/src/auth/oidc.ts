@@ -122,7 +122,10 @@ export function redirectToLogin(): void {
   });
 }
 
-/** Decode the id_token payload to label the signed-in user. */
+/** Decode the id_token payload to extract the numeric subject (the
+ * user id). The console resolves the full profile row through this id
+ * (`users.get(subject)`), so the session subject must be the `sub`
+ * claim — human labels are display-only and live on the user row. */
 export function subjectFromIdToken(idToken: string | undefined): string | undefined {
   if (idToken === undefined) return undefined;
   const payload = idToken.split('.')[1];
@@ -130,10 +133,12 @@ export function subjectFromIdToken(idToken: string | undefined): string | undefi
   try {
     const padded = payload.replace(/-/g, '+').replace(/_/g, '/');
     const json = JSON.parse(atob(padded + '='.repeat((4 - (padded.length % 4)) % 4)));
-    // The OP mints the full profile claim set; prefer the human
-    // labels before falling back to the numeric subject id.
+    // OIDC guarantees `sub`; fall back to the labels only when it is
+    // missing so an odd token still yields a usable identity string.
+    const sub = json.sub;
+    if (typeof sub === 'string' && sub.length > 0) return sub;
     const label = json.preferred_username ?? json.name ?? json.email;
-    return typeof label === 'string' && label.length > 0 ? label : (json.sub ?? undefined);
+    return typeof label === 'string' && label.length > 0 ? label : undefined;
   } catch {
     return undefined;
   }
