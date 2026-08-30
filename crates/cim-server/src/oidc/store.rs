@@ -124,6 +124,7 @@ impl OIDCStore for OIDCStoreImpl {
                 &oidc_provider::ListParams {
                     id: None,
                     name: None,
+                    visible_account_id: None,
                     pagination: Pagination {
                         count_disable: true,
                         limit: 1000,
@@ -207,5 +208,81 @@ impl OIDCStore for OIDCStoreImpl {
             .refresh
             .rotate_cas(rt, expected_token)
             .await
+    }
+}
+
+/// Shared mock doubles for the OIDC tree's tests. The grant and OP
+/// tests used to hand-roll the same [`mockall`] blocks (and, in one
+/// case, a manual delegating trait impl) in three files — a trait
+/// change had to be mirrored everywhere. These are the single copies;
+/// every test substitutes them.
+#[cfg(test)]
+pub(crate) mod test_util {
+    use async_trait::async_trait;
+    use mockall::mock;
+
+    use cim_slo::Result as SloResult;
+    use cim_storage::{
+        authcode, authrequest, oidc_provider, refresh_token, Interface, List,
+    };
+
+    use crate::oidc::authorize::issue::Token;
+    use crate::oidc::authorize::Claims;
+    use crate::oidc::store::OIDCStore;
+
+    mock! {
+        pub OidcStore {}
+        #[async_trait]
+        impl OIDCStore for OidcStore {
+            async fn self_provider(&self) -> SloResult<oidc_provider::OidcProvider>;
+            async fn self_provider_id(&self) -> SloResult<String>;
+            async fn list_providers(&self) -> SloResult<Vec<oidc_provider::OidcProvider>>;
+            async fn get_auth_request_by_state(&self, state: &str) -> SloResult<authrequest::AuthRequest>;
+            async fn put_auth_request(&self, req: &authrequest::AuthRequest) -> SloResult<()>;
+            async fn delete_auth_request(&self, req: &authrequest::AuthRequest) -> SloResult<()>;
+            async fn get_auth_code(&self, id: &str) -> SloResult<authcode::AuthCode>;
+            async fn put_auth_code(&self, code: &authcode::AuthCode) -> SloResult<()>;
+            async fn consume_auth_code(&self, id: &str) -> SloResult<bool>;
+            async fn get_refresh(&self, id: &str) -> SloResult<refresh_token::RefreshToken>;
+            async fn put_refresh(&self, rt: &refresh_token::RefreshToken) -> SloResult<()>;
+            async fn revoke_refresh(&self, id: &str) -> SloResult<()>;
+            async fn rotate_refresh(&self, rt: &refresh_token::RefreshToken, expected_token: &str) -> SloResult<bool>;
+        }
+    }
+
+    mock! {
+        pub TokenCreator {}
+        #[async_trait]
+        impl Token for TokenCreator {
+            async fn token(&self, claims: &Claims) -> SloResult<(String, i64)>;
+            async fn token_with_ttl(&self, claims: &Claims, ttl_sec: i64) -> SloResult<(String, i64)>;
+        }
+    }
+
+    /// Inert refresh store for grants that only touch the refresh
+    /// path on `offline_access` — the code-grant tests exercise the
+    /// non-offline leg, so the store bound is satisfied by a no-op
+    /// double.
+    pub struct DummyRefresh;
+    #[async_trait]
+    impl Interface for DummyRefresh {
+        type T = refresh_token::RefreshToken;
+        type L = ();
+        async fn put(&self, _input: &Self::T) -> SloResult<()> {
+            Ok(())
+        }
+        async fn delete(&self, _input: &Self::T) -> SloResult<()> {
+            Ok(())
+        }
+        async fn get(&self, _output: &mut Self::T) -> SloResult<()> {
+            Ok(())
+        }
+        async fn list(
+            &self,
+            _opts: &Self::L,
+            _output: &mut List<Self::T>,
+        ) -> SloResult<()> {
+            Ok(())
+        }
     }
 }

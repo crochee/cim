@@ -119,6 +119,17 @@ pub fn cli() -> Command {
                                 .value_name("JWT")
                                 .help("The external IdP JWT; omit to read from stdin"),
                         ),
+                )
+                .subcommand(
+                    Command::new("assume-role")
+                        .about("RFC 8693 cross-account role assumption (token exchange on /token)")
+                        .arg(
+                            Arg::new("role")
+                                .long("role")
+                                .value_name("ROLE_ID")
+                                .required(true)
+                                .help("The target role id; its policy must Allow sts:AssumeRole"),
+                        ),
                 ),
         )
         .subcommand(
@@ -211,7 +222,8 @@ async fn run_async(matches: &clap::ArgMatches) -> Result<()> {
         }
         _ => {
             let (client, session, mut config) = connected_client().await?;
-            let result = dispatch_command(&client, command, matches).await;
+            let result =
+                dispatch_command(&client, &session, command, matches).await;
             // Persist the (possibly refreshed) session so the next run
             // does not replay a rotated refresh token.
             if let Some(state) = session.state_snapshot().await {
@@ -225,6 +237,7 @@ async fn run_async(matches: &clap::ArgMatches) -> Result<()> {
 
 async fn dispatch_command(
     client: &CimClient,
+    session: &Arc<SessionManager>,
     command: &str,
     matches: &clap::ArgMatches,
 ) -> Result<()> {
@@ -343,6 +356,23 @@ async fn dispatch_command(
                     let response = client
                         .tokens()
                         .jwt_bearer(&assertion)
+                        .await
+                        .map_err(|err| anyhow::anyhow!("{err}"))?;
+                    output::print_json(&serde_json::to_value(&response)?);
+                    Ok(())
+                }
+                "assume-role" => {
+                    let assume = sub.subcommand_matches("assume-role").unwrap();
+                    let state = session
+                        .state_snapshot()
+                        .await
+                        .context("no active session: log in first")?;
+                    let response = client
+                        .tokens()
+                        .token_exchange(
+                            &state.access_token,
+                            assume.get_one::<String>("role").unwrap(),
+                        )
                         .await
                         .map_err(|err| anyhow::anyhow!("{err}"))?;
                     output::print_json(&serde_json::to_value(&response)?);

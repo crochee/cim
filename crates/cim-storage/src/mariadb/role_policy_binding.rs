@@ -55,12 +55,15 @@ impl Interface for RolePolicyBindingImpl {
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
         // 单一 SQL 执行：account_id 由 `role` 权威派生（list 查询无需
-        // join `role` 即可租户隔离），不再单独预查。SELECT 未命中任何
-        // 行时 REPLACE 不影响任何行，据此还原 "role not found"。
+        // join `role` 即可租户隔离），不再单独预查。平台级 role 的
+        // account_id 为 NULL，COALESCE 为 0 = 平台级绑定归属（与
+        // `oidc_provider::rebind` 同一约定），避免 NOT NULL 约束击穿。
+        // SELECT 未命中任何行时 REPLACE 不影响任何行，据此还原
+        // "role not found"。
         let result = sqlx::query(
             r#"REPLACE INTO `role_policy_binding`
                 (`id`,`account_id`,`role_id`,`policy_id`,`condition`)
-                SELECT ?, r.`account_id`, ?, ?, ?
+                SELECT ?, COALESCE(r.`account_id`, 0), ?, ?, ?
                 FROM `role` r
                 WHERE r.`id` = ? AND r.`deleted` = 0;"#,
         )

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::extract::{FromRef, FromRequestParts, OriginalUri};
 use axum_extra::{
@@ -13,6 +13,7 @@ use cim_storage::{user::User, Interface};
 
 use crate::{
     oidc::authorize::Claims,
+    oidc::store::OIDCStore,
     services::authorization,
     valid::{ClientIp, Host},
     AppState,
@@ -71,16 +72,18 @@ where
 
         let app = AppState::from_ref(state);
 
-        // Signature / alg / expiry check only. The API gate serves
-        // tokens from three mint paths with deliberately different
-        // `aud` claims (user authorization-code = self provider id,
-        // service-account client_credentials = account id, internal
-        // STS = none), so a single allowed audience set would reject
-        // two of the three. Identity and authorization resolve from
-        // the claims plus the store rows and PDP policies below.
+        // Every mint path stamps the same audience — the self
+        // provider id, the identifier of the resource server the
+        // tokens protect (RFC 9068 §2: the RS MUST validate that
+        // `aud` identifies it). The gate binds it; identity and
+        // authorization resolve from the claims plus the store rows
+        // and PDP policies below.
+        let store = crate::oidc::store::OIDCStoreImpl::new(app.clone());
+        let aud: HashSet<String> =
+            std::iter::once(store.self_provider_id().await?).collect();
         let claims = app
             .access_token
-            .verify_unbound(token.token())
+            .verify_aud(token.token(), &aud)
             .await
             .map_err(|_| errors::unauthorized())?;
 

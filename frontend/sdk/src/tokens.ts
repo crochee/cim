@@ -7,6 +7,11 @@ export interface ClientCredentials {
 }
 
 export interface AuthorizationCodeGrantInput {
+  /**
+   * Relying party the code was issued to — the self provider id or
+   * name (RFC 6749 §4.1.3, REQUIRED for public clients).
+   */
+  client_id: string;
   code: string;
   /** Must match the redirect_uri used in the /authorize request. */
   redirect_uri: string;
@@ -41,11 +46,13 @@ export class TokenEndpoint {
    * browser round-trips through the server's end-user page and lands
    * back on the console callback with a code; exchange it here for the
    * access/refresh pair. The client registry is retired, so no client
-   * credentials are sent — the code itself names the issuer.
+   * credentials are sent — the code names its issuer and the request
+   * names the relying party via `client_id` (RFC 6749 §4.1.3).
    */
   authorizationCode(input: AuthorizationCodeGrantInput): Promise<TokenResponse> {
     return this.http.postForm<TokenResponse>('/token', {
       grant_type: 'authorization_code',
+      client_id: input.client_id,
       code: input.code,
       redirect_uri: input.redirect_uri,
       code_verifier: input.code_verifier,
@@ -71,6 +78,26 @@ export class TokenEndpoint {
     return this.http.postForm<TokenResponse>('/token', {
       grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
       assertion,
+    });
+  }
+
+  /**
+   * RFC 8693 token exchange (cross-account `AssumeRole`): exchange a
+   * live access token for a new token scoped to the role named by
+   * `audience` (a role id). The issued token carries the assumed
+   * role, is confined to the role's owning account subtree, and
+   * expires no later than the subject token. The target role's policy
+   * set must Allow `sts:AssumeRole` for the subject.
+   */
+  tokenExchange(input: {
+    subject_token: string;
+    audience: string;
+  }): Promise<TokenResponse> {
+    return this.http.postForm<TokenResponse>('/token', {
+      grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+      subject_token: input.subject_token,
+      subject_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      audience: input.audience,
     });
   }
 }

@@ -15,10 +15,11 @@ use crate::error::Result;
 use crate::oidc::protocol::{
     AUTHORIZE_PATH, CODE_CHALLENGE_METHOD_S256, GRANT_TYPE_AUTHORIZATION_CODE,
     GRANT_TYPE_CLIENT_CREDENTIALS, GRANT_TYPE_JWT_BEARER, GRANT_TYPE_PASSWORD,
-    GRANT_TYPE_REFRESH_TOKEN, JWKS_PATH, RESPONSE_TYPE_CODE, REVOKE_PATH,
-    SCOPE_EMAIL, SCOPE_OPENID, SCOPE_PROFILE, SIGNING_ALG_RS256,
-    TOKEN_AUTH_CLIENT_SECRET_BASIC, TOKEN_AUTH_CLIENT_SECRET_POST,
-    TOKEN_AUTH_NONE, TOKEN_PATH, USERINFO_PATH,
+    GRANT_TYPE_REFRESH_TOKEN, GRANT_TYPE_TOKEN_EXCHANGE, JWKS_PATH,
+    RESPONSE_TYPE_CODE, REVOKE_PATH, SCOPE_EMAIL, SCOPE_FEDERATED_ID,
+    SCOPE_GROUPS, SCOPE_OFFLINE_ACCESS, SCOPE_OPENID, SCOPE_PROFILE,
+    SIGNING_ALG_RS256, TOKEN_AUTH_CLIENT_SECRET_BASIC,
+    TOKEN_AUTH_CLIENT_SECRET_POST, TOKEN_AUTH_NONE, TOKEN_PATH, USERINFO_PATH,
 };
 use crate::AppConfig;
 use crate::AppState;
@@ -65,13 +66,22 @@ pub(crate) fn openid_configuration(config: &AppConfig) -> OpenIDConfiguration {
             GRANT_TYPE_CLIENT_CREDENTIALS.to_string(),
             GRANT_TYPE_PASSWORD.to_string(),
             GRANT_TYPE_JWT_BEARER.to_string(),
+            GRANT_TYPE_TOKEN_EXCHANGE.to_string(),
         ],
         subject_types_supported: vec!["public".to_string()],
         response_types_supported: vec![RESPONSE_TYPE_CODE.to_string()],
+        // Every scope [`crate::oidc::authorize::valid_scope`] accepts —
+        // discovery and the grant surface must not drift: an RP that
+        // only trusts `scopes_supported` would otherwise miss
+        // `offline_access` (the refresh-session trigger) and the
+        // federated claims scopes.
         scopes_supported: vec![
             SCOPE_OPENID.to_string(),
             SCOPE_PROFILE.to_string(),
             SCOPE_EMAIL.to_string(),
+            SCOPE_GROUPS.to_string(),
+            SCOPE_OFFLINE_ACCESS.to_string(),
+            SCOPE_FEDERATED_ID.to_string(),
         ],
         token_endpoint_auth_methods_supported: vec![
             TOKEN_AUTH_CLIENT_SECRET_POST.to_string(),
@@ -95,7 +105,6 @@ pub(crate) fn openid_configuration(config: &AppConfig) -> OpenIDConfiguration {
             "at_hash".to_string(),
             "preferred_username".to_string(),
             "jti".to_string(),
-            "client_id".to_string(),
             "act".to_string(),
         ],
     }
@@ -134,11 +143,28 @@ mod tests {
             == GRANT_TYPE_AUTHORIZATION_CODE
             || v == GRANT_TYPE_REFRESH_TOKEN
             || v == GRANT_TYPE_CLIENT_CREDENTIALS
-            || v == GRANT_TYPE_JWT_BEARER));
+            || v == GRANT_TYPE_JWT_BEARER
+            || v == GRANT_TYPE_TOKEN_EXCHANGE));
         assert!(doc
             .code_challenge_methods_supported
             .iter()
             .any(|v| v == CODE_CHALLENGE_METHOD_S256));
+        // Every scope the grants accept must be declared: an RP that
+        // only trusts `scopes_supported` must see `offline_access`
+        // (refresh trigger) and the federated claim scopes.
+        for scope in [
+            SCOPE_OPENID,
+            SCOPE_PROFILE,
+            SCOPE_EMAIL,
+            SCOPE_GROUPS,
+            SCOPE_OFFLINE_ACCESS,
+            SCOPE_FEDERATED_ID,
+        ] {
+            assert!(
+                doc.scopes_supported.iter().any(|v| v == scope),
+                "discovery must declare scope {scope}"
+            );
+        }
     }
 
     #[test]

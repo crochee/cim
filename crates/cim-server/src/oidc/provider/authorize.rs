@@ -64,9 +64,6 @@ pub struct AuthRequest {
     #[validate(length(min = 1))]
     pub code_challenge: String,
     pub code_challenge_method: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub skip_approval: Option<bool>,
 }
 
 /// `state` carried from the authorize page to the login page and
@@ -106,7 +103,7 @@ pub async fn parse_auth_request(
 ) -> SloResult<authrequest::AuthRequest> {
     let scopes: Vec<String> =
         req.scope.split_whitespace().map(|x| x.to_owned()).collect();
-    valid_scope(&scopes).await?;
+    valid_scope(&scopes)?;
 
     let response_types: Vec<String> = req
         .response_type
@@ -183,7 +180,6 @@ pub async fn parse_auth_request(
 
     Ok(authrequest::AuthRequest {
         client_id: self_provider.id.clone(),
-        response_types,
         scopes,
         redirect_uri: req.redirect_uri.clone(),
         code_challenge: req.code_challenge.clone(),
@@ -224,98 +220,10 @@ fn validate_redirect_uri(
 
 #[cfg(test)]
 mod tests {
-    use async_trait::async_trait;
-    use cim_storage::{
-        authcode, oidc_provider::OidcProvider, refresh_token, AuthRequestImpl,
-    };
-    use mockall::mock;
+    use cim_storage::oidc_provider::OidcProvider;
 
     use super::*;
-
-    mock! {
-        pub OidcStore {
-            fn self_provider(&self) -> SloResult<OidcProvider>;
-            fn list_providers(&self) -> SloResult<Vec<OidcProvider>>;
-            fn get_auth_request_by_state(&self, state: &str) -> SloResult<authrequest::AuthRequest>;
-            fn put_auth_request(&self, req: &authrequest::AuthRequest) -> SloResult<()>;
-            fn delete_auth_request(&self, req: &authrequest::AuthRequest) -> SloResult<()>;
-            fn get_auth_code(&self, id: &str) -> SloResult<authcode::AuthCode>;
-            fn put_auth_code(&self, code: &authcode::AuthCode) -> SloResult<()>;
-            fn consume_auth_code(&self, id: &str) -> SloResult<bool>;
-            fn get_refresh(&self, id: &str) -> SloResult<refresh_token::RefreshToken>;
-            fn put_refresh(&self, rt: &refresh_token::RefreshToken) -> SloResult<()>;
-            fn revoke_refresh(&self, id: &str) -> SloResult<()>;
-            fn rotate_refresh(&self, rt: &refresh_token::RefreshToken, expected_token: &str) -> SloResult<bool>;
-        }
-    }
-
-    #[async_trait]
-    impl OIDCStore for MockOidcStore {
-        async fn self_provider(&self) -> SloResult<OidcProvider> {
-            self.self_provider()
-        }
-        async fn self_provider_id(&self) -> SloResult<String> {
-            self.self_provider().map(|p| p.id)
-        }
-        async fn list_providers(&self) -> SloResult<Vec<OidcProvider>> {
-            self.list_providers()
-        }
-        async fn get_auth_request_by_state(
-            &self,
-            state: &str,
-        ) -> SloResult<authrequest::AuthRequest> {
-            self.get_auth_request_by_state(state)
-        }
-        async fn put_auth_request(
-            &self,
-            req: &authrequest::AuthRequest,
-        ) -> SloResult<()> {
-            self.put_auth_request(req)
-        }
-        async fn delete_auth_request(
-            &self,
-            req: &authrequest::AuthRequest,
-        ) -> SloResult<()> {
-            self.delete_auth_request(req)
-        }
-        async fn get_auth_code(
-            &self,
-            id: &str,
-        ) -> SloResult<authcode::AuthCode> {
-            self.get_auth_code(id)
-        }
-        async fn put_auth_code(
-            &self,
-            code: &authcode::AuthCode,
-        ) -> SloResult<()> {
-            self.put_auth_code(code)
-        }
-        async fn consume_auth_code(&self, id: &str) -> SloResult<bool> {
-            self.consume_auth_code(id)
-        }
-        async fn get_refresh(
-            &self,
-            id: &str,
-        ) -> SloResult<refresh_token::RefreshToken> {
-            self.get_refresh(id)
-        }
-        async fn put_refresh(
-            &self,
-            rt: &refresh_token::RefreshToken,
-        ) -> SloResult<()> {
-            self.put_refresh(rt)
-        }
-        async fn revoke_refresh(&self, id: &str) -> SloResult<()> {
-            self.revoke_refresh(id)
-        }
-        async fn rotate_refresh(
-            &self,
-            rt: &refresh_token::RefreshToken,
-            expected_token: &str,
-        ) -> SloResult<bool> {
-            self.rotate_refresh(rt, expected_token)
-        }
-    }
+    use crate::oidc::store::test_util::MockOidcStore;
 
     fn store_with_self_provider() -> MockOidcStore {
         let mut s = MockOidcStore::new();
@@ -340,7 +248,6 @@ mod tests {
             state: state.to_owned(),
             code_challenge: "R".to_owned(),
             code_challenge_method: None,
-            skip_approval: None,
         }
     }
 
@@ -436,12 +343,6 @@ mod tests {
             .expect_err("cross-origin redirects are not registered");
         assert!(err.to_string().contains("Invalid redirect_uri"));
     }
-
-    // Unused-import anchor: keep `AuthRequestImpl` referenced so
-    // `cargo fmt` doesn't try to drop it when the test module is
-    // feature-gated off in the future.
-    #[allow(dead_code)]
-    fn _anchors(_: AuthRequestImpl) {}
 
     #[test]
     fn in_process_login_redirect_points_at_login_path_with_state() {

@@ -21,15 +21,13 @@ use serde::Deserialize;
 
 use cim_slo::Result;
 
-use crate::oidc::authorize::{self, decode, Grant, Token, TokenResponse};
+use crate::oidc::authorize::{self, decode, Grant, TokenResponse};
 use crate::oidc::end_user::callback::password as local_password;
 use crate::oidc::store::{OIDCStore, OIDCStoreImpl};
 use crate::AppState;
 
 #[derive(Debug, Deserialize)]
 pub struct PasswordGrantOptions {
-    #[serde(default)]
-    pub client_id: Option<String>,
     pub username: String,
     pub password: String,
     /// Space-separated scope list, validated before the credentials
@@ -66,7 +64,7 @@ impl Grant for PasswordGrantHandler {
         // Scope first, credentials second: a bad scope fails before
         // any password work is burned (and before the CIM-006 dummy
         // verify runs).
-        crate::oidc::authorize::valid_scope(&scopes).await?;
+        crate::oidc::authorize::valid_scope(&scopes)?;
         let identity = local_password::authenticate(
             app.store.user.clone(),
             &opts.username,
@@ -86,25 +84,25 @@ impl Grant for PasswordGrantHandler {
         .await;
 
         let ok = result.is_ok();
-        crate::services::audit::record(
+        crate::services::audit::record_token_grant(
             app,
-            "token",
             "password",
             &opts.username,
             None,
-            None,
-            Some(serde_json::json!({ "ok": ok })),
+            ok,
         )
         .await;
         Ok(result?)
     }
 }
 
-/// Mint cim's token set for a locally authenticated identity. Mirrors
-/// the authorization-code grant's minting order — access token first,
-/// `at_hash` for the id_token, refresh only for `offline_access`. The
-/// OIDC `nonce` (if any) is bound to the id_token and the refresh
-/// session, like the code grant binds the stored request's nonce.
+/// Mint cim's token set for a locally authenticated identity via the
+/// shared issuance helpers ([`authorize::issue::mint_user_tokens`]
+/// and [`authorize::issue::issue_refresh_session`]) — access token
+/// first, `at_hash` for the id_token, refresh only for
+/// `offline_access`. The OIDC `nonce` (if any) is bound to the
+/// id_token and the refresh session, like the code grant binds the
+/// stored request's nonce.
 async fn mint_password_tokens(
     app: &AppState,
     client_id: &str,
@@ -112,41 +110,28 @@ async fn mint_password_tokens(
     scopes: &[String],
     nonce: Option<&str>,
 ) -> Result<authorize::TokenResponse> {
-    let base_claims = authorize::Claims {
-        claim: identity.claim.clone(),
-        nonce: nonce.map(str::to_owned),
-        aud: crate::oidc::authorize::audience_for(client_id),
-        ..Default::default()
-    };
-    let (access_token, _) = app.access_token.token(&base_claims).await?;
-    let at_hash = crate::oidc::authorize::code::at_hash_for(&access_token);
-    let mut id_claims = base_claims.clone();
-    id_claims.at_hash = Some(at_hash);
-    let (id_token, expires_in) = app.access_token.token(&id_claims).await?;
-
-    let mut refresh_token_value = None;
-    if scopes.contains(&crate::oidc::protocol::SCOPE_OFFLINE_ACCESS.to_owned())
-    {
-        let rt = authorize::RefreshTokenHandler {
-            refresh_token_store: &app.store.refresh,
-        };
-        refresh_token_value = Some(
-            rt.handle(
-                scopes.to_vec(),
-                client_id,
-                nonce.unwrap_or_default(),
-                &identity.claim,
-            )
-            .await?,
-        );
-    }
+    let minted = authorize::issue::mint_user_tokens(
+        &app.access_token,
+        &identity.claim,
+        client_id,
+        nonce,
+    )
+    .await?;
+    let refresh_token_value = authorize::issue::issue_refresh_session(
+        &app.store.refresh,
+        client_id,
+        &identity.claim,
+        scopes,
+        nonce.unwrap_or_default(),
+    )
+    .await?;
 
     Ok(authorize::TokenResponse {
-        access_token,
+        access_token: minted.access_token,
         token_type: "bearer".to_owned(),
-        expires_in,
+        expires_in: minted.expires_in,
         refresh_token: refresh_token_value,
-        id_token: Some(id_token),
+        id_token: Some(minted.id_token),
         scopes: Some(scopes.to_vec()),
     })
 }

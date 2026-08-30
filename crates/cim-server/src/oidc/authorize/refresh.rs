@@ -2,7 +2,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
 
 use cim_slo::{errors, Result};
-use cim_storage::refresh_token;
+use cim_storage::{refresh_token, Claim};
 
 use crate::oidc::authorize;
 use crate::oidc::authorize::valid_scope;
@@ -81,7 +81,17 @@ where
             serde_json::from_str(&opts.refresh_token).map_err(errors::any)?;
         let mut refresh_token =
             store.get_refresh(&claim_refresh_token.refresh_id).await?;
-        if refresh_token.token != claim_refresh_token.token {
+        // Possession gate: the presented value must be the live token
+        // or the still-carrying `obsolete_token` half of the rotation
+        // family. The obsolete half is admitted here — NOT rejected —
+        // so `update_refresh_token` can apply the OAuth 2.1 BCP
+        // §4.14.3 reuse policy: tolerated inside the reuse window,
+        // whole-family revocation outside it. Rejecting it here would
+        // make that branch (and the `reuse_interval` feature)
+        // unreachable.
+        let presented = claim_refresh_token.token.as_str();
+        let is_obsolete = refresh_token.obsolete_token == presented;
+        if refresh_token.token != presented && !is_obsolete {
             return Err(errors::bad_request("invalid refresh token"));
         }
         // Revocation is a column now: a non-NULL `revoked_at` (RFC 7009
@@ -118,12 +128,9 @@ where
             )));
         }
 
-        valid_scope(&scopes).await?;
+        valid_scope(&scopes)?;
 
-        let aud =
-            crate::oidc::authorize::audience_for(&refresh_token.client_id);
-        let claim = refresh_token.claim.clone();
-        let identity = self
+        let claim = self
             .update_refresh_token(
                 store,
                 &mut claim_refresh_token,
@@ -133,28 +140,24 @@ where
         let refresh_token_value =
             serde_json::to_string(&claim_refresh_token).map_err(errors::any)?;
 
-        let mut base_claims = authorize::Claims {
-            claim: identity.claim,
-            nonce: Some(refresh_token.nonce.clone()),
-            aud,
-            ..Default::default()
-        };
-        // Mint the access token first so we can compute `at_hash` for
-        // the id_token per OIDC Core §3.1.3.7 / RFC 7519 §3.1.6.
-        let (access_token, _) = self.token_creator.token(&base_claims).await?;
-        let at_hash = super::code::at_hash_for(&access_token);
-        base_claims.at_hash = Some(at_hash);
-        let (id_token, expires_in) =
-            self.token_creator.token(&base_claims).await?;
-
-        let _ = claim;
+        // Mint the access/id pair (access first, `at_hash` on the
+        // id_token) through the shared issuance helper every
+        // user-session grant uses; the rotated envelope above rides
+        // back as the response `refresh_token`.
+        let minted = authorize::issue::mint_user_tokens(
+            self.token_creator,
+            &claim,
+            &refresh_token.client_id,
+            Some(&refresh_token.nonce),
+        )
+        .await?;
 
         Ok(authorize::TokenResponse {
-            access_token,
+            access_token: minted.access_token,
             token_type: "bearer".to_owned(),
-            expires_in,
+            expires_in: minted.expires_in,
             refresh_token: Some(refresh_token_value),
-            id_token: Some(id_token),
+            id_token: Some(minted.id_token),
             scopes: Some(scopes),
         })
     }
@@ -164,7 +167,7 @@ where
         store: &dyn OIDCStore,
         claim_refresh_token: &mut authorize::ClaimRefreshToken,
         refresh_token: &mut refresh_token::RefreshToken,
-    ) -> Result<authorize::Claims> {
+    ) -> Result<Claim> {
         let claim = refresh_token.claim.clone();
         let now = self.now();
         let reused_allow =
@@ -218,10 +221,7 @@ where
             ));
         }
 
-        Ok(authorize::Claims {
-            claim,
-            ..Default::default()
-        })
+        Ok(claim)
     }
 }
 
@@ -266,41 +266,8 @@ impl crate::oidc::authorize::Grant for RefreshGrantHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::oidc::authorize::{ClaimRefreshToken, Claims, Token};
-    use crate::oidc::store::OIDCStore;
-    use async_trait::async_trait;
-    use cim_slo::Result as SloResult;
-    use cim_storage::{authcode, authrequest, oidc_provider, refresh_token};
-    use mockall::mock;
-
-    mock! {
-        pub RotateStore {}
-        #[async_trait]
-        impl OIDCStore for RotateStore {
-            async fn self_provider(&self) -> SloResult<oidc_provider::OidcProvider>;
-            async fn self_provider_id(&self) -> SloResult<String>;
-            async fn list_providers(&self) -> SloResult<Vec<oidc_provider::OidcProvider>>;
-            async fn get_auth_request_by_state(&self, state: &str) -> SloResult<authrequest::AuthRequest>;
-            async fn put_auth_request(&self, req: &authrequest::AuthRequest) -> SloResult<()>;
-            async fn delete_auth_request(&self, req: &authrequest::AuthRequest) -> SloResult<()>;
-            async fn get_auth_code(&self, id: &str) -> SloResult<authcode::AuthCode>;
-            async fn put_auth_code(&self, code: &authcode::AuthCode) -> SloResult<()>;
-            async fn consume_auth_code(&self, id: &str) -> SloResult<bool>;
-            async fn get_refresh(&self, id: &str) -> SloResult<refresh_token::RefreshToken>;
-            async fn put_refresh(&self, rt: &refresh_token::RefreshToken) -> SloResult<()>;
-            async fn revoke_refresh(&self, id: &str) -> SloResult<()>;
-            async fn rotate_refresh(&self, rt: &refresh_token::RefreshToken, expected_token: &str) -> SloResult<bool>;
-        }
-    }
-
-    mock! {
-        pub RefreshMint {}
-        #[async_trait]
-        impl Token for RefreshMint {
-            async fn token(&self, claims: &Claims) -> SloResult<(String, i64)>;
-            async fn token_with_ttl(&self, claims: &Claims, ttl_sec: i64) -> SloResult<(String, i64)>;
-        }
-    }
+    use crate::oidc::authorize::ClaimRefreshToken;
+    use crate::oidc::store::test_util::{MockOidcStore, MockTokenCreator};
 
     fn live_session() -> refresh_token::RefreshToken {
         let now = Utc::now().naive_utc();
@@ -331,8 +298,8 @@ mod tests {
     }
 
     fn grant<'a>(
-        mint: &'a MockRefreshMint,
-    ) -> RefreshGrant<'a, MockRefreshMint> {
+        mint: &'a MockTokenCreator,
+    ) -> RefreshGrant<'a, MockTokenCreator> {
         RefreshGrant {
             token_creator: mint,
             absolute_lifetime: Duration::days(7),
@@ -347,14 +314,14 @@ mod tests {
     /// revoked and no new token set is issued.
     #[tokio::test]
     async fn cas_loser_revokes_family_and_never_mints() {
-        let mut store = MockRotateStore::new();
+        let mut store = MockOidcStore::new();
         store
             .expect_get_refresh()
             .returning(move |_| Ok(live_session()));
         store.expect_rotate_refresh().returning(|_, _| Ok(false));
         store.expect_revoke_refresh().times(1).returning(|_| Ok(()));
 
-        let mut mint = MockRefreshMint::new();
+        let mut mint = MockTokenCreator::new();
         mint.expect_token().never();
         mint.expect_token_with_ttl().never();
 
@@ -370,7 +337,7 @@ mod tests {
     /// the fresh refresh value in the response.
     #[tokio::test]
     async fn cas_winner_rotates_and_mints() {
-        let mut store = MockRotateStore::new();
+        let mut store = MockOidcStore::new();
         store
             .expect_get_refresh()
             .returning(move |_| Ok(live_session()));
@@ -381,7 +348,7 @@ mod tests {
             Ok(true)
         });
 
-        let mut mint = MockRefreshMint::new();
+        let mut mint = MockTokenCreator::new();
         mint.expect_token()
             .times(2)
             .returning(|_| Ok(("access-token".to_owned(), 3600)));
@@ -396,5 +363,75 @@ mod tests {
                 .unwrap();
         assert_eq!(new_value.refresh_id, "1");
         assert_ne!(new_value.token, "tok-old");
+    }
+
+    /// A session that already rotated once: live `tok-new`,
+    /// `obsolete_token = tok-old`.
+    fn rotated_session() -> refresh_token::RefreshToken {
+        let mut rt = live_session();
+        rt.token = "tok-new".to_owned();
+        rt.obsolete_token = "tok-old".to_owned();
+        rt
+    }
+
+    /// OAuth 2.1 BCP §4.14.3: a rotated-away token presented outside
+    /// the reuse window is a replay — the WHOLE family is revoked and
+    /// no token set is minted. (The possession gate admits the
+    /// obsolete half precisely so this policy is reachable.)
+    #[tokio::test]
+    async fn obsolete_replay_outside_window_revokes_family() {
+        let mut store = MockOidcStore::new();
+        store
+            .expect_get_refresh()
+            .returning(move |_| Ok(rotated_session()));
+        store.expect_revoke_refresh().times(1).returning(|_| Ok(()));
+        store.expect_rotate_refresh().never();
+
+        let mut mint = MockTokenCreator::new();
+        mint.expect_token().never();
+        mint.expect_token_with_ttl().never();
+
+        let mut g = grant(&mint);
+        g.reuse_interval = Duration::zero();
+        let err = g
+            .grant(&store, &options())
+            .await
+            .expect_err("replay outside the window must revoke the family");
+        assert!(err.to_string().contains("already been used"));
+    }
+
+    /// Inside the reuse window a duplicate presentation of the
+    /// rotated-away value is tolerated (network retries): the
+    /// envelope is promoted back to the live token value and the
+    /// session survives untouched — no new rotation, no revocation.
+    #[tokio::test]
+    async fn obsolete_replay_inside_window_promotes_to_live() {
+        let mut store = MockOidcStore::new();
+        store
+            .expect_get_refresh()
+            .returning(move |_| Ok(rotated_session()));
+        store.expect_rotate_refresh().returning(|rt, expected| {
+            assert_eq!(expected, "tok-new");
+            assert_eq!(rt.token, "tok-new", "promotion keeps the live value");
+            Ok(true)
+        });
+        store.expect_revoke_refresh().never();
+
+        let mut mint = MockTokenCreator::new();
+        mint.expect_token()
+            .times(2)
+            .returning(|_| Ok(("access-token".to_owned(), 3600)));
+        mint.expect_token_with_ttl().never();
+
+        let mut g = grant(&mint);
+        g.reuse_interval = Duration::minutes(1);
+        let resp = g
+            .grant(&store, &options())
+            .await
+            .expect("replay inside the window is tolerated");
+        let new_value: ClaimRefreshToken =
+            serde_json::from_str(resp.refresh_token.as_deref().unwrap())
+                .unwrap();
+        assert_eq!(new_value.token, "tok-new", "envelope promoted to live");
     }
 }

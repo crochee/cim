@@ -39,13 +39,44 @@ impl Interface for RoleImpl {
 
     #[tracing::instrument]
     async fn put(&self, input: &Self::T) -> Result<()> {
+        // Platform-global roles share one namespace: the UNIQUE
+        // `(account_id, name, deleted)` index does not cover NULL
+        // account_id (MySQL/MariaDB unique indexes skip NULLs), so
+        // two global roles could otherwise collide by name. Check
+        // explicitly, excluding the row being upserted. (A concurrent
+        // create can still race the check — creating a global role is
+        // a low-frequency platform operation, and the later create
+        // fails loudly.)
+        if input.account_id.is_none() {
+            let duplicate: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*) FROM `role`
+                    WHERE `account_id` IS NULL AND `name` = ? AND `deleted` = 0
+                      AND `id` != ?"#,
+            )
+            .bind(&input.name)
+            .bind(&input.id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(errors::any)?;
+            if duplicate > 0 {
+                return Err(errors::bad_request(&format!(
+                    "a platform-global role named '{}' already exists",
+                    input.name
+                )));
+            }
+        }
+        let account_id = input
+            .account_id
+            .as_deref()
+            .map(|v| v.parse::<u64>().map_err(|err| errors::bad_request(&err)))
+            .transpose()?;
         sqlx::query(
             r#"REPLACE INTO `role`
             (`id`,`account_id`,`name`,`desc`)
             VALUES(?,?,?,?);"#,
         )
         .bind(&input.id)
-        .bind(&input.account_id)
+        .bind(account_id)
         .bind(&input.name)
         .bind(&input.desc)
         .execute(&self.pool)
@@ -149,9 +180,9 @@ impl Interface for RoleImpl {
             .map_err(errors::any)?
             .to_string();
         output.account_id = row
-            .try_get::<u64, _>("account_id")
+            .try_get::<Option<u64>, _>("account_id")
             .map_err(errors::any)?
-            .to_string();
+            .map(|v| v.to_string());
         output.name = row.try_get("name").map_err(errors::any)?;
         output.desc = row.try_get("desc").map_err(errors::any)?;
         output.created_at = row.try_get("created_at").map_err(errors::any)?;
@@ -209,9 +240,9 @@ impl Interface for RoleImpl {
                     .map_err(errors::any)?
                     .to_string(),
                 account_id: row
-                    .try_get::<u64, _>("account_id")
+                    .try_get::<Option<u64>, _>("account_id")
                     .map_err(errors::any)?
-                    .to_string(),
+                    .map(|v| v.to_string()),
                 name: row.try_get("name").map_err(errors::any)?,
                 desc: row.try_get("desc").map_err(errors::any)?,
                 created_at: row.try_get("created_at").map_err(errors::any)?,
@@ -248,6 +279,25 @@ fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
         }
         wheres
             .push_str(format!(r#"`account_id` = {}"#, account_id_u64).as_str());
+    }
+
+    // Tenant visibility: an account-scoped caller sees its own rows
+    // plus platform-global (NULL) rows — never another account's
+    // roles. Platform callers leave this unset and see all.
+    if let Some(account_id) = &opts.visible_account_id {
+        let account_id_u64: u64 = account_id
+            .parse()
+            .map_err(|err| errors::bad_request(&err))?;
+        if !wheres.is_empty() {
+            wheres.push_str(" AND ");
+        }
+        wheres.push_str(
+            format!(
+                r#"(`account_id` IS NULL OR `account_id` = {})"#,
+                account_id_u64
+            )
+            .as_str(),
+        );
     }
 
     if let Some(user_id) = &opts.user_id {

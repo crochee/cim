@@ -21,7 +21,7 @@ impl AuthRequestImpl {
     #[tracing::instrument]
     pub async fn get_by_state(&self, state: &str) -> Result<AuthRequest> {
         let row = sqlx::query(
-            r#"SELECT `id`,`client_id`,`response_types`,`scopes`,`redirect_uri`,`code_challenge`,`code_challenge_method`,
+            r#"SELECT `id`,`client_id`,`scopes`,`redirect_uri`,`code_challenge`,`code_challenge_method`,
             `nonce`,`state`,`expiry`,
             `created_at`,`updated_at`
             FROM `auth_request`
@@ -44,10 +44,6 @@ impl AuthRequestImpl {
                 .try_get::<u64, _>("client_id")
                 .map_err(errors::any)?
                 .to_string(),
-            response_types: row
-                .try_get::<Json<Vec<String>>, _>("response_types")
-                .map_err(errors::any)?
-                .0,
             scopes: row
                 .try_get::<Json<Vec<String>>, _>("scopes")
                 .map_err(errors::any)?
@@ -81,13 +77,12 @@ impl Interface for AuthRequestImpl {
             .map_err(|err| errors::bad_request(&err))?;
         sqlx::query(
             r#"REPLACE INTO `auth_request`
-            (`id`,`client_id`,`response_types`,`scopes`,`redirect_uri`,`code_challenge`,`code_challenge_method`,
+            (`id`,`client_id`,`scopes`,`redirect_uri`,`code_challenge`,`code_challenge_method`,
              `nonce`,`state`,`expiry`)
-            VALUES(?,?,?,?,?,?,?,?,?,?);"#,
+            VALUES(?,?,?,?,?,?,?,?,?);"#,
         )
         .bind(&content.id)
         .bind(client_id)
-        .bind(Json(&content.response_types))
         .bind(Json(&content.scopes))
         .bind(&content.redirect_uri)
         .bind(&content.code_challenge)
@@ -115,7 +110,7 @@ impl Interface for AuthRequestImpl {
     #[tracing::instrument]
     async fn get(&self, output: &mut Self::T) -> Result<()> {
         let row = match sqlx::query(
-            r#"SELECT `id`,`client_id`,`response_types`,`scopes`,`redirect_uri`,`code_challenge`,`code_challenge_method`,
+            r#"SELECT `id`,`client_id`,`scopes`,`redirect_uri`,`code_challenge`,`code_challenge_method`,
             `nonce`,`state`,`expiry`,
             `created_at`,`updated_at`
             FROM `auth_request`

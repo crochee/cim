@@ -27,10 +27,44 @@ use cim_storage::{
 use crate::{
     api::list,
     auth::Info,
-    services::authorization::account_context,
+    oidc::SELF_PROVIDER_NAME,
+    services::authorization::{account_context, is_platform_chain},
     valid::{Valid, ValidPath},
     AppState,
 };
+
+/// Whether a caller may VIEW a provider row: platform callers see
+/// all; an account caller sees its own rows plus the global self
+/// 'cim' row (visible to every account, read-only for all).
+fn can_view(platform: bool, caller_account: &str, row: &OidcProvider) -> bool {
+    platform
+        || row.name == SELF_PROVIDER_NAME
+        || row.account_id.as_deref() == Some(caller_account)
+}
+
+/// Whether a caller may ADMINISTER a provider row (create aside):
+/// platform callers may touch any non-self row; account callers only
+/// their own. The self 'cim' row is bootstrap-managed — read-only
+/// for everyone, platform included.
+fn check_provider_admin(
+    platform: bool,
+    caller_account: &str,
+    row: &OidcProvider,
+) -> Result<()> {
+    if row.name == SELF_PROVIDER_NAME {
+        return Err(errors::forbidden(
+            "the self 'cim' provider is bootstrap-managed and read-only",
+        )
+        .into());
+    }
+    if !platform && row.account_id.as_deref() != Some(caller_account) {
+        return Err(errors::forbidden(
+            "provider does not belong to your account",
+        )
+        .into());
+    }
+    Ok(())
+}
 
 pub fn new_router(state: AppState) -> Router {
     Router::new()
@@ -45,10 +79,18 @@ pub fn new_router(state: AppState) -> Router {
 async fn create_provider(
     mut info: Info,
     app: AppState,
-    Valid(Json(input)): Valid<Json<Content>>,
+    Valid(Json(mut input)): Valid<Json<Content>>,
 ) -> Result<(StatusCode, Json<ID>)> {
     let target = info.default_account();
     info.is_allow(&app, account_context(&target)).await?;
+    let chain = app.store.account.chain(&target).await?;
+    let platform = is_platform_chain(&app, &chain).await;
+    // Tenant isolation: an account caller's provider rows are born in
+    // its own account (any supplied account_id is overwritten); the
+    // platform may scope a row to any account or leave it global.
+    if !platform {
+        input.account_id = Some(target);
+    }
     let provider_id = next_id().map_err(errors::any)?;
     let policy_id = next_id().map_err(errors::any)?;
     let assignment_id = next_id().map_err(errors::any)?;
@@ -76,8 +118,6 @@ async fn create_provider(
             name: input.name,
             issuer: input.issuer,
             audience: input.audience,
-            client_id: input.client_id,
-            client_secret: input.client_secret,
             ..Default::default()
         })
         .await?;
@@ -111,6 +151,16 @@ async fn list_provider(
 ) -> Result<Response> {
     let target = info.default_account();
     info.is_allow(&app, account_context(&target)).await?;
+    let chain = app.store.account.chain(&target).await?;
+    let platform = is_platform_chain(&app, &chain).await;
+    // Tenant isolation: an account caller sees only its own rows plus
+    // the global self 'cim' row; the platform sees everything. The
+    // scope is injected server-side — the caller's `visible_account_id`
+    // is overwritten, never trusted.
+    let mut opts = opts;
+    if !platform {
+        opts.visible_account_id = Some(target);
+    }
     list(app.store.oidc_provider.clone(), opts).await
 }
 
@@ -126,6 +176,13 @@ async fn get_provider(
         ..Default::default()
     };
     app.store.oidc_provider.get(&mut result).await?;
+    let chain = app.store.account.chain(&target).await?;
+    let platform = is_platform_chain(&app, &chain).await;
+    if !can_view(platform, &target, &result) {
+        return Err(
+            errors::forbidden("provider not visible to your account").into()
+        );
+    }
     Ok(result.into())
 }
 
@@ -136,6 +193,17 @@ async fn delete_provider(
 ) -> Result<StatusCode> {
     let target = info.default_account();
     info.is_allow(&app, account_context(&target)).await?;
+
+    // Admin gate before any teardown: the self 'cim' row is
+    // read-only, and account callers only delete their own rows.
+    let mut row = OidcProvider {
+        id: id.clone(),
+        ..Default::default()
+    };
+    app.store.oidc_provider.get(&mut row).await?;
+    let chain = app.store.account.chain(&target).await?;
+    let platform = is_platform_chain(&app, &chain).await;
+    check_provider_admin(platform, &target, &row)?;
 
     // Tear down the binding edges before the rows themselves —
     // `policy.delete` refuses a policy still referenced by
@@ -177,13 +245,15 @@ async fn put_provider(
         ..Default::default()
     };
     app.store.oidc_provider.get(&mut result).await?;
+    let chain = app.store.account.chain(&target).await?;
+    let platform = is_platform_chain(&app, &chain).await;
+    check_provider_admin(platform, &target, &result)?;
     let new_name = content.name.clone();
     let new_statement = content.statement.clone();
     let new_role_id = content.role_id.clone();
     result.name = content.name;
     result.issuer = content.issuer;
     result.audience = content.audience;
-    result.client_id = content.client_id;
     app.store.oidc_provider.put(&result).await?;
 
     // The provider row carries no statement / role — both live on the
@@ -230,4 +300,75 @@ async fn put_provider(
         .await?;
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: &str, name: &str, account_id: Option<&str>) -> OidcProvider {
+        OidcProvider {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            account_id: account_id.map(str::to_owned),
+            ..Default::default()
+        }
+    }
+
+    fn self_row() -> OidcProvider {
+        row("1", SELF_PROVIDER_NAME, None)
+    }
+
+    #[test]
+    fn platform_caller_sees_every_row() {
+        let rows = [
+            self_row(),
+            row("2", "partner-a", Some("10")),
+            row("3", "partner-b", None),
+        ];
+        for r in rows.iter() {
+            assert!(can_view(true, "10", r), "platform sees {}", r.name);
+        }
+    }
+
+    #[test]
+    fn account_caller_sees_self_row_and_own_rows_only() {
+        // The self 'cim' row is visible to every account.
+        assert!(can_view(false, "10", &self_row()));
+        // Own rows are visible.
+        assert!(can_view(false, "10", &row("2", "a", Some("10"))));
+        // Another account's rows are not.
+        assert!(!can_view(false, "10", &row("3", "b", Some("20"))));
+        // Platform-created, non-self global rows stay platform-only.
+        assert!(!can_view(false, "10", &row("4", "g", None)));
+    }
+
+    #[test]
+    fn self_row_is_read_only_for_everyone() {
+        let err = check_provider_admin(true, "1", &self_row())
+            .expect_err("platform cannot rewrite the self row");
+        assert!(err.to_string().contains("read-only"));
+        let err = check_provider_admin(false, "1", &self_row())
+            .expect_err("accounts cannot rewrite the self row");
+        assert!(err.to_string().contains("read-only"));
+    }
+
+    #[test]
+    fn account_caller_administer_own_rows_only() {
+        check_provider_admin(false, "10", &row("2", "a", Some("10")))
+            .expect("own row is administrable");
+        let err = check_provider_admin(false, "10", &row("3", "b", Some("20")))
+            .expect_err("another account's row is not administrable");
+        assert!(err.to_string().contains("does not belong"));
+    }
+
+    #[test]
+    fn platform_caller_administer_any_non_self_row() {
+        check_provider_admin(true, "10", &row("2", "a", Some("10")))
+            .expect("platform administers own rows");
+        check_provider_admin(true, "10", &row("3", "b", Some("20")))
+            .expect("platform administers any account's rows");
+        check_provider_admin(true, "10", &row("4", "g", None))
+            .expect("platform administers global rows");
+    }
 }

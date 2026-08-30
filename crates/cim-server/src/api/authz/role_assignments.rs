@@ -45,8 +45,9 @@ pub fn new_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Resolve the account a role belongs to.
-async fn role_owner(app: &AppState, role_id: &str) -> Result<String> {
+/// Resolve the account a role belongs to. `None` = platform-global
+/// role — only platform callers may assign it.
+async fn role_owner(app: &AppState, role_id: &str) -> Result<Option<String>> {
     let mut role = role::Role {
         id: role_id.to_owned(),
         ..Default::default()
@@ -105,7 +106,11 @@ async fn authorize_binding(
     let platform = is_platform_chain(app, &chain).await;
 
     let role_account = role_owner(app, role_id).await?;
-    if !platform && !chain.contains(&role_account) {
+    if !platform
+        && !role_account
+            .as_deref()
+            .is_some_and(|a| chain.iter().any(|c| c == a))
+    {
         return Err(errors::forbidden(
             "role does not belong to an authorized account",
         )
@@ -114,7 +119,11 @@ async fn authorize_binding(
 
     match principal_owner(app, principal_type, principal_id).await? {
         Some(principal_account) => {
-            if principal_account != role_account {
+            // A platform-global role can host any account's principal;
+            // an account role only its own account's principals.
+            if role_account.is_some()
+                && Some(principal_account.as_str()) != role_account.as_deref()
+            {
                 return Err(errors::forbidden(
                     "principal must belong to the role's account",
                 )
@@ -132,8 +141,13 @@ async fn authorize_binding(
         }
     }
 
-    // The authz decision targets the account that owns the role.
-    info.is_allow(app, account_context(&role_account)).await?;
+    // The authz decision targets the account that owns the role; a
+    // platform-global role is authorized in the caller's own scope
+    // (platform callers only, by the checks above).
+    let scope = role_account
+        .clone()
+        .unwrap_or_else(|| info.default_account());
+    info.is_allow(app, account_context(&scope)).await?;
     Ok(())
 }
 

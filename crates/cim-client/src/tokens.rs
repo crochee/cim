@@ -26,16 +26,20 @@ impl<'a> Tokens<'a> {
     /// Authorization-code grant (RFC 6749 §4.1.3 + PKCE §4.5): the
     /// browser leg (GET `/authorize` → login → redirect back with
     /// `code` + `state`) is driven by the host app; this exchanges
-    /// the single-use code for the token set. `code_verifier` is the
-    /// PKCE verifier the host generated for `/authorize`.
+    /// the single-use code for the token set. `client_id` is the
+    /// relying party the code was issued to (the self provider id or
+    /// name, RFC 6749 §4.1.3); `code_verifier` is the PKCE verifier
+    /// the host generated for `/authorize`.
     pub async fn authorization_code(
         &self,
+        client_id: &str,
         code: &str,
         redirect_uri: &str,
         code_verifier: &str,
     ) -> Result<TokenResponse> {
         self.post(vec![
             ("grant_type", "authorization_code"),
+            ("client_id", client_id),
             ("code", code),
             ("redirect_uri", redirect_uri),
             ("code_verifier", code_verifier),
@@ -98,6 +102,32 @@ impl<'a> Tokens<'a> {
             .await?;
         let text = response.text().await?;
         serde_json::from_str(&text).map_err(Error::from)
+    }
+
+    /// RFC 8693 token exchange (cross-account `AssumeRole`): exchange
+    /// a live access token for a new token scoped to the role named by
+    /// `audience` (a role id). The issued token carries the assumed
+    /// role, is confined to the role's owning account subtree, and
+    /// expires no later than the subject token. The target role's
+    /// policy set must Allow `sts:AssumeRole` for the subject.
+    pub async fn token_exchange(
+        &self,
+        subject_token: &str,
+        audience: &str,
+    ) -> Result<TokenResponse> {
+        self.post(vec![
+            (
+                "grant_type",
+                "urn:ietf:params:oauth:grant-type:token-exchange",
+            ),
+            ("subject_token", subject_token),
+            (
+                "subject_token_type",
+                "urn:ietf:params:oauth:token-type:access_token",
+            ),
+            ("audience", audience),
+        ])
+        .await
     }
 
     async fn post(&self, form: Vec<(&str, &str)>) -> Result<TokenResponse> {

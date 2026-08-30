@@ -3,7 +3,6 @@ use chrono::Utc;
 use http::{header, HeaderMap, HeaderValue};
 
 use crate::error::Result;
-use crate::oidc::protocol::SIGNING_ALG_RS256;
 use crate::services::key;
 use crate::AppState;
 use cim_slo::errors;
@@ -61,13 +60,6 @@ pub(crate) async fn jwk_handler(
     );
     Ok((headers, Json(key::JsonWebKeySet { keys })))
 }
-
-// `SIGNING_ALG_RS256` is the only algorithm advertised in the
-// discovery document and the only one `tokenx` accepts — pull it in
-// here so a future change to the protocol constants surfaces as a
-// compile error rather than a silent JWKS drift.
-#[allow(dead_code)]
-const _: &str = SIGNING_ALG_RS256;
 
 #[cfg(test)]
 mod tests {

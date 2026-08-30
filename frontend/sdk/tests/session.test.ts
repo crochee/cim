@@ -61,6 +61,7 @@ describe('TokenEndpoint', () => {
   it('sends the authorization-code grant with PKCE', async () => {
     enqueue(200, tokenResponse());
     await client.tokens.authorizationCode({
+      client_id: 'cim',
       code: 'c1',
       redirect_uri: 'http://localhost:3000/callback',
       code_verifier: 'v1',
@@ -68,11 +69,11 @@ describe('TokenEndpoint', () => {
 
     const body = new URLSearchParams(String(calls[0]!.init.body));
     expect(body.get('grant_type')).toBe('authorization_code');
+    expect(body.get('client_id')).toBe('cim');
     expect(body.get('code')).toBe('c1');
     expect(body.get('redirect_uri')).toBe('http://localhost:3000/callback');
     expect(body.get('code_verifier')).toBe('v1');
-    // The client registry is retired: no client fields on the wire.
-    expect(body.get('client_id')).toBeNull();
+    // The client registry is retired: no client secret on the wire.
     expect(body.get('client_secret')).toBeNull();
   });
 
@@ -87,6 +88,28 @@ describe('TokenEndpoint', () => {
     const body = new URLSearchParams(String(calls[0]!.init.body));
     expect(body.get('grant_type')).toBe('urn:ietf:params:oauth:grant-type:jwt-bearer');
     expect(body.get('assertion')).toBe('assert');
+  });
+
+  it('sends RFC 8693 token exchanges for cross-account role assumption', async () => {
+    enqueue(200, {
+      access_token: 's',
+      token_type: 'bearer',
+      expires_in: 900,
+    });
+    await client.tokens.tokenExchange({
+      subject_token: 'live-token',
+      audience: '42',
+    });
+
+    const body = new URLSearchParams(String(calls[0]!.init.body));
+    expect(body.get('grant_type')).toBe(
+      'urn:ietf:params:oauth:grant-type:token-exchange',
+    );
+    expect(body.get('subject_token')).toBe('live-token');
+    expect(body.get('subject_token_type')).toBe(
+      'urn:ietf:params:oauth:token-type:access_token',
+    );
+    expect(body.get('audience')).toBe('42');
   });
 
   it('sends client_credentials to /token for service accounts', async () => {

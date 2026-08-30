@@ -34,7 +34,6 @@ export interface ClaimOpts {
     picture?: string;
     website?: string;
     gender?: string;
-    birthday?: string;
     birthdate?: string;
     zoneinfo?: string;
     locale?: string;
@@ -197,7 +196,8 @@ export interface SecretRotation {
 }
 export interface Role {
     id: string;
-    account_id: string;
+    /** null = platform-global role (visible to every account, managed by the platform). */
+    account_id: string | null;
     name: string;
     desc: string;
     created_at: string;
@@ -206,6 +206,8 @@ export interface Role {
 export interface RoleContent {
     name: string;
     desc: string;
+    /** Owning account; omit = platform-global role (platform callers only). */
+    account_id?: string;
 }
 export interface RoleListParams extends Pagination {
     id?: string;

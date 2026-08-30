@@ -9,12 +9,11 @@
 //! session JWT is minted on the same `/token` envelope as every other
 //! grant and no federation session is stored.
 //!
-//! Every external IdP fact used here (JWKS URI, token endpoint) comes
+//! Every external IdP fact used here (JWKS URI) comes
 //! from the provider's OIDC Discovery document, resolved live from the
 //! stored `issuer` and TTL-cached — the `oidc_provider` row stores
 //! nothing derivable. The discovery lookup ([`provider_metadata`])
-//! lives here too, shared with the end-user login callback's external
-//! password relay. Wrapping the flow as a [`Grant`] means the
+//! lives here too. Wrapping the flow as a [`Grant`] means the
 //! dispatcher needs no special arm for federation.
 
 use std::collections::HashMap;
@@ -34,6 +33,7 @@ use cim_storage::{
 use crate::oidc::authorize::{
     decode, Claims, Grant, Restriction, Token, TokenResponse,
 };
+use crate::oidc::store::OIDCStore;
 use crate::oidc::tokenx::JwkKey;
 use crate::AppState;
 
@@ -47,7 +47,6 @@ pub struct AssertionOpts {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct ProviderMetadata {
     pub(crate) jwks_uri: String,
-    pub(crate) token_endpoint: String,
 }
 
 /// issuer -> (metadata, fetched_at)
@@ -68,8 +67,7 @@ const METADATA_CACHE_TTL: i64 = 300;
 /// Resolve an external IdP's discovery metadata (JWKS URI + token
 /// endpoint) from its issuer well-known document, TTL-cached per
 /// issuer. This is the single discovery path for every external
-/// IdP operation — the stored row carries only the `issuer`. Shared
-/// with the end-user login callback's external password relay.
+/// IdP operation — the stored row carries only the `issuer`.
 pub(crate) async fn provider_metadata(
     issuer: &str,
 ) -> Result<ProviderMetadata> {
@@ -171,9 +169,9 @@ fn assertion_issuer(assertion: &str) -> Result<(String, Option<String>)> {
 }
 
 /// Verify a provider-signed JWT against its JWKS and return the
-/// claims. `require_aud` is `false` when the caller (the login
-/// callback's password-grant branch) does not require a configured
-/// `audience`; issuer validation always applies.
+/// claims. `require_aud` is `false` when the operator has not
+/// configured an `audience` for the provider — issuer validation
+/// always applies.
 fn verify_assertion(
     provider: &OidcProvider,
     require_aud: bool,
@@ -218,7 +216,10 @@ fn verify_assertion(
             &validation,
         ) {
             Ok(data) => return Ok(data.claims),
-            Err(err) => last_err = errors::any(err),
+            // An assertion that fails signature / iss / aud / exp /
+            // nbf validation is a client-side credential failure
+            // (RFC 7523 §3.1 `invalid_grant`), not a server fault.
+            Err(err) => last_err = errors::bad_request(&err),
         }
     }
     Err(last_err)
@@ -257,6 +258,11 @@ impl Grant for JwtBearerGrantHandler {
                 &oidc_provider::ListParams {
                     id: None,
                     name: None,
+                    // The exchange path has no caller account (the
+                    // assertion itself is the credential), so the
+                    // trust boundary is the provider's own `subjects`
+                    // regex — every row is resolvable by issuer.
+                    visible_account_id: None,
                     pagination: Pagination {
                         limit: 50,
                         count_disable: true,
@@ -323,16 +329,12 @@ impl Grant for JwtBearerGrantHandler {
 
         // The operator log keeps the token-surface shape: every
         // grant records `token.<grant_type>` with the subject.
-        crate::services::audit::record(
+        crate::services::audit::record_token_grant(
             app,
-            "token",
             "federation.jwt_bearer",
             "external",
             None,
-            None,
-            Some(serde_json::json!({
-                "ok": true,
-            })),
+            true,
         )
         .await;
         Ok(resp)
@@ -344,7 +346,9 @@ impl Grant for JwtBearerGrantHandler {
 /// response. The synthetic principal carries the mapped role and a
 /// restriction scoping it to the provider's owning account; nothing
 /// is stored (the token dies at its short expiry, the issuance is
-/// audited by the grant handler).
+/// audited by the grant handler). The audience is the resource
+/// server — the self provider id (RFC 9068 §2), the same value every
+/// other mint path stamps, so the API gate binds it.
 async fn issue_session(
     app: &AppState,
     provider: &OidcProvider,
@@ -353,12 +357,16 @@ async fn issue_session(
 ) -> Result<TokenResponse> {
     let ttl = app.config.sts_ttl;
     let session_subject = format!("oidc:{}:{}", provider.id, subject);
+    let store = crate::oidc::store::OIDCStoreImpl::new(app.clone());
+    let aud =
+        crate::oidc::authorize::audience_for(&store.self_provider_id().await?);
 
     let claims = Claims {
         claim: cim_storage::Claim {
             sub: session_subject,
             ..Default::default()
         },
+        aud,
         roles: vec![role_id],
         act: Some(subject.to_owned()),
         restriction: Some(Restriction {

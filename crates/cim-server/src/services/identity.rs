@@ -104,7 +104,7 @@ pub(crate) async fn provision_admin(
         .role
         .put(&role::Role {
             id: role_id.to_string(),
-            account_id: account_id.to_owned(),
+            account_id: Some(account_id.to_owned()),
             name: role_name.to_owned(),
             desc: format!("{scope} administrator"),
             ..Default::default()

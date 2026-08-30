@@ -4,6 +4,30 @@ use cim_storage::Interface;
 
 use crate::AppState;
 
+/// Token-grant audit: every `/token` grant records the same envelope
+/// (`category=token`, `detail.ok`), differing only in action /
+/// subject / account. The password, client_credentials and
+/// jwt-bearer grants all log through this helper so the operator
+/// trail keeps one shape.
+pub(crate) async fn record_token_grant(
+    app: &AppState,
+    action: &str,
+    subject: &str,
+    account_id: Option<&str>,
+    ok: bool,
+) {
+    record(
+        app,
+        "token",
+        action,
+        subject,
+        None,
+        account_id,
+        Some(serde_json::json!({ "ok": ok })),
+    )
+    .await;
+}
+
 /// Records an audit event (append-only store). Categories: `authn`,
 /// `token`, `authz`, `admin`.
 ///

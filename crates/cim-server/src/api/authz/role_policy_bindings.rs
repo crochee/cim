@@ -60,37 +60,57 @@ async fn create_role_policy_binding(
         ..Default::default()
     };
     app.store.role.get(&mut role_row).await?;
-    if !platform && !chain.contains(&role_row.account_id) {
+    // A platform-global role is platform-managed; an account role
+    // must belong to the caller's chain.
+    if !platform
+        && !role_row
+            .account_id
+            .as_deref()
+            .is_some_and(|a| chain.iter().any(|c| c == a))
+    {
         return Err(errors::forbidden(
             "role does not belong to an authorized account",
         )
         .into());
     }
 
-    // A global (platform) policy applies to every account chain at
-    // evaluation time; letting a tenant graft one onto its own role
-    // is a platform-wide privilege escalation.
-    let policy_row = policy::Policy {
+    // A binding pairs a role with a policy of the same scope: an
+    // account role takes that account's policy, a platform-global
+    // role takes a platform-global policy. Grafting a global policy
+    // onto an account role (or vice versa) is a platform-wide
+    // privilege escalation.
+    let mut policy_row = policy::Policy {
         id: input.policy_id.clone(),
         ..Default::default()
     };
-    if !platform && policy_row.account_id != Some(role_row.account_id.clone()) {
+    app.store.policy.get(&mut policy_row).await?;
+    if !platform && policy_row.account_id != role_row.account_id {
         return Err(errors::forbidden(
             "policy does not belong to the role's account",
         )
         .into());
     }
 
-    // The authz decision targets the account that owns the role.
-    info.is_allow(&app, account_context(&role_row.account_id))
-        .await?;
+    // The authz decision targets the account that owns the role; a
+    // platform-global role is authorized in the caller's own scope
+    // (platform callers only, by the checks above).
+    let scope = role_row
+        .account_id
+        .clone()
+        .unwrap_or_else(|| info.default_account());
+    info.is_allow(&app, account_context(&scope)).await?;
 
     let id = next_id().map_err(errors::any)?;
     app.store
         .role_policy_binding
         .put(&RolePolicyBinding {
             id: id.to_string(),
-            account_id: role_row.account_id,
+            // `0` = platform-global binding ownership (the same
+            // convention `oidc_provider::rebind` uses via
+            // `COALESCE(role.account_id, 0)`): no account chain ever
+            // contains it, so tenant-scoped lists and the legacy
+            // empty-account admin gate keep it platform-only.
+            account_id: role_row.account_id.unwrap_or_else(|| "0".to_owned()),
             role_id: input.role_id,
             policy_id: input.policy_id,
             condition: input.condition,

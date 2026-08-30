@@ -7,6 +7,8 @@ use axum_extra::{
 };
 use serde::Serialize;
 
+use cim_storage::{group_user, Interface, List, Pagination};
+
 use crate::error::Result;
 use crate::oidc::authorize::Claims;
 use crate::oidc::store::OIDCStore;
@@ -32,6 +34,12 @@ pub struct UserInfo {
     pub locale: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preferred_username: Option<String>,
+    /// Group memberships of the token's subject (group ids, the
+    /// canonical identifier `role_assignment` keys on). Omitted when
+    /// the subject is not a user (federated / service-account tokens
+    /// have no `group_user` rows).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
 }
 
 impl From<Claims> for UserInfo {
@@ -44,8 +52,50 @@ impl From<Claims> for UserInfo {
             picture: claims.claim.opts.picture.clone(),
             locale: claims.claim.opts.locale.clone(),
             preferred_username: claims.claim.opts.preferred_username.clone(),
+            groups: Vec::new(),
         }
     }
+}
+
+/// All group ids the subject belongs to, paged until exhausted (the
+/// storage default page is 20; a user may belong to more). `deleted`
+/// memberships are filtered by the store itself.
+async fn group_ids_for_user(
+    app: &AppState,
+    user_id: &str,
+) -> Result<Vec<String>> {
+    const PAGE: u64 = 100;
+    let mut groups = Vec::new();
+    let mut offset = 0u64;
+    loop {
+        let mut list = List::default();
+        app.store
+            .group_user
+            .list(
+                &group_user::ListParams {
+                    id: None,
+                    group_id: None,
+                    user_id: Some(user_id.to_owned()),
+                    account_id: None,
+                    pagination: Pagination {
+                        limit: PAGE,
+                        offset,
+                        count_disable: true,
+                        ..Default::default()
+                    },
+                },
+                &mut list,
+            )
+            .await?;
+        for row in &list.data {
+            groups.push(row.group_id.clone());
+        }
+        if (list.data.len() as u64) < PAGE {
+            break;
+        }
+        offset += PAGE;
+    }
+    Ok(groups)
 }
 
 pub(crate) async fn userinfo(
@@ -60,7 +110,13 @@ pub(crate) async fn userinfo(
     let aud: HashSet<String> =
         std::iter::once(store.self_provider_id().await?).collect();
     let claims = app.access_token.verify_aud(info.token(), &aud).await?;
-    Ok(Json(claims.into()))
+    let mut user_info = UserInfo::from(claims.clone());
+    // Only a plain user token (no federation roles, no client
+    // identity) has group memberships to report.
+    if claims.roles.is_empty() && claims.client_id.is_none() {
+        user_info.groups = group_ids_for_user(&app, &claims.claim.sub).await?;
+    }
+    Ok(Json(user_info))
 }
 
 #[cfg(test)]
@@ -106,5 +162,46 @@ mod tests {
         assert!(json.get("iat").is_none());
         assert!(json.get("exp").is_none());
         assert!(json.get("iss").is_none());
+        // No memberships on the token itself — the groups claim is
+        // only populated from the store by the handler.
+        assert!(json.get("groups").is_none());
+    }
+
+    #[test]
+    fn userinfo_groups_claim_wire_shape() {
+        let claims = Claims {
+            aud: "cim".into(),
+            iat: 1,
+            exp: 2,
+            nbf: 3,
+            iss: "http://x".into(),
+            jti: "j".into(),
+            claim: Claim {
+                sub: "u1".into(),
+                opts: Default::default(),
+            },
+            ..Default::default()
+        };
+        let info = UserInfo {
+            groups: vec!["g1".into(), "g2".into()],
+            ..UserInfo::from(claims)
+        };
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(json["groups"], serde_json::json!(["g1", "g2"]));
+        assert_eq!(json["sub"], "u1");
+
+        // Empty memberships are omitted, not `groups: []`.
+        let empty = UserInfo {
+            groups: Vec::new(),
+            ..UserInfo::from(Claims {
+                claim: Claim {
+                    sub: "u1".into(),
+                    opts: Default::default(),
+                },
+                ..Default::default()
+            })
+        };
+        let json = serde_json::to_value(&empty).unwrap();
+        assert!(json.get("groups").is_none());
     }
 }

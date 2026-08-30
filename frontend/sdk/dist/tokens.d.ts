@@ -5,6 +5,11 @@ export interface ClientCredentials {
     client_secret: string;
 }
 export interface AuthorizationCodeGrantInput {
+    /**
+     * Relying party the code was issued to — the self provider id or
+     * name (RFC 6749 §4.1.3, REQUIRED for public clients).
+     */
+    client_id: string;
     code: string;
     /** Must match the redirect_uri used in the /authorize request. */
     redirect_uri: string;
@@ -27,7 +32,8 @@ export declare class TokenEndpoint {
      * browser round-trips through the server's end-user page and lands
      * back on the console callback with a code; exchange it here for the
      * access/refresh pair. The client registry is retired, so no client
-     * credentials are sent — the code itself names the issuer.
+     * credentials are sent — the code names its issuer and the request
+     * names the relying party via `client_id` (RFC 6749 §4.1.3).
      */
     authorizationCode(input: AuthorizationCodeGrantInput): Promise<TokenResponse>;
     /** Client-credentials grant: the OAuth client itself is the subject. */
@@ -39,6 +45,18 @@ export declare class TokenEndpoint {
      * is a plain [`TokenResponse`].
      */
     jwtBearer(assertion: string): Promise<TokenResponse>;
+    /**
+     * RFC 8693 token exchange (cross-account `AssumeRole`): exchange a
+     * live access token for a new token scoped to the role named by
+     * `audience` (a role id). The issued token carries the assumed
+     * role, is confined to the role's owning account subtree, and
+     * expires no later than the subject token. The target role's policy
+     * set must Allow `sts:AssumeRole` for the subject.
+     */
+    tokenExchange(input: {
+        subject_token: string;
+        audience: string;
+    }): Promise<TokenResponse>;
 }
 /** GET /userinfo — claims for the current bearer token. */
 export declare class UserInfoEndpoint {

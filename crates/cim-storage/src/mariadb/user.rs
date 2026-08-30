@@ -58,9 +58,9 @@ impl Interface for UserImpl {
             (`id`,`account_id`,`desc`,`email`,`email_verified`,
             `name`,`given_name`,`family_name`,`middle_name`,`nickname`,
             `preferred_username`,`profile`,`picture`,`website`,`gender`,
-            `birthday`,`birthdate`,`zoneinfo`,`locale`,`phone_number`,
+            `birthdate`,`zoneinfo`,`locale`,`phone_number`,
             `phone_number_verified`,`address`,`secret`,`password`,`status`,`attrs`)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);"#,
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);"#,
         )
         .bind(&input.id)
         .bind(&input.account_id)
@@ -77,7 +77,6 @@ impl Interface for UserImpl {
         .bind(&input.claim.picture)
         .bind(&input.claim.website)
         .bind(&input.claim.gender)
-        .bind(&input.claim.birthday)
         .bind(&input.claim.birthdate)
         .bind(&input.claim.zoneinfo)
         .bind(&input.claim.locale)
@@ -174,7 +173,7 @@ impl Interface for UserImpl {
                 r#"SELECT `id`,`account_id`,`desc`,`email`,`email_verified`,
                 `name`,`given_name`,`family_name`,`middle_name`,`nickname`,
                 `preferred_username`,`profile`,`picture`,`website`,`gender`,
-                `birthday`,`birthdate`,`zoneinfo`,`locale`,`phone_number`,
+                `birthdate`,`zoneinfo`,`locale`,`phone_number`,
                 `phone_number_verified`,`address`,`secret`,`password`,`status`,`attrs`,`created_at`,`updated_at`
                 FROM `user`
                 WHERE id = ? AND `deleted` = 0;"#,
@@ -225,7 +224,6 @@ impl Interface for UserImpl {
             picture: row.try_get("picture").map_err(errors::any)?,
             website: row.try_get("website").map_err(errors::any)?,
             gender: row.try_get("gender").map_err(errors::any)?,
-            birthday: row.try_get("birthday").map_err(errors::any)?,
             birthdate: row.try_get("birthdate").map_err(errors::any)?,
             zoneinfo: row.try_get("zoneinfo").map_err(errors::any)?,
             locale: row.try_get("locale").map_err(errors::any)?,
@@ -286,7 +284,7 @@ impl Interface for UserImpl {
                 r#"SELECT `id`,`account_id`,`desc`,`email`,`email_verified`,
                 `name`,`given_name`,`family_name`,`middle_name`,`nickname`,
                 `preferred_username`,`profile`,`picture`,`website`,`gender`,
-                `birthday`,`birthdate`,`zoneinfo`,`locale`,`phone_number`,
+                `birthdate`,`zoneinfo`,`locale`,`phone_number`,
                 `phone_number_verified`,`address`,`status`,`attrs`,`created_at`,`updated_at`
                 FROM `user`
                 WHERE {};"#,
@@ -337,7 +335,6 @@ impl Interface for UserImpl {
                     picture: row.try_get("picture").map_err(errors::any)?,
                     website: row.try_get("website").map_err(errors::any)?,
                     gender: row.try_get("gender").map_err(errors::any)?,
-                    birthday: row.try_get("birthday").map_err(errors::any)?,
                     birthdate: row.try_get("birthdate").map_err(errors::any)?,
                     zoneinfo: row.try_get("zoneinfo").map_err(errors::any)?,
                     locale: row.try_get("locale").map_err(errors::any)?,

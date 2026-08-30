@@ -155,7 +155,7 @@ async fn main() {
     // 5. /token (authorization_code + PKCE) ----------------------------
     let tokens = sdk
         .tokens()
-        .authorization_code(&code, REDIRECT_URI, &verifier)
+        .authorization_code("cim", &code, REDIRECT_URI, &verifier)
         .await
         .expect("token exchange");
     check("access token minted", !tokens.access_token.is_empty());

@@ -56,8 +56,6 @@ pub struct ClaimOpts {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gender: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub birthday: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub birthdate: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zoneinfo: Option<String>,
@@ -307,7 +305,9 @@ pub struct SecretRotation {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Role {
     pub id: String,
-    pub account_id: String,
+    /// Owning account; NULL = platform-global role (visible to every
+    /// account, managed by the platform).
+    pub account_id: Option<String>,
     pub name: String,
     pub desc: String,
     pub created_at: NaiveDateTime,
@@ -318,6 +318,11 @@ pub struct Role {
 pub struct RoleContent {
     pub name: String,
     pub desc: String,
+    /// Owning account; omit = platform-global role (platform
+    /// callers only). Account callers are pinned to their own
+    /// account server-side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

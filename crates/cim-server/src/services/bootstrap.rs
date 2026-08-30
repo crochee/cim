@@ -4,7 +4,6 @@ use cim_storage::{
     key::{Keys, VerificationKey},
     oidc_provider, user, Interface, List, Pagination,
 };
-use rand::distr::SampleString;
 use tracing::info;
 
 use crate::oidc::SELF_PROVIDER_NAME;
@@ -65,9 +64,9 @@ where
 /// and ensure the OIDC signing key exists.
 ///
 /// cim is itself an OIDC provider. The row stores only what is not
-/// derivable: the `issuer` and the RP `client_secret`. The OP's own
-/// discovery document is composed from the server config at request
-/// time (`crate::oidc::provider::discovery`), so nothing about the
+/// derivable: the `issuer`. The OP's own discovery document is
+/// composed from the server config at request time
+/// (`crate::oidc::provider::discovery`), so nothing about the
 /// endpoints or capability lists is persisted.
 /// Idempotent: an existing row is left untouched, so restarts are
 /// no-ops and a pre-provisioned row survives.
@@ -85,6 +84,7 @@ pub async fn register_self_provider(app: &AppState) -> Result<()> {
             &oidc_provider::ListParams {
                 id: None,
                 name: Some(SELF_PROVIDER_NAME.to_string()),
+                visible_account_id: None,
                 pagination: Pagination {
                     count_disable: true,
                     limit: 1,
@@ -96,13 +96,10 @@ pub async fn register_self_provider(app: &AppState) -> Result<()> {
         .await?;
     if providers.data.is_empty() {
         let id = next_id().map_err(errors::any)?;
-        // A fresh client secret so the self row is a complete
-        // confidential client record. Everything else the row could
-        // carry (endpoints, capability lists) is served from the
-        // issuer's well-known document — composed from the config, not
-        // stored.
-        let client_secret =
-            rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 40);
+        // The self row stores only what is not derivable: the issuer.
+        // It carries no client credentials — every self-OP grant path
+        // (code + PKCE, password, refresh) authenticates the user, not
+        // an OAuth client.
         app.store
             .oidc_provider
             .put(&oidc_provider::OidcProvider {
@@ -110,8 +107,6 @@ pub async fn register_self_provider(app: &AppState) -> Result<()> {
                 name: SELF_PROVIDER_NAME.to_string(),
                 issuer: app.config.base_url(),
                 audience: None,
-                client_id: None,
-                client_secret: Some(client_secret),
                 ..Default::default()
             })
             .await?;

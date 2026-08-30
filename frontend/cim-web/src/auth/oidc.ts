@@ -159,6 +159,7 @@ export async function exchangeAuthorizationCode(
   const run = (async () => {
     try {
       const response = await client.tokens.authorizationCode({
+        client_id: SELF_PROVIDER_CLIENT_ID,
         code,
         redirect_uri: pending.redirectUri,
         code_verifier: pending.verifier,

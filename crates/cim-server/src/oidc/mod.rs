@@ -18,11 +18,13 @@
 //! single source of truth shared by the discovery document, the OP
 //! router, the end-user login page, and every grant handler.
 //!
-//! # One surface, two audiences
+//! # One surface, one audience
 //!
 //! The OIDC surface is the **only** authentication boundary —
 //! internal callers and external callers authenticate through the
-//! same endpoints:
+//! same endpoints, and every token they mint carries the same
+//! audience — the self provider id, the resource server the API
+//! gate protects (RFC 9068 §2):
 //!
 //! - the in-process cim console goes through `/authorize` →
 //!   `/login` → `/token` like any other RP;
@@ -39,22 +41,25 @@
 //! RP-shape of the in-process login (PKCE, single-use auth codes,
 //! OIDC `nonce`, `at_hash` on id_tokens, SameSite state cookie on
 //! `/login`) is the same one any external RP sees. The single
-//! [`authorize::GrantRegistry`] dispatch is how the four grants
-//! share the same transport — new grants register an impl, not a
-//! handler.
+//! [`authorize::GrantRegistry`] dispatch is how the six grants
+//! (authorization_code, refresh_token, client_credentials, password,
+//! jwt-bearer, token-exchange) share the same transport — new grants
+//! register an impl, not a handler. The token-set issuance they share
+//! (access + id `at_hash` pair, rotating refresh session) lives in
+//! [`authorize::issue`].
 //!
 //! # To swap the end-user login
 //!
 //! Replace the [`end_user`] module: the OP only talks to it through
 //! [`end_user::LOGIN_PATH`] and the
-//! [`provider::authorize::AuthRequestState`] contract. Federation
-//! providers (the `oidc_provider` rows whose `name` differs from the
-//! self 'cim' row) are listed on the in-process `/login` page, and the
-//! form always posts to cim's own `POST /login/callback`
-//! ([`end_user::CALLBACK_PATH`]); the pending request's `client_id`
-//! picks the authenticating row — self 'cim' runs the local password
-//! grant, external rows forward the credentials to their token
-//! endpoint (discovered live from the issuer, never stored).
+//! [`provider::authorize::AuthRequestState`] contract. The in-process
+//! `/login` page authenticates against the self 'cim' row only, and
+//! the form always posts to cim's own `POST /login/callback`
+//! ([`end_user::CALLBACK_PATH`]). External federation providers
+//! (the `oidc_provider` rows whose `name` differs from the self
+//! 'cim' row) are reached through the `/token` `jwt-bearer` grant,
+//! never through the browser login — the password relay to external
+//! IdPs was removed (OAuth 2.1 / RFC 9700).
 //!
 //! # Out of scope (for now)
 //!

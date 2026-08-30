@@ -300,8 +300,6 @@ pub struct ClaimOpts {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gender: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub birthday: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub birthdate: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zoneinfo: Option<String>,

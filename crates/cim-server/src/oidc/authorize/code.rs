@@ -7,15 +7,21 @@ use cim_slo::{errors, Result};
 use cim_storage::{refresh_token, Interface};
 
 use crate::oidc::authorize;
-use crate::oidc::authorize::Claims;
-use crate::oidc::protocol::{CODE_CHALLENGE_METHOD_S256, SCOPE_OFFLINE_ACCESS};
+use crate::oidc::protocol::CODE_CHALLENGE_METHOD_S256;
 use crate::oidc::store::{OIDCStore, OIDCStoreImpl};
 
 #[derive(Debug, Deserialize)]
 pub struct CodeGrantOptions {
+    /// RFC 6749 §4.1.3 / OIDC Core §3.1.3.2: REQUIRED for public
+    /// clients that do not authenticate — the relying party the code
+    /// was issued to. Only the self provider row (id or name) is valid.
+    pub client_id: String,
     pub code: String,
     pub redirect_uri: String,
-    pub code_verifier: Option<String>,
+    /// RFC 7636 §4.5: REQUIRED — PKCE S256 is mandatory on
+    /// `/authorize`, so every code carries a challenge to check it
+    /// against.
+    pub code_verifier: String,
 }
 
 pub struct CodeGrant<'a, T, R> {
@@ -28,15 +34,18 @@ where
     T: authorize::Token,
     R: Interface<T = refresh_token::RefreshToken>,
 {
-    /// `client_id` is the relying-party label the refresh session is
-    /// bound to (the self provider id). The code itself carries the
-    /// client it was minted for; PKCE + redirect_uri + single-use are
-    /// the protections — with the client registry retired there is no
-    /// authenticated client to bind against.
+    /// Redeem an authorization code. The code carries everything the
+    /// exchange needs — the client it was minted for, the PKCE
+    /// challenge, the redirect target, the identity claim — so no
+    /// client is looked up at exchange time (the client registry is
+    /// retired). The token request's `client_id` is still required
+    /// and bound to the code's own client (RFC 6749 §4.1.3); PKCE +
+    /// redirect_uri + single-use are the remaining protections; the
+    /// refresh session binds the code's own `client_id` (the self
+    /// provider id).
     pub async fn grant(
         &self,
         store: &dyn OIDCStore,
-        client_id: &str,
         opts: &CodeGrantOptions,
     ) -> Result<authorize::TokenResponse> {
         if opts.code.is_empty() {
@@ -48,24 +57,29 @@ where
             return Err(errors::bad_request("code is expired"));
         }
 
-        // PKCE: a stored challenge with no verifier is a hard fail;
-        // an unknown method also fails closed (the authorize endpoint
-        // already rejected plain; S256 is the only path the OP
-        // mints). The empty/empty bypass is closed upstream in
-        // `authorize::parse_auth_request`.
-        let code_verifier = opts.code_verifier.clone().unwrap_or_default();
-        if code_verifier.is_empty() && !auth_code.code_challenge.is_empty() {
+        // RFC 6749 §4.1.3: the token request must name the client the
+        // code was issued to. Every code is minted for the self
+        // provider row, so the presented value must name that row —
+        // by id (the code's bound client) or by name — mirroring the
+        // `/authorize` rule in `parse_auth_request`. The name is the
+        // registered constant by construction (`self_provider()` finds
+        // the row by it), so the check needs no provider-table read on
+        // the exchange hot path.
+        if opts.client_id != auth_code.client_id
+            && opts.client_id != crate::oidc::SELF_PROVIDER_NAME
+        {
             return Err(errors::bad_request(
-                "Expecting parameter code_verifier in PKCE flow.",
+                "client_id does not match the code's relying party",
             ));
         }
-        if !code_verifier.is_empty() && auth_code.code_challenge.is_empty() {
-            return Err(errors::bad_request(
-                "No PKCE flow started. Cannot check code_verifier.",
-            ));
-        }
+
+        // PKCE (RFC 7636): S256 is the only method the OP mints
+        // (`parse_auth_request` rejects plain and empty challenges),
+        // so the verifier is mandatory and the stored method is
+        // trusted. A stored challenge with no verifier is a hard
+        // fail; an unknown method also fails closed.
         let code_challenge = calculate_code_challenge(
-            &code_verifier,
+            &opts.code_verifier,
             &auth_code.code_challenge_method,
         )?;
         if code_challenge != auth_code.code_challenge {
@@ -90,47 +104,32 @@ where
             return Err(errors::bad_request("code has already been used"));
         }
 
-        let audience_str =
-            crate::oidc::authorize::audience_for(&auth_code.client_id);
-
-        let base_claims = Claims {
-            claim: auth_code.claim.clone(),
-            nonce: Some(auth_code.nonce.clone()),
-            aud: audience_str,
-            ..Default::default()
-        };
-
-        // Mint the access token first so we can compute `at_hash` for
-        // the id_token per OIDC Core §3.1.3.7 / RFC 7519 §3.1.6.
-        let (access_token, _) = self.token_creator.token(&base_claims).await?;
-        let at_hash = at_hash_for(&access_token);
-        let mut id_claims = base_claims.clone();
-        id_claims.at_hash = Some(at_hash);
-        let (id_token, expires_in) =
-            self.token_creator.token(&id_claims).await?;
-
-        let mut refresh_token_value = None;
-        if auth_code.scopes.contains(&SCOPE_OFFLINE_ACCESS.to_owned()) {
-            let rt = authorize::RefreshTokenHandler {
-                refresh_token_store: self.refresh_token_store,
-            };
-            refresh_token_value = Some(
-                rt.handle(
-                    auth_code.scopes.clone(),
-                    client_id,
-                    &auth_code.nonce,
-                    &auth_code.claim,
-                )
-                .await?,
-            );
-        }
+        // Mint the access/id pair and — only for `offline_access` — a
+        // fresh rotating session, through the shared issuance helpers
+        // every user-session grant uses (access first, `at_hash` on
+        // the id_token, OIDC Core §3.1.3.7).
+        let minted = authorize::issue::mint_user_tokens(
+            self.token_creator,
+            &auth_code.claim,
+            &auth_code.client_id,
+            Some(&auth_code.nonce),
+        )
+        .await?;
+        let refresh_token_value = authorize::issue::issue_refresh_session(
+            self.refresh_token_store,
+            &auth_code.client_id,
+            &auth_code.claim,
+            &auth_code.scopes,
+            &auth_code.nonce,
+        )
+        .await?;
 
         Ok(authorize::TokenResponse {
-            access_token,
+            access_token: minted.access_token,
             token_type: "bearer".to_owned(),
-            expires_in,
+            expires_in: minted.expires_in,
             refresh_token: refresh_token_value,
-            id_token: Some(id_token),
+            id_token: Some(minted.id_token),
             scopes: Some(auth_code.scopes),
         })
     }
@@ -157,21 +156,12 @@ impl crate::oidc::authorize::Grant for CodeGrantHandler {
     ) -> Result<crate::oidc::authorize::TokenResponse> {
         let opts: CodeGrantOptions = crate::oidc::authorize::decode(form)?;
         let store: &dyn OIDCStore = &OIDCStoreImpl::new(app.clone());
-        let client_id = store.self_provider_id().await?;
         let grant = CodeGrant {
             token_creator: &app.access_token,
             refresh_token_store: &app.store.refresh,
         };
-        let resp = grant.grant(store, &client_id, &opts).await?;
-        Ok(resp)
+        grant.grant(store, &opts).await
     }
-}
-
-/// RFC 7519 §3.1.6 / OIDC Core §3.1.3.7: `at_hash` is the
-/// base64url-encoded leftmost 128 bits of SHA-256(access_token).
-pub(crate) fn at_hash_for(access_token: &str) -> String {
-    let digest = Sha256::digest(access_token.as_bytes());
-    general_purpose::URL_SAFE_NO_PAD.encode(&digest[..16])
 }
 
 fn calculate_code_challenge(
@@ -196,69 +186,10 @@ fn calculate_code_challenge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::oidc::authorize::Token;
-    use crate::oidc::store::OIDCStore;
-    use async_trait::async_trait;
-    use cim_slo::Result as SloResult;
-    use cim_storage::{
-        authcode, authrequest, oidc_provider, refresh_token, Interface, List,
+    use crate::oidc::store::test_util::{
+        DummyRefresh, MockOidcStore, MockTokenCreator,
     };
-    use mockall::mock;
-
-    mock! {
-        pub GrantStore {}
-        #[async_trait]
-        impl OIDCStore for GrantStore {
-            async fn self_provider(&self) -> SloResult<oidc_provider::OidcProvider>;
-            async fn self_provider_id(&self) -> SloResult<String>;
-            async fn list_providers(&self) -> SloResult<Vec<oidc_provider::OidcProvider>>;
-            async fn get_auth_request_by_state(&self, state: &str) -> SloResult<authrequest::AuthRequest>;
-            async fn put_auth_request(&self, req: &authrequest::AuthRequest) -> SloResult<()>;
-            async fn delete_auth_request(&self, req: &authrequest::AuthRequest) -> SloResult<()>;
-            async fn get_auth_code(&self, id: &str) -> SloResult<authcode::AuthCode>;
-            async fn put_auth_code(&self, code: &authcode::AuthCode) -> SloResult<()>;
-            async fn consume_auth_code(&self, id: &str) -> SloResult<bool>;
-            async fn get_refresh(&self, id: &str) -> SloResult<refresh_token::RefreshToken>;
-            async fn put_refresh(&self, rt: &refresh_token::RefreshToken) -> SloResult<()>;
-            async fn revoke_refresh(&self, id: &str) -> SloResult<()>;
-            async fn rotate_refresh(&self, rt: &refresh_token::RefreshToken, expected_token: &str) -> SloResult<bool>;
-        }
-    }
-
-    mock! {
-        pub Mint {}
-        #[async_trait]
-        impl Token for Mint {
-            async fn token(&self, claims: &Claims) -> SloResult<(String, i64)>;
-            async fn token_with_ttl(&self, claims: &Claims, ttl_sec: i64) -> SloResult<(String, i64)>;
-        }
-    }
-
-    // `CodeGrant` carries `refresh_token_store` as an
-    // `Interface`-bounded field; the grant body only touches it for
-    // `offline_access`, so an inert double satisfies the bound.
-    struct DummyRefresh;
-    #[async_trait]
-    impl Interface for DummyRefresh {
-        type T = refresh_token::RefreshToken;
-        type L = ();
-        async fn put(&self, _input: &Self::T) -> SloResult<()> {
-            Ok(())
-        }
-        async fn delete(&self, _input: &Self::T) -> SloResult<()> {
-            Ok(())
-        }
-        async fn get(&self, _output: &mut Self::T) -> SloResult<()> {
-            Ok(())
-        }
-        async fn list(
-            &self,
-            _opts: &Self::L,
-            _output: &mut List<Self::T>,
-        ) -> SloResult<()> {
-            Ok(())
-        }
-    }
+    use cim_storage::authcode;
 
     /// A live auth code: S256 PKCE (the only method the OP mints),
     /// matching redirect_uri, unexpired.
@@ -283,13 +214,16 @@ mod tests {
 
     fn options() -> CodeGrantOptions {
         CodeGrantOptions {
+            client_id: "1".to_owned(),
             code: "code-1".to_owned(),
             redirect_uri: String::new(),
-            code_verifier: Some("verifier".to_owned()),
+            code_verifier: "verifier".to_owned(),
         }
     }
 
-    fn grant<'a>(mint: &'a MockMint) -> CodeGrant<'a, MockMint, DummyRefresh> {
+    fn grant<'a>(
+        mint: &'a MockTokenCreator,
+    ) -> CodeGrant<'a, MockTokenCreator, DummyRefresh> {
         CodeGrant {
             token_creator: mint,
             refresh_token_store: &DummyRefresh,
@@ -301,18 +235,18 @@ mod tests {
     /// replica), the grant must NOT mint anything.
     #[tokio::test]
     async fn consume_loser_never_mints() {
-        let mut store = MockGrantStore::new();
+        let mut store = MockOidcStore::new();
         store
             .expect_get_auth_code()
             .returning(move |_| Ok(live_code()));
         store.expect_consume_auth_code().returning(|_| Ok(false));
 
-        let mut mint = MockMint::new();
+        let mut mint = MockTokenCreator::new();
         mint.expect_token().never();
         mint.expect_token_with_ttl().never();
 
         let err = grant(&mint)
-            .grant(&store, "1", &options())
+            .grant(&store, &options())
             .await
             .expect_err("lost consume must reject the grant");
         assert!(err.to_string().contains("already been used"));
@@ -322,7 +256,7 @@ mod tests {
     /// (access + id); the consumed id is the one read from the store.
     #[tokio::test]
     async fn consume_winner_mints_tokens() {
-        let mut store = MockGrantStore::new();
+        let mut store = MockOidcStore::new();
         store
             .expect_get_auth_code()
             .returning(move |_| Ok(live_code()));
@@ -331,14 +265,14 @@ mod tests {
             Ok(true)
         });
 
-        let mut mint = MockMint::new();
+        let mut mint = MockTokenCreator::new();
         mint.expect_token()
             .times(2)
             .returning(|_| Ok(("access-token".to_owned(), 3600)));
         mint.expect_token_with_ttl().never();
 
         let resp = grant(&mint)
-            .grant(&store, "1", &options())
+            .grant(&store, &options())
             .await
             .expect("winner mints");
         assert_eq!(resp.access_token, "access-token");
@@ -346,5 +280,79 @@ mod tests {
             resp.refresh_token.is_none(),
             "no offline_access scope requested"
         );
+    }
+
+    /// RFC 6749 §4.1.3: the token request's `client_id` must name the
+    /// relying party the code was issued to. The self provider row's
+    /// NAME is accepted alongside its id — the `/authorize` rule.
+    /// The name is the registered constant, so no provider row is read
+    /// on the exchange path.
+    #[tokio::test]
+    async fn client_id_may_name_the_self_provider() {
+        let mut store = MockOidcStore::new();
+        store
+            .expect_get_auth_code()
+            .returning(move |_| Ok(live_code()));
+        store.expect_consume_auth_code().returning(|_| Ok(true));
+
+        let mut mint = MockTokenCreator::new();
+        mint.expect_token()
+            .times(2)
+            .returning(|_| Ok(("access-token".to_owned(), 3600)));
+        mint.expect_token_with_ttl().never();
+
+        let mut opts = options();
+        opts.client_id = crate::oidc::SELF_PROVIDER_NAME.to_owned();
+        let resp = grant(&mint)
+            .grant(&store, &opts)
+            .await
+            .expect("the self provider name is a valid client_id");
+        assert_eq!(resp.access_token, "access-token");
+    }
+
+    /// A token request naming a client the code was not issued to is
+    /// rejected before any PKCE or consume work.
+    #[tokio::test]
+    async fn client_id_mismatch_is_rejected() {
+        let mut store = MockOidcStore::new();
+        store
+            .expect_get_auth_code()
+            .returning(move |_| Ok(live_code()));
+        store.expect_consume_auth_code().never();
+
+        let mut mint = MockTokenCreator::new();
+        mint.expect_token().never();
+        mint.expect_token_with_ttl().never();
+
+        let mut opts = options();
+        opts.client_id = "someone-else".to_owned();
+        let err = grant(&mint)
+            .grant(&store, &opts)
+            .await
+            .expect_err("a foreign client_id must be rejected");
+        assert!(err.to_string().contains("client_id"));
+    }
+
+    /// PKCE verifier is mandatory: a missing verifier against a stored
+    /// challenge is a hard fail before any minting.
+    #[tokio::test]
+    async fn missing_verifier_is_rejected() {
+        let mut store = MockOidcStore::new();
+        store
+            .expect_get_auth_code()
+            .returning(move |_| Ok(live_code()));
+        store.expect_consume_auth_code().never();
+
+        let mut mint = MockTokenCreator::new();
+        mint.expect_token().never();
+        mint.expect_token_with_ttl().never();
+
+        let mut opts = options();
+        opts.code_verifier = String::new();
+        let err = grant(&mint)
+            .grant(&store, &opts)
+            .await
+            .expect_err("an empty verifier must be rejected");
+        assert!(err.to_string().contains("code_challenge"));
     }
 }

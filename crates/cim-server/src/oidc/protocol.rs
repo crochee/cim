@@ -47,6 +47,22 @@ pub const GRANT_TYPE_PASSWORD: &str = "password";
 /// RFC 7523 assertion grant (federation, `AssumeRoleWithOIDC`).
 pub const GRANT_TYPE_JWT_BEARER: &str =
     "urn:ietf:params:oauth:grant-type:jwt-bearer";
+/// RFC 8693 token-exchange grant (cross-account `AssumeRole`).
+pub const GRANT_TYPE_TOKEN_EXCHANGE: &str =
+    "urn:ietf:params:oauth:grant-type:token-exchange";
+
+// ---- token types (RFC 8693 §2.1) --------------------------------------
+
+/// The only token type the OP accepts as a subject / issues as a
+/// result of a token exchange.
+pub const TOKEN_TYPE_ACCESS_TOKEN: &str =
+    "urn:ietf:params:oauth:token-type:access_token";
+
+// ---- PDP actions -------------------------------------------------------
+
+/// The action a role's policy statement must Allow for a subject to
+/// assume the role through the token-exchange grant.
+pub const ACTION_ASSUME_ROLE: &str = "sts:AssumeRole";
 
 // ---- response types ----------------------------------------------------
 

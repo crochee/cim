@@ -38,16 +38,14 @@ impl Interface for OidcProviderImpl {
         };
         sqlx::query(
             r#"REPLACE INTO `oidc_provider`
-            (`id`,`account_id`,`name`,`issuer`,`audience`,`client_id`,`client_secret`)
-            VALUES(?,?,?,?,?,?,?);"#,
+            (`id`,`account_id`,`name`,`issuer`,`audience`)
+            VALUES(?,?,?,?,?);"#,
         )
         .bind(id)
         .bind(account_id)
         .bind(&input.name)
         .bind(&input.issuer)
         .bind(&input.audience)
-        .bind(&input.client_id)
-        .bind(&input.client_secret)
         .execute(&self.pool)
         .await
         .map_err(errors::any)?;
@@ -80,7 +78,7 @@ impl Interface for OidcProviderImpl {
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
         let row = match sqlx::query(
-            r#"SELECT `id`,`account_id`,`name`,`issuer`,`audience`,`client_id`,`client_secret`,`created_at`,`updated_at`
+            r#"SELECT `id`,`account_id`,`name`,`issuer`,`audience`,`created_at`,`updated_at`
                 FROM `oidc_provider`
                 WHERE id = ? AND `deleted` = 0;"#,
         )
@@ -106,9 +104,6 @@ impl Interface for OidcProviderImpl {
         output.name = row.try_get("name").map_err(errors::any)?;
         output.issuer = row.try_get("issuer").map_err(errors::any)?;
         output.audience = row.try_get("audience").map_err(errors::any)?;
-        output.client_id = row.try_get("client_id").map_err(errors::any)?;
-        output.client_secret =
-            row.try_get("client_secret").map_err(errors::any)?;
         output.created_at = row.try_get("created_at").map_err(errors::any)?;
         output.updated_at = row.try_get("updated_at").map_err(errors::any)?;
         Ok(())
@@ -148,7 +143,7 @@ impl Interface for OidcProviderImpl {
         output.offset = opts.pagination.offset;
 
         let rows = sqlx::query(sqlx::AssertSqlSafe( format!(
-                r#"SELECT `id`,`account_id`,`name`,`issuer`,`audience`,`client_id`,`client_secret`,`created_at`,`updated_at`
+                r#"SELECT `id`,`account_id`,`name`,`issuer`,`audience`,`created_at`,`updated_at`
                 FROM `oidc_provider`
                 WHERE {};"#,
                 wheres,
@@ -169,10 +164,6 @@ impl Interface for OidcProviderImpl {
                 name: row.try_get("name").map_err(errors::any)?,
                 issuer: row.try_get("issuer").map_err(errors::any)?,
                 audience: row.try_get("audience").map_err(errors::any)?,
-                client_id: row.try_get("client_id").map_err(errors::any)?,
-                client_secret: row
-                    .try_get("client_secret")
-                    .map_err(errors::any)?,
                 created_at: row.try_get("created_at").map_err(errors::any)?,
                 updated_at: row.try_get("updated_at").map_err(errors::any)?,
             });
@@ -305,7 +296,7 @@ impl OidcProviderImpl {
         let assigned = sqlx::query(
             r#"REPLACE INTO `role_assignment`
                 (`id`,`account_id`,`role_id`,`principal_type`,`principal_id`,`condition`)
-                SELECT ?, r.`account_id`, ?, 5, ?, NULL
+                SELECT ?, COALESCE(r.`account_id`, 0), ?, 5, ?, NULL
                 FROM `role` r WHERE r.`id` = ? AND r.`deleted` = 0"#,
         )
         .bind(assignment_id_u)
@@ -318,7 +309,7 @@ impl OidcProviderImpl {
         let bound = sqlx::query(
             r#"REPLACE INTO `role_policy_binding`
                 (`id`,`account_id`,`role_id`,`policy_id`,`condition`)
-                SELECT ?, r.`account_id`, ?, ?, NULL
+                SELECT ?, COALESCE(r.`account_id`, 0), ?, ?, NULL
                 FROM `role` r WHERE r.`id` = ? AND r.`deleted` = 0"#,
         )
         .bind(binding_id_u)
@@ -397,6 +388,23 @@ fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
         }
         wheres.push_str(r#"`name` = "#);
         crate::convert::convert_param(wheres, name);
+    }
+
+    // Tenant visibility: an account-scoped caller sees its own rows
+    // plus the global self 'cim' row (the self provider name constant
+    // lives in `crates/cim-server/src/oidc/protocol.rs`; storage must
+    // not depend on the server crate, so the literal is pinned here
+    // with the server's bootstrap writing exactly that name) — never
+    // another account's providers. Platform callers leave this unset
+    // and see all.
+    if let Some(account_id) = &opts.visible_account_id {
+        let id = account_id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        if !wheres.is_empty() {
+            wheres.push_str(" AND ");
+        }
+        wheres.push_str(&format!(r#"(`account_id` = {id} OR `name` = 'cim')"#));
     }
 
     Ok(())

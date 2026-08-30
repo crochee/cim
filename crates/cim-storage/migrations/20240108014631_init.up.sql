@@ -32,11 +32,12 @@
 --     row's discovery document is composed from the server config on
 --     the fly (`crate::oidc::provider::discovery`), external providers
 --     are discovered live from their issuer well-known document
---     (`crates/cim-server/src/oidc/authorize/jwt_bearer.rs`). The stored row
---     carries only the `issuer` plus the RP `client_id`/`client_secret`
---     an external IdP needs. `login_callback_uri` is likewise gone —
---     external rows forward credentials to the token endpoint
---     discovered live, and the self row always posts in-process.
+--   (`crates/cim-server/src/oidc/authorize/jwt_bearer.rs`). The stored row
+--   carries only the `issuer` plus the expected `audience`.
+--   `login_callback_uri` is likewise gone — the password-grant relay
+--   to external IdPs was removed with it (OAuth 2.1 / RFC 9700
+--   deprecate ROPC): federation is the only flow external rows serve,
+--   and the self row always authenticates in-process.
 --   * The federation temporary-credential session table
 --     (`sts_session`) is gone: RFC 7523 jwt-bearer issues the session
 --     JWT directly on the `/token` surface, storing nothing.
@@ -88,7 +89,6 @@ CREATE TABLE `user` (
     `picture` VARCHAR(255) NULL DEFAULT NULL COMMENT 'picture url',
     `website` VARCHAR(255) NULL DEFAULT NULL COMMENT 'website url',
     `gender` VARCHAR(10) NULL DEFAULT NULL COMMENT 'gender',
-    `birthday` VARCHAR(255) NULL DEFAULT NULL COMMENT 'birthday',
     `birthdate` VARCHAR(255) NULL DEFAULT NULL COMMENT 'birthdate',
     `zoneinfo` VARCHAR(255) NULL DEFAULT NULL COMMENT 'time zone',
     `locale` VARCHAR(255) NULL DEFAULT NULL COMMENT 'locale',
@@ -167,7 +167,7 @@ CREATE TABLE `service_account` (
 -- 6. Role (RBAC skeleton) ---------------------------------------------
 CREATE TABLE `role` (
     `id` BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'role id',
-    `account_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'owning account',
+    `account_id` BIGINT(20) UNSIGNED NULL COMMENT 'owning account (NULL = platform-global, visible to every account)',
     `name` VARCHAR(255) NOT NULL COMMENT 'role name',
     `desc` VARCHAR(255) NOT NULL DEFAULT '' COMMENT 'role description',
     `deleted` BIGINT(20) UNSIGNED NOT NULL DEFAULT '0' COMMENT 'soft delete flag',
@@ -259,9 +259,11 @@ CREATE TABLE `role_policy_binding` (
 --   `/.well-known/openid-configuration` endpoint composes it from the
 --   server config on the fly (`oidc/provider/discovery.rs`), external
 --   providers are discovered live from their issuer well-known
---   document (`oidc/authorize/jwt_bearer.rs`). The stored row carries only
---   the `issuer` plus the RP credentials (`client_id`/`client_secret`)
---   cim holds at an external IdP. The self row is never bound to a
+--   document (`oidc/authorize/jwt_bearer.rs`). No OAuth client
+--   credentials are stored: the password-grant relay to external IdPs
+--   is gone (OAuth 2.1 / RFC 9700 deprecate ROPC), so federation
+--   (RFC 7523, which needs no client registration at the IdP) is the
+--   only flow these rows serve. The self row is never bound to a
 --   role, so federation resolution skips it by name.
 CREATE TABLE `oidc_provider` (
     `id` BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'oidc provider id',
@@ -269,8 +271,6 @@ CREATE TABLE `oidc_provider` (
     `name` VARCHAR(255) NOT NULL COMMENT 'provider name (self row: cim)',
     `issuer` VARCHAR(255) NOT NULL COMMENT 'issuer (iss); for the self row this is the OP discovery issuer',
     `audience` VARCHAR(255) NULL DEFAULT NULL COMMENT 'expected aud of assertions',
-    `client_id` VARCHAR(255) NULL DEFAULT NULL COMMENT 'cim relying-party client id registered at the external IdP',
-    `client_secret` VARCHAR(255) NULL DEFAULT NULL COMMENT 'cim relying-party client secret registered at the external IdP (never derivable from discovery)',
     `deleted` BIGINT(20) UNSIGNED NOT NULL DEFAULT '0' COMMENT 'soft delete flag',
     `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT 'create time',
     `updated_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT 'update time',
@@ -315,7 +315,6 @@ CREATE TABLE `audit_event` (
 CREATE TABLE `auth_request` (
     `id` CHAR(36) NOT NULL COMMENT 'auth_request ID',
     `client_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'self oidc provider id (relying party)',
-    `response_types` LONGTEXT NOT NULL CHECK (json_valid(`response_types`)),
     `scopes` LONGTEXT NOT NULL CHECK (json_valid(`scopes`)),
     `redirect_uri` TEXT NOT NULL,
     `code_challenge` TEXT NOT NULL DEFAULT '',

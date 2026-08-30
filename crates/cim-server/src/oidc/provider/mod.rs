@@ -41,13 +41,6 @@ use axum::{
 
 use crate::AppState;
 
-// Compile-time pin: `provider::mod` and `end_user::mod` reference the
-// canonical name through `oidc::SELF_PROVIDER_NAME`; this assertion
-// makes a future rename of the constant a `cargo build` failure here
-// rather than a silent breakage in five call sites.
-#[allow(dead_code)]
-const _: &str = crate::oidc::SELF_PROVIDER_NAME;
-
 pub fn new_router(state: AppState) -> Router {
     Router::new()
         .route(DISCOVERY_PATH, get(discovery::discovery_handler))

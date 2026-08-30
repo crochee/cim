@@ -98,32 +98,17 @@ where
         Ok(Arc::new(row))
     }
 
-    /// Verify a token against an explicit audience set against the
-    /// current `Keys` row. The OP's own endpoints pass the self
-    /// provider id — the same audience the code grant mints via
-    /// `authorize::audience_for`.
+    /// Verify a token's signature, algorithm, expiry, `nbf` and
+    /// audience against the current `Keys` row. Every mint path
+    /// stamps the self provider id — the resource server the tokens
+    /// protect — so both the API gate (`/apis/v1`) and the OP's own
+    /// endpoints (`/userinfo`) bind `aud` to it (RFC 9068 §2).
     pub async fn verify_aud(
         &self,
         token: &str,
         aud: &HashSet<String>,
     ) -> Result<Claims> {
-        self.verify_with_reload(token, Some(aud)).await
-    }
-
-    /// Verify the token's signature, algorithm, expiry and `nbf`
-    /// without constraining the audience. The API gate uses this:
-    /// tokens reaching `/apis/v1` come from several mint paths with
-    /// deliberately different `aud` claims — the user authorization-
-    /// code grant stamps the self provider id, service-account
-    /// `client_credentials` stamps the account id, and the internal
-    /// STS exchange mints without an `aud` claim. Enforcing a single
-    /// audience set would reject two of the three; identity and
-    /// authorization are resolved from the claims (`sub` /
-    /// `client_id`) plus the store rows and PDP policies afterwards.
-    /// The OP's own endpoints keep [`AccessToken::verify_aud`], which
-    /// pins the self provider id.
-    pub async fn verify_unbound(&self, token: &str) -> Result<Claims> {
-        self.verify_with_reload(token, None).await
+        self.verify_with_reload(token, aud).await
     }
 
     /// Signature + claims validation, retried once through a forced
@@ -133,7 +118,7 @@ where
     async fn verify_with_reload(
         &self,
         token: &str,
-        aud: Option<&HashSet<String>>,
+        aud: &HashSet<String>,
     ) -> Result<Claims> {
         let keys = self.key_row().await?;
         match self.verify_with(keys.as_ref(), token, aud) {
@@ -147,13 +132,13 @@ where
     }
 
     /// Signature + claims validation of `token` against one JWKS row.
-    /// `aud` is the allowed audience set; `None` skips the audience
-    /// check entirely (signature / alg / exp / nbf / kid only).
+    /// `aud` is the allowed audience set (RFC 9068 §2: the resource
+    /// server MUST validate that `aud` identifies it).
     fn verify_with(
         &self,
         keys: &Keys,
         token: &str,
-        aud: Option<&HashSet<String>>,
+        aud: &HashSet<String>,
     ) -> Result<Claims> {
         let header = jwt::decode_header(token).map_err(errors::any)?;
         let mut validation = jwt::Validation::new(jwt::Algorithm::RS256);
@@ -162,20 +147,11 @@ where
         // "alg confusion" / `alg=none` attacks documented against
         // generic JWT verifiers.
         validation.algorithms = vec![jwt::Algorithm::RS256];
-        match aud {
-            Some(aud) => {
-                // jsonwebtoken v11 validates the audience whenever
-                // `validate_aud` is true, even with an empty allowed
-                // set — bind it explicitly when enforcing.
-                validation.validate_aud = true;
-                validation.aud = Some(aud.clone());
-            }
-            None => {
-                // Unbound (API gate): signature / alg / exp / nbf /
-                // kid only, no audience constraint.
-                validation.validate_aud = false;
-            }
-        }
+        // jsonwebtoken v11 validates the audience whenever
+        // `validate_aud` is true, even with an empty allowed set —
+        // bind it explicitly when enforcing.
+        validation.validate_aud = true;
+        validation.aud = Some(aud.clone());
         for vk in keys.verification_keys.iter() {
             if let Some(kid) = &header.kid {
                 if vk.public_key.key_id.as_deref() != Some(kid.as_str()) {
@@ -216,7 +192,7 @@ where
             token_claims.jti = uuid::Uuid::new_v4().to_string();
         }
         // The OIDC-standard `at_hash` claim is computed by the caller
-        // (`authorize::code::at_hash_for`) from the minted access_token
+        // (`authorize::issue::at_hash_for`) from the minted access_token
         // string; the legacy non-spec `access_token` field on Claims
         // is gone.
         let mut header = jwt::Header::new(jwt::Algorithm::RS256);
@@ -556,14 +532,13 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
-    /// The API gate accepts tokens from every mint path: an
-    /// aud-carrying user token (aud = self provider id), an
-    /// aud-carrying service-account token (aud = account id), and an
-    /// internal STS token with no aud claim at all. `verify_unbound`
-    /// checks signature / alg / expiry only; `verify_aud` still
-    /// enforces the audience on the OP endpoints.
+    /// The API gate verifies every token against the single audience
+    /// all mint paths stamp — the self provider id, the resource
+    /// server the tokens protect (RFC 9068 §2). A token minted with
+    /// a different or absent audience is rejected even though its
+    /// signature is valid.
     #[tokio::test]
-    async fn verify_unbound_accepts_mixed_audiences() {
+    async fn verify_aud_binds_the_rs_audience() {
         let signing_key = build_rsa_key();
         let mut signing_key_pub = signing_key.clone();
         signing_key_pub.key = jwk_to_public(signing_key.key.clone()).unwrap();
@@ -610,13 +585,8 @@ mod tests {
             .await
             .unwrap();
 
-        // Unbound: all three mint paths pass.
-        assert_eq!(t.verify_unbound(&bound).await.unwrap().claim.sub, "user");
-        assert_eq!(t.verify_unbound(&other_aud).await.unwrap().claim.sub, "sa");
-        assert_eq!(t.verify_unbound(&no_aud).await.unwrap().claim.sub, "sts");
-
-        // Bound (the OP's own endpoints): only the matching aud
-        // verifies — a different aud or a missing aud is rejected.
+        // Gate-style check: only the audience every mint path stamps
+        // verifies — a wrong or absent aud is rejected.
         assert_eq!(
             t.verify_aud(&bound, &HashSet::from(["IO".to_owned()]))
                 .await
@@ -714,11 +684,14 @@ mod tests {
     async fn at_hash_matches_spec_for_leftmost_128_bits() {
         // RFC 7519 §3.1.6: at_hash = base64url(left-128 bits of
         // SHA256(access_token)). The helper `at_hash_for` lives in
-        // `code.rs`; this test pins its shape by replicating the
+        // `issue.rs`; this test pins its shape by replicating the
         // computation against a known input.
         let access = "jHkWEdUXMU1BwAsC4vtUsZwnNvTIxEl0z9K3vx5KF0Y";
         let digest = Sha256::digest(access.as_bytes());
         let expected = general_purpose::URL_SAFE_NO_PAD.encode(&digest[..16]);
-        assert_eq!(crate::oidc::authorize::code::at_hash_for(access), expected);
+        assert_eq!(
+            crate::oidc::authorize::issue::at_hash_for(access),
+            expected
+        );
     }
 }

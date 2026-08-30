@@ -554,6 +554,7 @@ dependencies = [
  "cim-slo",
  "jsonwebtoken 11.0.0",
  "openidconnect",
+ "openssl",
  "parking_lot",
  "reqwest 0.13.1",
  "serde",

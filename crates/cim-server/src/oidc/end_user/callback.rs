@@ -2,29 +2,27 @@
 //!
 //! The page rendered in [`super::page`] posts `state` + the
 //! credentials the user typed to [`super::CALLBACK_PATH`]. This
-//! endpoint is cim's own login callback. The provider row that
-//! authenticates the user is the radio selection (`provider_id`),
-//! falling back to the pending request's `client_id`: the self 'cim'
-//! row runs the local password grant
+//! endpoint is cim's own login callback. Authentication always runs
+//! against the self 'cim' row's local password grant
 //! ([`login_self_password`] → [`password::authenticate`], which
 //! equalises timing across unknown-user / disabled / mismatch paths,
 //! CIM-006) and completes the round-trip via
-//! [`complete_pending_request`]; external rows forward the
-//! credentials to their token endpoint (`grant_type=password`,
-//! [`authenticate_external_password`]) and relay the IdP's token
-//! response straight back — no local auth code is minted for a
-//! federated password login. The login form always posts here.
+//! [`complete_pending_request`]. External IdP rows serve jwt-bearer
+//! federation through `/token` ([`crate::oidc::authorize::jwt_bearer`]),
+//! never password forwarding — the ROPC relay is gone. The login
+//! form always posts here.
 //!
-//! On failure the re-render resolves the selected row from the same
-//! `provider_id` ([`super::page::render_login_page`]). CSRF cookie
+//! On failure the re-render shows the same page
+//! ([`super::page::render_login_page`]). CSRF cookie
 //! binding, the `authrequest` lookup, and the `add_consumed_cookie`
 //! envelope all live in [`login_callback`], which reads
 //! top-to-bottom.
 //!
 //! Password authentication ([`password`]) lives in this file too
-//! (in an inner module at the bottom): the only caller is the
-//! self-password branch, so keeping it beside the handler means the
-//! audit / CIM-006 timing-equaliser story stays in one place.
+//! (in an inner module at the bottom): the only callers are the
+//! self-password login branch and the `/token` password grant, so
+//! keeping it beside the handler means the audit / CIM-006
+//! timing-equaliser story stays in one place.
 
 use std::net::IpAddr;
 
@@ -40,16 +38,15 @@ use crate::oidc::end_user::{
     STATE_COOKIE_NAME,
 };
 use crate::oidc::store::{OIDCStore, OIDCStoreImpl};
-use crate::oidc::SELF_PROVIDER_NAME;
 use crate::services::ratelimit::LoginLimiter;
 use crate::valid::ClientIp;
 use crate::{AppConfig, AppState};
 use cim_slo::{errors, Result as SloResult};
-use cim_storage::{authcode, authrequest, oidc_provider, Claim};
+use cim_storage::{authcode, authrequest, Claim};
 
 /// `POST /login`: the in-process "callback". Validates the CSRF
-/// cookie binding, loads the pending `/authorize` request, routes
-/// the provider row chosen by `client_id` to its password flow
+/// cookie binding, loads the pending `/authorize` request, runs the
+/// self 'cim' row's local password flow
 /// ([`login_self_password`]), and cleans up the state cookie on
 /// every exit path so it never outlives the round-trip.
 pub(super) async fn login_callback(
@@ -182,13 +179,11 @@ async fn complete_pending_request(
     send_code(store, config, auth_req, claim).await
 }
 
-/// Browser login end-to-end. The pending request's `client_id`
-/// names the provider row that authenticates the user: the self
-/// 'cim' row runs the local password grant ([`password::authenticate`]),
-/// external rows forward the credentials to their token endpoint
-/// ([`authenticate_external_password`]). Audits both success and
-/// failure, then runs [`complete_pending_request`] so the OP mints a
-/// single-use authorization code stamped with the identity claim.
+/// Browser login end-to-end. The self 'cim' row authenticates the
+/// user through the local password grant ([`password::authenticate`]).
+/// Audits both success and failure, then runs
+/// [`complete_pending_request`] so the OP mints a single-use
+/// authorization code stamped with the identity claim.
 ///
 /// `client_ip` is the trusted peer address (X-Real-IP when
 /// `trust_proxy` is set, else the socket peer); it keys the
@@ -239,47 +234,16 @@ async fn login_self_password(
         .await;
     }
 
-    // The radio's `provider_id` (the row the user picked on the
-    // page) authenticates; a stale or missing choice falls back to
-    // the pending request's `client_id` and then to the self 'cim'
-    // row.
-    let providers = store.list_providers().await?;
-    let choice = form.provider_id.as_deref().unwrap_or(&auth_req.client_id);
-    let Some(chosen) = provider_for_client_id(&providers, choice) else {
-        return failure_response(
-            StatusCode::BAD_REQUEST,
-            app,
-            form,
-            Some(auth_req),
-            EXPIRED_SESSION_MESSAGE.to_string(),
-        )
-        .await;
-    };
-
-    let identity = if chosen.name == SELF_PROVIDER_NAME {
-        password::authenticate(
-            app.store.user.clone(),
-            &form.username,
-            &form.password,
-        )
-        .await
-    } else {
-        // External row: forward the credentials to the IdP's token
-        // endpoint (`grant_type=password`) and pass its response
-        // straight back to the browser. The pending auth request is
-        // dropped — cim mints no auth code for a federated password
-        // login, so the `/authorize` round-trip ends here.
-        let resp = authenticate_external_password(
-            chosen,
-            &form.username,
-            &form.password,
-            &auth_req.scopes.join(" "),
-            &auth_req.nonce,
-        )
-        .await?;
-        store.delete_auth_request(auth_req).await?;
-        return Ok(resp);
-    };
+    // The browser login authenticates against the self 'cim' row
+    // only. External IdP rows serve jwt-bearer federation through
+    // `/token` — password forwarding to them is gone (the ROPC relay
+    // was removed with OAuth 2.1 / RFC 9700).
+    let identity = password::authenticate(
+        app.store.user.clone(),
+        &form.username,
+        &form.password,
+    )
+    .await;
     let identity = match identity {
         Ok(identity) => identity,
         Err(_) => {
@@ -353,89 +317,6 @@ async fn login_self_password(
         .into_response())
 }
 
-/// Resolve the provider row that authenticates a pending request:
-/// the row named by the given client id (the form's radio choice or
-/// the pending request's `client_id`, id or name), falling back to
-/// the self 'cim' row for a stale id. `None` only when no provider
-/// is registered at all.
-pub(crate) fn provider_for_client_id<'a>(
-    providers: &'a [oidc_provider::OidcProvider],
-    client_id: &str,
-) -> Option<&'a oidc_provider::OidcProvider> {
-    providers
-        .iter()
-        .find(|p| p.id == client_id || p.name == client_id)
-        .or_else(|| providers.iter().find(|p| p.name == SELF_PROVIDER_NAME))
-}
-
-/// POST `grant_type=password` to an external IdP's token endpoint
-/// (discovered live from the issuer well-known document via
-/// [`crate::oidc::authorize::jwt_bearer::provider_metadata`]) and
-/// return the raw HTTP response. The form shape matches
-/// [`PasswordGrantOptions`](crate::oidc::authorize::password::PasswordGrantOptions):
-/// `client_id` (from the provider row, cim's registered client at the
-/// IdP), `username`, `password`, `scope` and `nonce`.
-async fn external_password_grant(
-    provider: &oidc_provider::OidcProvider,
-    username: &str,
-    password: &str,
-    scope: &str,
-    nonce: &str,
-) -> SloResult<reqwest::Response> {
-    let token_endpoint =
-        crate::oidc::authorize::jwt_bearer::provider_metadata(&provider.issuer)
-            .await?
-            .token_endpoint;
-    let params = [
-        ("grant_type", "password"),
-        (
-            "client_id",
-            provider.client_id.as_deref().unwrap_or_default(),
-        ),
-        ("username", username),
-        ("password", password),
-        ("scope", scope),
-        ("nonce", nonce),
-    ];
-    reqwest::Client::new()
-        .post(&token_endpoint)
-        .form(&params)
-        .send()
-        .await
-        .map_err(errors::any)
-}
-
-/// Authenticate (username, password) against an external IdP through
-/// the `password` grant and hand its token response straight back to
-/// the browser. Discovery of the token endpoint (issuer well-known
-/// document) and the POST itself live in [`external_password_grant`]
-/// above. The pending request's `scope` and `nonce` ride along so the
-/// IdP issues a token set matching the `/authorize` request and echoes
-/// the nonce in its `id_token`.
-async fn authenticate_external_password(
-    provider: &oidc_provider::OidcProvider,
-    username: &str,
-    password: &str,
-    scope: &str,
-    nonce: &str,
-) -> Result<Response> {
-    let response =
-        external_password_grant(provider, username, password, scope, nonce)
-            .await?;
-    // The IdP's token response is the terminal answer for a federated
-    // password login — cim relays it as-is (status, headers, body).
-    let status = response.status();
-    let headers = response.headers().clone();
-    let bytes = response.bytes().await.map_err(errors::any)?;
-    let mut builder = http::response::Builder::new().status(status);
-    if let Some(builder_headers) = builder.headers_mut() {
-        builder_headers.extend(headers);
-    }
-    Ok(builder
-        .body(axum::body::Body::from(bytes))
-        .map_err(errors::any)?)
-}
-
 /// Render the login page with an error banner and the chosen HTTP
 /// status. Used on every POST response — credential error, expired
 /// session, missing provider — so the user can correct and retry
@@ -497,30 +378,6 @@ mod tests {
         // the only thing keeping the cookie out of a cross-site
         // forgery's reach — guard the constant here too.
         assert_eq!(STATE_COOKIE_NAME, "cim_oidc_state");
-    }
-
-    #[test]
-    fn provider_for_client_id_matches_by_id_or_name_with_self_fallback() {
-        fn row(id: &str, name: &str) -> oidc_provider::OidcProvider {
-            oidc_provider::OidcProvider {
-                id: id.to_owned(),
-                name: name.to_owned(),
-                ..Default::default()
-            }
-        }
-        let providers = vec![row("cim-id", "cim"), row("p2", "partner")];
-
-        // By id.
-        let by_id = provider_for_client_id(&providers, "p2").unwrap();
-        assert_eq!(by_id.name, "partner");
-        // By name.
-        let by_name = provider_for_client_id(&providers, "cim").unwrap();
-        assert_eq!(by_name.id, "cim-id");
-        // Stale id falls back to the self 'cim' row.
-        let stale = provider_for_client_id(&providers, "gone").unwrap();
-        assert_eq!(stale.name, SELF_PROVIDER_NAME);
-        // No providers registered → None (the caller re-renders).
-        assert!(provider_for_client_id(&[], "cim").is_none());
     }
 
     /// A failed login attempt must re-issue the state cookie (the

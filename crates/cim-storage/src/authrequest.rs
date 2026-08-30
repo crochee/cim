@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 pub struct AuthRequest {
     pub id: String,
     pub client_id: String,
-    pub response_types: Vec<String>,
     pub scopes: Vec<String>,
     pub redirect_uri: String,
     pub code_challenge: String,
@@ -23,7 +22,6 @@ impl PartialEq for AuthRequest {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
             && self.client_id == other.client_id
-            && self.response_types == other.response_types
             && self.scopes == other.scopes
             && self.redirect_uri == other.redirect_uri
             && self.code_challenge == other.code_challenge
