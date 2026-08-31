@@ -68,6 +68,27 @@ pub struct AppConfig {
     #[clap(long, env = "CIM_PUBLIC_BASE_URL")]
     #[serde(default)]
     pub public_base_url: Option<String>,
+    /// Allow RFC 1918 private addresses for external IdP discovery /
+    /// JWKS fetches (RFC 7523 federation). Default off: the server
+    /// refuses to follow an `oidc_provider` issuer that resolves to
+    /// loopback, link-local, private or documentation ranges (SSRF
+    /// guard). Cluster-internal IdPs behind private pod/service
+    /// addresses need this set — loopback / link-local / metadata
+    /// ranges stay blocked either way.
+    #[clap(long, env = "CIM_FEDERATION_ALLOW_PRIVATE_IPS")]
+    #[serde(default)]
+    pub federation_allow_private_ips: bool,
+    /// Path to an externally-managed signing key (a private JWK JSON,
+    /// e.g. mounted from a Kubernetes Secret). When set, the server
+    /// signs and advertises exactly this key: the DB `key` row is not
+    /// created, the in-process rotation loop is disabled, and the
+    /// operator owns the key lifecycle (rotate by replacing the file
+    /// and restarting; keep retired public keys in the file's JWKS
+    /// set for verification continuity). When unset, the DB-backed
+    /// cim-ops rotation path is used.
+    #[clap(long, env = "CIM_SIGNING_KEY_FILE")]
+    #[serde(default)]
+    pub signing_key_file: Option<String>,
     #[clap(long, env)]
     #[arg(default_value_t = 3600)]
     #[serde(default = "default_expiration")]
@@ -165,6 +186,20 @@ pub struct AppConfig {
     #[clap(long, env = "CIM_MIGRATIONS_DIR")]
     #[serde(default)]
     pub migrations_dir: Option<std::path::PathBuf>,
+    /// SMTP relay URL for outbound mail, e.g.
+    /// `smtps://user:pass@smtp.example.com:465`. Optional: when
+    /// unset (or `mail_from` unset), one-time reset/invite codes are
+    /// returned in the API response instead (documented dev /
+    /// self-host mode).
+    #[clap(long, env = "SMTP_URL")]
+    #[serde(default)]
+    pub smtp_url: Option<String>,
+    /// Envelope From address for outbound mail, e.g.
+    /// `cim <noreply@example.com>`. Only meaningful together with
+    /// `smtp_url`.
+    #[clap(long, env = "MAIL_FROM")]
+    #[serde(default)]
+    pub mail_from: Option<String>,
 }
 
 fn default_rust_log() -> String {
@@ -261,6 +296,8 @@ impl AppConfig {
             cache_size: 1,
             issuer: default_issuer(),
             public_base_url: None,
+            federation_allow_private_ips: false,
+            signing_key_file: None,
             expiration: default_expiration(),
             sts_ttl: default_expiration(),
             machine_token_ttl: 1800,
@@ -277,6 +314,8 @@ impl AppConfig {
             login_rate_window_secs: default_login_window(),
             session_retention_secs: default_session_retention(),
             migrations_dir: None,
+            smtp_url: None,
+            mail_from: None,
         }
     }
 }

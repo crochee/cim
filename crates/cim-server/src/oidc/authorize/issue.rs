@@ -52,6 +52,8 @@ pub fn valid_scope(scopes: &[String]) -> Result<()> {
             crate::oidc::protocol::SCOPE_OFFLINE_ACCESS
             | crate::oidc::protocol::SCOPE_EMAIL
             | crate::oidc::protocol::SCOPE_PROFILE
+            | crate::oidc::protocol::SCOPE_PHONE
+            | crate::oidc::protocol::SCOPE_ADDRESS
             | crate::oidc::protocol::SCOPE_GROUPS
             | crate::oidc::protocol::SCOPE_FEDERATED_ID => {}
             _ => unrecognized.push(scope.clone()),
@@ -129,6 +131,13 @@ pub struct Claims {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nonce: Option<String>,
 
+    /// Granted scope set as a space-separated string (RFC 9068 §2
+    /// access-token `scope` claim). Carried by access tokens so
+    /// resource servers (/userinfo) can enforce OIDC Core §5.4
+    /// claim-scope mapping; omitted from id_tokens.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope: String,
+
     /// `at_hash` — base64url(SHA256(access_token)[..16]). Emitted on
     /// id_tokens per OIDC Core §3.1.3.7 / RFC 7519 §3.1.6. The full
     /// hash bytes are stored as a base64url string on the claim.
@@ -194,23 +203,29 @@ where
         nonce: &str,
         claim: &Claim,
     ) -> Result<String> {
+        // The client keeps the plaintext UUID; only its SHA-256 digest
+        // is persisted, so a database leak never yields a usable
+        // refresh credential (SEC-01). The grant later verifies via
+        // the dual-mode `refresh_token_matches` helper, which also
+        // accepts legacy plaintext rows until they are rotated.
+        let token_value = uuid::Uuid::new_v4().to_string();
         let refresh_token = refresh_token::RefreshToken {
             id: next_id().map_err(errors::any)?.to_string(),
             client_id: client_id.to_string(),
             scopes: scopes.clone(),
             nonce: nonce.to_string(),
-            token: uuid::Uuid::new_v4().to_string(),
+            token: cim_storage::hash_refresh_token(&token_value),
             claim: claim.clone(),
             last_used_at: Utc::now().naive_utc(),
             ..Default::default()
         };
         let refresh_token_value = serde_json::to_string(&ClaimRefreshToken {
             refresh_id: refresh_token.id.clone(),
-            token: refresh_token.token.clone(),
+            token: token_value,
         })
         .map_err(errors::any)?;
 
-        self.refresh_token_store.put(&refresh_token).await?;
+        self.refresh_token_store.create(&refresh_token).await?;
         Ok(refresh_token_value)
     }
 }
@@ -242,16 +257,24 @@ pub(crate) async fn mint_user_tokens<T: Token + ?Sized>(
     claim: &Claim,
     client_id: &str,
     nonce: Option<&str>,
+    scopes: &[String],
 ) -> Result<MintedTokens> {
     let base_claims = Claims {
-        claim: claim.clone(),
+        // OIDC Core §5.4: a granted scope releases only the claims it
+        // names — ungranted profile/email/phone/address fields are
+        // withheld from BOTH tokens. `sub` always stays.
+        claim: filter_claim_by_scope(claim, scopes),
         nonce: nonce.map(str::to_owned),
         aud: audience_for(client_id),
+        scope: scopes.join(" "),
         ..Default::default()
     };
     let (access_token, _) = token_creator.token(&base_claims).await?;
     let at_hash = at_hash_for(&access_token);
     let mut id_claims = base_claims.clone();
+    // The granted-scope list is an access-token concern (RFC 9068
+    // §2); the id_token carries the OIDC Core identity claims only.
+    id_claims.scope = String::new();
     id_claims.at_hash = Some(at_hash);
     let (id_token, expires_in) = token_creator.token(&id_claims).await?;
     Ok(MintedTokens {
@@ -259,6 +282,45 @@ pub(crate) async fn mint_user_tokens<T: Token + ?Sized>(
         id_token,
         expires_in,
     })
+}
+
+/// OIDC Core §5.4 claim-scope mapping: clone the identity claim and
+/// withhold every field whose scope was not granted. `sub` is always
+/// released; profile / email / phone / address each unlock their
+/// claim family. (Groups are not part of the stored claim — the
+/// /userinfo handler gates its membership query on the `groups`
+/// scope separately.)
+pub(crate) fn filter_claim_by_scope(claim: &Claim, scopes: &[String]) -> Claim {
+    let mut filtered = claim.clone();
+    let granted = |scope: &str| scopes.iter().any(|s| s == scope);
+    let opts = &mut filtered.opts;
+    if !granted(crate::oidc::protocol::SCOPE_PROFILE) {
+        opts.name = None;
+        opts.given_name = None;
+        opts.family_name = None;
+        opts.middle_name = None;
+        opts.nickname = None;
+        opts.preferred_username = None;
+        opts.profile = None;
+        opts.picture = None;
+        opts.website = None;
+        opts.gender = None;
+        opts.birthdate = None;
+        opts.zoneinfo = None;
+        opts.locale = None;
+    }
+    if !granted(crate::oidc::protocol::SCOPE_EMAIL) {
+        opts.email = None;
+        opts.email_verified = None;
+    }
+    if !granted(crate::oidc::protocol::SCOPE_PHONE) {
+        opts.phone_number = None;
+        opts.phone_number_verified = None;
+    }
+    if !granted(crate::oidc::protocol::SCOPE_ADDRESS) {
+        opts.address = None;
+    }
+    filtered
 }
 
 /// Create a fresh refresh-token session when `offline_access` was

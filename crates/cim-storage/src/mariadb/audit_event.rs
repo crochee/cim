@@ -41,7 +41,7 @@ impl Interface for AuditEventImpl {
     /// Append-only: plain INSERT, a second write with the same id fails
     /// instead of overwriting.
     #[tracing::instrument]
-    async fn put(&self, input: &Self::T) -> Result<()> {
+    async fn create(&self, input: &Self::T) -> Result<()> {
         let id = input
             .id
             .parse::<u64>()
@@ -65,10 +65,15 @@ impl Interface for AuditEventImpl {
         .bind(&input.ip)
         .bind(input.detail.as_ref().map(|v| v.get()))
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
 
         Ok(())
+    }
+
+    /// The audit trail is append-only; there is no update path.
+    #[tracing::instrument]
+    async fn update(&self, _input: &Self::T) -> Result<()> {
+        Err(errors::bad_request("audit events are append-only"))
     }
 
     /// The audit trail is append-only; there is no delete path.

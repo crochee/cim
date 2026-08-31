@@ -92,6 +92,7 @@ reqwest = { version = "0.13", default-features = false, features = [
   "webpki-roots",
   "json",
   "form",
+  "stream",
 ] }
 http = "1.5"
 tower = "0.5"
@@ -112,6 +113,16 @@ base64 = "0.23"
 cookie = "0.18"
 jsonwebtoken = { version = "11.0", features = ["rust_crypto"] }
 sha2 = "0.11"
+lettre = { version = "0.11", default-features = false, features = [
+  "smtp-transport",
+  "builder",
+  "tokio1-rustls-tls",
+] }
+totp-rs = { version = "6.0", default-features = false, features = [
+  "std",
+  "gen_secret",
+  "otpauth",
+] }
 [profile.release]
 codegen-units = 16
 debug = false

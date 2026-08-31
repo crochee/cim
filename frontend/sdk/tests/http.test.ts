@@ -164,4 +164,44 @@ describe('resources', () => {
       { status: 500 },
     );
   });
+
+  it('routes password-reset flows to the public and admin endpoints', async () => {
+    const client = new CimClient({
+      baseUrl: 'http://x',
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    // Public forgot: always resolves (server answers 202 regardless).
+    enqueue(202, null);
+    await client.users.passwordReset('alice@example.com');
+    expect(calls[0]!.url.pathname).toBe('/apis/v1/password-reset');
+    expect(String(calls[0]!.init.body)).toContain('"email":"alice@example.com"');
+
+    // Public confirm: token + new_password body.
+    enqueue(204, null);
+    await client.users.passwordResetConfirm('tok-1', 'NewPassword12345');
+    expect(calls[1]!.url.pathname).toBe('/apis/v1/password-reset/confirm');
+    const confirmBody = String(calls[1]!.init.body);
+    expect(confirmBody).toContain('"token":"tok-1"');
+    expect(confirmBody).toContain('"new_password":"NewPassword12345"');
+
+    // Admin reset: dev mode carries the code back.
+    enqueue(200, { delivered: false, token: 'tok-2' });
+    const reset = await client.users.adminResetPassword('u1');
+    expect(calls[2]!.url.pathname).toBe('/apis/v1/users/u1/password-reset');
+    expect(reset).toEqual({ delivered: false, token: 'tok-2' });
+
+    // Admin reset: SMTP mode has no token field.
+    enqueue(200, { delivered: true });
+    const emailed = await client.users.adminResetPassword('u1');
+    expect(emailed.delivered).toBe(true);
+    expect(emailed.token).toBeUndefined();
+
+    // An invite create carries the optional delivered/token fields.
+    enqueue(201, { id: 'u2', delivered: false, token: 'inv-1' });
+    const created = await client.users.create({ desc: 'invitee', invite: true });
+    expect(created.id).toBe('u2');
+    expect(created.token).toBe('inv-1');
+    expect(String(calls[4]!.init.body)).toContain('"invite":true');
+  });
 });

@@ -39,15 +39,14 @@ impl Interface for RoleImpl {
     type L = ListParams;
 
     #[tracing::instrument]
-    async fn put(&self, input: &Self::T) -> Result<()> {
+    async fn create(&self, input: &Self::T) -> Result<()> {
         // Platform-global roles share one namespace: the UNIQUE
         // `(account_id, name, deleted)` index does not cover NULL
         // account_id (MySQL/MariaDB unique indexes skip NULLs), so
         // two global roles could otherwise collide by name. Check
-        // explicitly, excluding the row being upserted. (A concurrent
-        // create can still race the check — creating a global role is
-        // a low-frequency platform operation, and the later create
-        // fails loudly.)
+        // explicitly. (A concurrent create can still race the check —
+        // creating a global role is a low-frequency platform
+        // operation, and the later create fails loudly.)
         if input.account_id.is_none() {
             let duplicate: i64 = sqlx::query_scalar(
                 r#"SELECT COUNT(*) FROM `role`
@@ -72,7 +71,7 @@ impl Interface for RoleImpl {
             .map(|v| v.parse::<u64>().map_err(|err| errors::bad_request(&err)))
             .transpose()?;
         sqlx::query(
-            r#"REPLACE INTO `role`
+            r#"INSERT INTO `role`
             (`id`,`account_id`,`name`,`desc`)
             VALUES(?,?,?,?);"#,
         )
@@ -81,8 +80,51 @@ impl Interface for RoleImpl {
         .bind(&input.name)
         .bind(&input.desc)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
+
+        Ok(())
+    }
+
+    #[tracing::instrument]
+    async fn update(&self, input: &Self::T) -> Result<()> {
+        // Same namespace guard as create: renaming a platform-global
+        // role onto an existing global name would otherwise bypass the
+        // UNIQUE index (it skips NULL account_id). The row being
+        // updated is excluded from the collision count.
+        if input.account_id.is_none() {
+            let duplicate: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*) FROM `role`
+                    WHERE `account_id` IS NULL AND `name` = ? AND `deleted` = 0
+                      AND `id` != ?"#,
+            )
+            .bind(&input.name)
+            .bind(&input.id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(errors::any)?;
+            if duplicate > 0 {
+                return Err(errors::bad_request(&format!(
+                    "a platform-global role named '{}' already exists",
+                    input.name
+                )));
+            }
+        }
+        let account_id = input
+            .account_id
+            .as_deref()
+            .map(|v| v.parse::<u64>().map_err(|err| errors::bad_request(&err)))
+            .transpose()?;
+        sqlx::query(
+            r#"UPDATE `role`
+            SET `account_id` = ?, `name` = ?, `desc` = ?
+            WHERE `id` = ? AND `deleted` = 0;"#,
+        )
+        .bind(account_id)
+        .bind(&input.name)
+        .bind(&input.desc)
+        .bind(&input.id)
+        .execute(&self.pool)
+        .await?;
 
         Ok(())
     }

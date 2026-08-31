@@ -92,6 +92,20 @@ pub enum Error {
     #[error("bad request: {message}")]
     BadRequest { message: String },
 
+    /// The request conflicts with the current state of a resource —
+    /// a duplicate natural key (e.g. an account name or user email
+    /// that already exists). Maps to HTTP 409 at the transport
+    /// layer; distinct from `BadRequest` (malformed) and
+    /// `Forbidden` (not allowed).
+    #[error("conflict: {message}")]
+    Conflict { message: String },
+
+    /// The caller exhausted a rate limit (e.g. the login brute-force
+    /// budget). Maps to HTTP 429 at the transport layer; the message
+    /// carries no account-specific detail by design.
+    #[error("too many requests: {message}")]
+    TooManyRequests { message: String },
+
     // -- client SDK ---------------------------------------------------
     #[error("parse error: could not parse response body: {message}")]
     Parse { message: String },
@@ -252,6 +266,22 @@ impl Error {
     /// Construct an [`Error::BadRequest`].
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::BadRequest {
+            message: message.into(),
+        }
+    }
+
+    /// Construct an [`Error::Conflict`].
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self::Conflict {
+            message: message.into(),
+        }
+    }
+
+    /// Construct an [`Error::TooManyRequests`]. The message is
+    /// deliberately generic — a rate-limit rejection must not
+    /// disclose account state.
+    pub fn too_many_requests(message: impl Into<String>) -> Self {
+        Self::TooManyRequests {
             message: message.into(),
         }
     }
@@ -498,6 +528,18 @@ impl From<regex::Error> for Error {
 
 impl From<sqlx::Error> for Error {
     fn from(e: sqlx::Error) -> Self {
+        // MySQL/MariaDB duplicate-key violation (ER_DUP_ENTRY, 1062):
+        // the write collided with a unique key the row already holds.
+        // That is a client-facing conflict (HTTP 409), not a server
+        // fault — classify it out of `Database` so the transport
+        // layer maps it to CONFLICT instead of 500.
+        if let Some(db) = e.as_database_error() {
+            if db.code().as_deref() == Some("1062") {
+                return Self::Conflict {
+                    message: e.to_string(),
+                };
+            }
+        }
         Self::Database {
             message: e.to_string(),
             source: Some(Box::new(e)),
@@ -592,6 +634,11 @@ mod tests {
             "validation error: bad"
         );
         assert_eq!(Error::bad_request("no").to_string(), "bad request: no");
+        assert_eq!(Error::conflict("dup").to_string(), "conflict: dup");
+        assert_eq!(
+            Error::too_many_requests("slow down").to_string(),
+            "too many requests: slow down"
+        );
         assert_eq!(
             Error::parse("boom").to_string(),
             "parse error: could not parse response body: boom"

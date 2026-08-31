@@ -105,8 +105,11 @@ export class Http {
     put(path, json) {
         return this.request('PUT', path, { json, auth: true });
     }
-    delete(path) {
-        return this.request('DELETE', path, { auth: true });
+    delete(path, json) {
+        const opts = { auth: true };
+        if (json !== undefined)
+            opts.json = json;
+        return this.request('DELETE', path, opts);
     }
     /** Unauthenticated form POST (token endpoints). */
     postForm(path, form) {

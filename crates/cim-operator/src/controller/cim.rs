@@ -19,7 +19,7 @@
 use anyhow::{Context as _, Result};
 use futures_util::StreamExt;
 use k8s_openapi::api::apps::v1::Deployment;
-use k8s_openapi::api::batch::v1::Job;
+use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{
     ConfigMap, PersistentVolumeClaim, Secret, Service,
 };
@@ -167,6 +167,10 @@ impl ControllerBuilder for CimControllerBuilder {
             // The database bootstrap is a one-shot Job child; its
             // status transitions must re-trigger the parent.
             .owns(Api::<Job>::all(ctx.client.clone()), cfg.clone())
+            // The nightly mariadb-dump backup CronJob — a schedule
+            // edit or a completed backup Job run re-triggers the
+            // parent so the reconcile converges promptly.
+            .owns(Api::<CronJob>::all(ctx.client.clone()), cfg.clone())
             .owns(
                 Api::<PersistentVolumeClaim>::all(ctx.client.clone()),
                 cfg.clone(),
@@ -242,13 +246,13 @@ async fn reconcile(
     let name = cim.name_any();
     let is_deleting = cim.metadata.deletion_timestamp.is_some();
 
-    // Deletion path: announce the deletion attempt, then remove our
-    // finalizer so the API server can finish the delete. Children are
-    // GC'd via their `OwnerReference` once the finalizer is gone, so
-    // no explicit cleanup step is required here. The
-    // `spec.database.retentionPolicy` knob is currently honored only
-    // by the operator-level deletion of the database StatefulSet +
-    // PVCs (kube's garbage collector does the rest); see
+    // Deletion path: honor `spec.database.retentionPolicy` BEFORE
+    // removing the finalizer, then remove it so the API server can
+    // finish the delete. `Retain` (the default) detaches the database
+    // StatefulSet + its PVCs + the backup PVC from the CR's
+    // ownership chain so kube GC leaves them behind; `Delete` removes
+    // them explicitly. Every other child is GC'd via its
+    // `OwnerReference` once the finalizer is gone; see
     // `docs/operator/reconcile.md` §11.
     if is_deleting {
         if !cim.finalizers().iter().any(|f| f == CIM_FINALIZER) {
@@ -259,9 +263,17 @@ async fn reconcile(
             .normal(
                 &cim,
                 crate::events::reasons::DELETION_STARTED,
-                "finalizer cleanup starting; children will be GC'd after removal",
+                "finalizer cleanup starting; database retention policy will be honored",
             )
             .await;
+        let database_ctrl = crate::controllers::database::DatabaseController {
+            client: child_ctx.state.client.clone(),
+            state: Arc::clone(&child_ctx.state),
+        };
+        database_ctrl
+            .finalize(&name, &ns, &cim.spec.database)
+            .await
+            .context("database retention cleanup failed")?;
         let remaining: Vec<String> = cim
             .finalizers()
             .iter()
@@ -663,7 +675,11 @@ fn database_condition(status: &crate::status::DatabaseStatus) -> CimCondition {
             ConditionType::DatabaseReady,
             ConditionStatus::False,
             "DatabaseFailed",
-            body,
+            if status.message.is_empty() {
+                body
+            } else {
+                status.message.clone()
+            },
         ),
     }
 }

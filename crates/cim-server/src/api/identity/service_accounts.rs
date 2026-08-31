@@ -60,9 +60,9 @@ async fn create_service_account(
     let secret = new_secret();
     app.store
         .service_account
-        .put(&ServiceAccount {
+        .create(&ServiceAccount {
             id: id.to_string(),
-            account_id: input.account_id,
+            account_id: input.account_id.clone(),
             name: input.name,
             desc: input.desc,
             credential: secret.clone(),
@@ -70,6 +70,16 @@ async fn create_service_account(
             ..Default::default()
         })
         .await?;
+    crate::services::audit::record(
+        &app,
+        "admin",
+        "service_account.create",
+        &info.subject,
+        None,
+        Some(&input.account_id),
+        Some(serde_json::json!({ "id": id.to_string() })),
+    )
+    .await;
     Ok((
         StatusCode::CREATED,
         Json(Created {
@@ -122,6 +132,16 @@ async fn delete_service_account(
     info.is_allow(&app, account_context(&result.account_id))
         .await?;
     app.store.service_account.delete(&result).await?;
+    crate::services::audit::record(
+        &app,
+        "admin",
+        "service_account.delete",
+        &info.subject,
+        None,
+        Some(&result.account_id),
+        Some(serde_json::json!({ "id": result.id })),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -143,7 +163,17 @@ async fn put_service_account(
     result.desc = content.desc;
     let secret = new_secret();
     result.credential = secret.clone();
-    app.store.service_account.put(&result).await?;
+    app.store.service_account.update(&result).await?;
+    crate::services::audit::record(
+        &app,
+        "admin",
+        "service_account.update",
+        &info.subject,
+        None,
+        Some(&result.account_id),
+        Some(serde_json::json!({ "id": result.id, "rotated": true })),
+    )
+    .await;
     Ok(Json(Created {
         client_id: result.id.clone(),
         id: result.id,

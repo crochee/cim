@@ -1,9 +1,14 @@
 //! Database child reconciler.
 //!
-//! Reconciles the MariaDB `StatefulSet` / headless `Service` / PVC
-//! template / root-credentials `Secret`, then waits for `readyReplicas`
+//! Reconciles the MariaDB `StatefulSet` (with ping probes) /
+//! headless `Service` / PVC template / `PodDisruptionBudget`
+//! (`minAvailable: 1`) / root-credentials `Secret` / nightly
+//! `mariadb-dump` backup `CronJob`, then waits for `readyReplicas`
 //! to reach `spec.replicas` and launches the one-shot bootstrap Job
-//! that creates the `cim` database.
+//! that creates the `cim` database. `spec.database.replicas > 1` is
+//! rejected up front (split-brain MariaDB). The deletion-path
+//! [`finalize`](Self::finalize) honors `spec.database.retentionPolicy`
+//! (Retain detaches the STS + PVCs from GC, Delete removes them).
 //!
 //! Pure-function builders for the k8s resources live in
 //! [`crate::resources::database`]; this module owns the API-server
@@ -13,10 +18,11 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use chrono::Utc;
-use k8s_openapi::api::batch::v1::Job;
+use k8s_openapi::api::batch::v1::{CronJob, Job};
 use k8s_openapi::api::core::v1::{PersistentVolumeClaim, Secret, Service};
+use k8s_openapi::api::policy::v1::PodDisruptionBudget;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
-use kube::api::{Api, PostParams};
+use kube::api::{Api, Patch, PatchParams, PostParams};
 use kube::ResourceExt;
 use tracing::{debug, info, warn};
 
@@ -44,6 +50,26 @@ impl DatabaseController {
     ) -> Result<DatabaseStatus> {
         let db_name = format!("{cim_name}-db");
         let secret_name = spec.root_password_secret_ref.name.clone();
+        // Reject `replicas > 1` up front: a multi-replica MariaDB
+        // StatefulSet behind one headless Service would silently
+        // create N independent empty databases (split-brain). Surface
+        // the rejection as a Failed condition instead of applying the
+        // STS — self-healing once the spec is corrected.
+        if let Some(msg) = db_res::validate_replicas(spec.replicas) {
+            warn!(
+                cim = cim_name,
+                ns,
+                replicas = spec.replicas,
+                "rejecting database spec: {msg}"
+            );
+            return Ok(DatabaseStatus {
+                state: DatabaseState::Failed,
+                ready_replicas: 0,
+                pvc_names: Vec::new(),
+                backup_pvc: None,
+                message: msg,
+            });
+        }
         // Root credentials Secret is the single source of
         // truth: the StatefulSet env reads `MARIADB_ROOT_PASSWORD`
         // from it, the entry-point script uses that password to
@@ -68,12 +94,33 @@ impl DatabaseController {
         )
         .await
         .context("StatefulSet apply failed")?;
+        // PDB: a single-replica DB must never be voluntarily
+        // disrupted below one available pod.
+        let pdb_api: Api<PodDisruptionBudget> =
+            Api::namespaced(self.client.clone(), ns);
+        apply::apply(
+            &pdb_api,
+            &format!("{db_name}-pdb"),
+            &db_res::db_pdb(&db_name, ns, owner),
+        )
+        .await
+        .context("database PDB apply failed")?;
         let pvc = db_res::backup_pvc(&db_name, ns, spec, owner);
         let pvc_api: Api<PersistentVolumeClaim> =
             Api::namespaced(self.client.clone(), ns);
         apply::apply(&pvc_api, &pvc.name_any(), &pvc)
             .await
             .context("backup PVC apply failed")?;
+        // Nightly `mariadb-dump` CronJob writing into the backup PVC
+        // (reconcile.md §6): a real, operator-reconciled backup path.
+        let cron_api: Api<CronJob> = Api::namespaced(self.client.clone(), ns);
+        apply::apply(
+            &cron_api,
+            &format!("{db_name}-backup"),
+            &db_res::backup_cronjob(&db_name, ns, spec, &secret_name, owner),
+        )
+        .await
+        .context("backup CronJob apply failed")?;
 
         let ready_replicas =
             self.wait_for_ready(&db_name, ns, spec.replicas).await;
@@ -110,7 +157,113 @@ impl DatabaseController {
             ready_replicas,
             pvc_names,
             backup_pvc: Some(format!("{db_name}-backup")),
+            message: String::new(),
         })
+    }
+
+    /// Deletion-path cleanup honoring `spec.database.retentionPolicy`
+    /// (wired from `controller::cim::reconcile` BEFORE the finalizer
+    /// is removed).
+    ///
+    /// `Retain` (the default) detaches the database StatefulSet, its
+    /// PVCs, and the backup PVC from the `Cim` ownership chain so
+    /// kube GC leaves them behind when the CR is removed; `Delete`
+    /// explicitly deletes them. Idempotent — a reconcile racing the
+    /// deletion re-runs it safely (missing objects are skipped,
+    /// repeated patches are no-ops).
+    pub async fn finalize(
+        &self,
+        cim_name: &str,
+        ns: &str,
+        spec: &DatabaseSpec,
+    ) -> Result<()> {
+        let db_name = format!("{cim_name}-db");
+        let sts_api: Api<k8s_openapi::api::apps::v1::StatefulSet> =
+            Api::namespaced(self.client.clone(), ns);
+        let pvc_api: Api<PersistentVolumeClaim> =
+            Api::namespaced(self.client.clone(), ns);
+        let owned = db_res::db_pvc_names(&db_name, spec.replicas);
+
+        match db_res::retention_action(
+            &spec.retention_policy.clone().unwrap_or_default(),
+        ) {
+            db_res::RetentionAction::Detach => {
+                info!(
+                    cim = cim_name,
+                    ns,
+                    "retentionPolicy=Retain: detaching database StatefulSet + PVCs from GC"
+                );
+                self.detach_owner(&sts_api, &db_name).await?;
+                for pvc in owned {
+                    self.detach_owner(&pvc_api, &pvc).await?;
+                }
+            }
+            db_res::RetentionAction::Delete => {
+                info!(
+                    cim = cim_name,
+                    ns,
+                    "retentionPolicy=Delete: deleting database StatefulSet + PVCs"
+                );
+                self.delete_owned(&sts_api, &db_name).await?;
+                for pvc in owned {
+                    self.delete_owned(&pvc_api, &pvc).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Remove every `ownerReferences` entry from an owned object so
+    /// kube GC no longer cascades from the `Cim` CR to it. No-op when
+    /// the object does not exist (rejected spec, already gone).
+    async fn detach_owner<K>(&self, api: &Api<K>, name: &str) -> Result<()>
+    where
+        K: kube::Resource
+            + Clone
+            + std::fmt::Debug
+            + serde::de::DeserializeOwned
+            + serde::Serialize
+            + Send
+            + Sync
+            + 'static,
+        K::DynamicType: Default,
+    {
+        if api.get_opt(name).await?.is_none() {
+            return Ok(());
+        }
+        api.patch(
+            name,
+            &PatchParams::default(),
+            &Patch::Merge(serde_json::json!({
+                "metadata": { "ownerReferences": [] }
+            })),
+        )
+        .await
+        .with_context(|| {
+            format!("detach ownerReferences from {name} failed")
+        })?;
+        Ok(())
+    }
+
+    /// Delete an owned object, treating a 404 as success so the
+    /// cleanup is idempotent across reconcile/deletion races.
+    async fn delete_owned<K>(&self, api: &Api<K>, name: &str) -> Result<()>
+    where
+        K: kube::Resource
+            + Clone
+            + std::fmt::Debug
+            + serde::de::DeserializeOwned
+            + serde::Serialize
+            + Send
+            + Sync
+            + 'static,
+        K::DynamicType: Default,
+    {
+        match api.delete(name, &kube::api::DeleteParams::default()).await {
+            Ok(_) => Ok(()),
+            Err(kube::Error::Api(status)) if status.is_not_found() => Ok(()),
+            Err(e) => Err(e).with_context(|| format!("delete {name} failed")),
+        }
     }
 
     async fn ensure_root_secret(
@@ -280,6 +433,8 @@ mod tests {
             resources: None,
             retention_policy: None,
             init_bootstrap: false,
+            backup_schedule: None,
+            backup_history_limit: None,
             root_password_secret_ref: SecretRef {
                 name: "root".to_string(),
                 key: "password".to_string(),

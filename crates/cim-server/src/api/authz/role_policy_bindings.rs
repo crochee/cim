@@ -103,7 +103,7 @@ async fn create_role_policy_binding(
     let id = next_id().map_err(errors::any)?;
     app.store
         .role_policy_binding
-        .put(&RolePolicyBinding {
+        .create(&RolePolicyBinding {
             id: id.to_string(),
             // `0` = platform-global binding ownership (the same
             // convention `oidc_provider::rebind` uses via

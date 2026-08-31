@@ -44,6 +44,66 @@ impl AccountImpl {
         }
         Ok(chain)
     }
+
+    /// Platform boundary: true when any account in the chain carries
+    /// the explicit `platform` marker (stamped once at bootstrap).
+    /// The marker replaces the old min-id heuristic, which
+    /// misclassified tenants as platform once the account list
+    /// outgrew the paged scan and silently promoted the next-oldest
+    /// account when the bootstrap account was soft-deleted.
+    #[tracing::instrument]
+    pub async fn is_platform(&self, chain: &[String]) -> Result<bool> {
+        if chain.is_empty() {
+            return Ok(false);
+        }
+        // One static-shaped query: the chain is at most a handful of
+        // ids (flat accounts -> the target itself). The SQL is a
+        // fixed template plus one '?' per chain entry — never
+        // caller-controlled text.
+        let mut sql = String::from(
+            "SELECT COUNT(*) AS n FROM `account` \
+             WHERE `deleted` = 0 AND `platform` = 1 AND `id` IN (",
+        );
+        let mut first = true;
+        for _ in chain.iter() {
+            if !first {
+                sql.push(',');
+            }
+            sql.push('?');
+            first = false;
+        }
+        sql.push(')');
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for id in chain.iter() {
+            let parsed =
+                id.parse::<u64>().map_err(|err| errors::bad_request(&err))?;
+            query = query.bind(parsed);
+        }
+        let row = query.fetch_one(&self.pool).await.map_err(errors::any)?;
+        let n: u64 = row.try_get("n").map_err(errors::any)?;
+        Ok(n > 0)
+    }
+
+    /// Stamp the explicit platform marker. Bootstrap only — the
+    /// bootstrap account is minted while the platform is empty, and
+    /// its `platform` flag is what the authorization layer trusts
+    /// from then on.
+    #[tracing::instrument]
+    pub async fn mark_platform(&self, account_id: &str) -> Result<()> {
+        let id = account_id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        sqlx::query(
+            r#"UPDATE `account`
+            SET `platform` = 1
+            WHERE `id` = ? AND `deleted` = 0;"#,
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(errors::any)?;
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -52,13 +112,13 @@ impl Interface for AccountImpl {
     type L = ListParams;
 
     #[tracing::instrument]
-    async fn put(&self, input: &Self::T) -> Result<()> {
+    async fn create(&self, input: &Self::T) -> Result<()> {
         let id = input
             .id
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
         sqlx::query(
-            r#"REPLACE INTO `account`
+            r#"INSERT INTO `account`
             (`id`,`name`,`desc`)
             VALUES(?,?,?);"#,
         )
@@ -66,8 +126,27 @@ impl Interface for AccountImpl {
         .bind(&input.name)
         .bind(&input.desc)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
+
+        Ok(())
+    }
+
+    #[tracing::instrument]
+    async fn update(&self, input: &Self::T) -> Result<()> {
+        let id = input
+            .id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        sqlx::query(
+            r#"UPDATE `account`
+            SET `name` = ?, `desc` = ?
+            WHERE `id` = ? AND `deleted` = 0;"#,
+        )
+        .bind(&input.name)
+        .bind(&input.desc)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
 
         Ok(())
     }

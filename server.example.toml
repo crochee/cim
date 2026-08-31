@@ -2,3 +2,6 @@ rust_log = "sqlx=debug,tower_http=info,cim_slo=error,cim_storage=debug,cim_pim=d
 cors_origin = "127.0.0.1"
 database_url = "mysql://root:123456@127.0.0.1:3306/cim?charset=utf8mb4&parseTime=true&loc=UTC"
 run_migrations = false
+# 外部 IdP 发现/JWKS 抓取默认拒绝私网地址（SSRF 守卫）;
+# 本地 mock IdP 或集群内 IdP 需要放开私网段时设为 true
+# federation_allow_private_ips = true

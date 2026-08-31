@@ -26,7 +26,7 @@ impl Interface for OidcProviderImpl {
     type L = ListParams;
 
     #[tracing::instrument]
-    async fn put(&self, input: &Self::T) -> Result<()> {
+    async fn create(&self, input: &Self::T) -> Result<()> {
         let id = input
             .id
             .parse::<u64>()
@@ -38,7 +38,7 @@ impl Interface for OidcProviderImpl {
             None => None,
         };
         sqlx::query(
-            r#"REPLACE INTO `oidc_provider`
+            r#"INSERT INTO `oidc_provider`
             (`id`,`account_id`,`name`,`issuer`,`audience`)
             VALUES(?,?,?,?,?);"#,
         )
@@ -48,8 +48,35 @@ impl Interface for OidcProviderImpl {
         .bind(&input.issuer)
         .bind(&input.audience)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
+
+        Ok(())
+    }
+
+    #[tracing::instrument]
+    async fn update(&self, input: &Self::T) -> Result<()> {
+        let id = input
+            .id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        let account_id = match &input.account_id {
+            Some(v) => Some(
+                v.parse::<u64>().map_err(|err| errors::bad_request(&err))?,
+            ),
+            None => None,
+        };
+        sqlx::query(
+            r#"UPDATE `oidc_provider`
+            SET `account_id` = ?, `name` = ?, `issuer` = ?, `audience` = ?
+            WHERE `id` = ? AND `deleted` = 0;"#,
+        )
+        .bind(account_id)
+        .bind(&input.name)
+        .bind(&input.issuer)
+        .bind(&input.audience)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
 
         Ok(())
     }

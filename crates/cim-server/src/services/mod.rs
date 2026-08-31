@@ -7,4 +7,6 @@ pub mod bootstrap;
 pub mod cleanup;
 pub mod identity;
 pub mod key;
+pub mod mfa;
+pub mod password_reset;
 pub mod ratelimit;

@@ -16,14 +16,17 @@
 //! talk to the same surface.
 
 use async_trait::async_trait;
+use chrono::Utc;
 use http::HeaderMap;
 use serde::Deserialize;
+use std::net::IpAddr;
 
-use cim_slo::Result;
+use cim_slo::{errors, Result};
 
 use crate::oidc::authorize::{self, decode, Grant, TokenResponse};
 use crate::oidc::end_user::callback::password as local_password;
 use crate::oidc::store::{OIDCStore, OIDCStoreImpl};
+use crate::services::ratelimit::LoginLimiter;
 use crate::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -38,6 +41,10 @@ pub struct PasswordGrantOptions {
     /// response to the session it started.
     #[serde(default)]
     pub nonce: Option<String>,
+    /// TOTP code, required when the account has MFA enabled (the
+    /// grant refuses password-only authentication for MFA accounts).
+    #[serde(default)]
+    pub totp: Option<String>,
 }
 
 /// `grant_type=password`: validate the scope, authenticate against
@@ -56,6 +63,7 @@ impl Grant for PasswordGrantHandler {
         app: &AppState,
         form: &[u8],
         _headers: &HeaderMap,
+        client_ip: IpAddr,
     ) -> Result<TokenResponse> {
         let opts: PasswordGrantOptions = decode(form)?;
         let scopes: Vec<String> =
@@ -65,12 +73,93 @@ impl Grant for PasswordGrantHandler {
         // any password work is burned (and before the CIM-006 dummy
         // verify runs).
         crate::oidc::authorize::valid_scope(&scopes)?;
-        let identity = local_password::authenticate(
+
+        // Replica-shared brute-force gate — the same MariaDB-backed
+        // budget the browser login path enforces. RFC 6749 §4.3.2.1
+        // requires the AS to protect the resource owner's password;
+        // the gate runs BEFORE credential verification so an
+        // exhausted window rejects without burning argon2 or leaking
+        // anything about the account (one generic message for every
+        // subject).
+        let limiter = LoginLimiter::new(
+            &app.store.login_attempt,
+            app.config.login_max_attempts,
+            app.config.login_rate_window_secs,
+        );
+        let subject =
+            LoginLimiter::subject(&client_ip.to_string(), &opts.username);
+        let now = Utc::now().timestamp();
+        if !limiter.allowed(&subject, now).await? {
+            crate::metrics::incr_login_rejected();
+            crate::services::audit::record(
+                app,
+                "authn",
+                "password.login.rate_limited",
+                &opts.username,
+                Some(&client_ip.to_string()),
+                None,
+                Some(serde_json::json!({ "ok": false })),
+            )
+            .await;
+            return Err(errors::too_many_requests(
+                "too many login attempts, try again later",
+            ));
+        }
+
+        let identity = match local_password::authenticate(
             app.store.user.clone(),
             &opts.username,
             &opts.password,
         )
-        .await?;
+        .await
+        {
+            Ok(identity) => identity,
+            Err(err) => {
+                // Only actual credential failures burn budget — a
+                // success must not count against the user.
+                let _ = limiter.record_failure(&subject, now).await;
+                crate::services::audit::record(
+                    app,
+                    "authn",
+                    "password.login",
+                    &opts.username,
+                    Some(&client_ip.to_string()),
+                    None,
+                    Some(serde_json::json!({ "ok": false })),
+                )
+                .await;
+                return Err(err);
+            }
+        };
+
+        // MFA-capable accounts refuse password-only grants (OAuth 2.1
+        // posture): the `totp` parameter must carry a current code
+        // verified against the enrolled secret before any token is
+        // minted. Missing / wrong codes are treated as credential
+        // failures — they burn the same login budget as a bad
+        // password, so an attacker cannot probe codes for free.
+        if identity.mfa_enabled {
+            let Some(code) = opts.totp.as_deref() else {
+                return Err(errors::bad_request(
+                    "totp code is required for MFA-enabled accounts",
+                ));
+            };
+            let secret = identity.mfa_secret.as_deref().unwrap_or_default();
+            if !crate::services::mfa::verify_totp(secret, code) {
+                let _ = limiter.record_failure(&subject, now).await;
+                crate::services::audit::record(
+                    app,
+                    "authn",
+                    "password.login",
+                    &opts.username,
+                    Some(&client_ip.to_string()),
+                    Some(&identity.account_id),
+                    Some(serde_json::json!({ "ok": false, "mfa": true })),
+                )
+                .await;
+                return Err(errors::bad_request("invalid totp code"));
+            }
+        }
 
         let store = OIDCStoreImpl::new(app.clone());
         let client_id = store.self_provider_id().await?;
@@ -115,6 +204,7 @@ async fn mint_password_tokens(
         &identity.claim,
         client_id,
         nonce,
+        scopes,
     )
     .await?;
     let refresh_token_value = authorize::issue::issue_refresh_session(

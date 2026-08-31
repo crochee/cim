@@ -20,6 +20,13 @@ pub struct User {
     /// 1 enabled, 0 disabled; disabled users cannot authenticate.
     #[serde(default = "default_status")]
     pub status: i8,
+    /// TOTP base32 secret; `None` = no MFA enrollment. Never exposed
+    /// through the API after enrollment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mfa_secret: Option<String>,
+    /// 1 = TOTP second factor required at sign-in.
+    #[serde(default)]
+    pub mfa_enabled: bool,
     /// Subject attributes for ABAC (e.g. department, security_level),
     /// injected into the authorization context as `user.<key>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -42,7 +49,15 @@ pub struct Content {
     #[validate(nested)]
     pub claim: ClaimOpts,
     #[validate(custom(function = "check_password"))]
-    pub password: String,
+    #[serde(default)]
+    pub password: Option<String>,
+    /// Create the user as an invitation: status 0 (cannot sign in),
+    /// the password payload is ignored, and an invite code (7 day
+    /// TTL) is minted + delivered. The invitee claims the account
+    /// through `POST /apis/v1/password-reset/confirm`, which sets the
+    /// password and enables the account (status 1).
+    #[serde(default)]
+    pub invite: bool,
     /// Proof of the CURRENT password, required only when the caller
     /// edits their own user (self-service credential change).
     #[serde(default)]

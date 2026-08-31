@@ -30,6 +30,7 @@ pub async fn purge_all(state: &AppState) -> Result<PurgeCounts> {
     let pool = &state.pool;
     let retention = state.config.session_retention_secs;
     let window = state.config.login_rate_window_secs;
+    let absolute_lifetime = state.config.absolute_lifetime;
     let counts = PurgeCounts {
         auth_codes: cim_storage::purge_expired_auth_codes(pool).await?,
         auth_requests: cim_storage::purge_expired_auth_requests(
@@ -37,11 +38,18 @@ pub async fn purge_all(state: &AppState) -> Result<PurgeCounts> {
         )
         .await?,
         refresh_tokens: cim_storage::purge_terminal_refresh_tokens(
-            pool, retention,
+            pool,
+            retention,
+            absolute_lifetime,
         )
         .await?,
         login_attempts: cim_storage::purge_stale_login_attempts(pool, window)
             .await?,
+        mfa_pending: cim_storage::purge_expired_mfa_pending(pool).await?,
+        password_resets: cim_storage::purge_expired_password_resets(
+            pool, retention,
+        )
+        .await?,
     };
     Ok(counts)
 }
@@ -53,6 +61,8 @@ pub struct PurgeCounts {
     pub auth_requests: u64,
     pub refresh_tokens: u64,
     pub login_attempts: u64,
+    pub mfa_pending: u64,
+    pub password_resets: u64,
 }
 
 impl PurgeCounts {
@@ -61,6 +71,8 @@ impl PurgeCounts {
             + self.auth_requests
             + self.refresh_tokens
             + self.login_attempts
+            + self.mfa_pending
+            + self.password_resets
     }
 }
 
@@ -79,6 +91,8 @@ pub fn spawn_cleanup(state: AppState) {
                             auth_requests = counts.auth_requests,
                             refresh_tokens = counts.refresh_tokens,
                             login_attempts = counts.login_attempts,
+                            mfa_pending = counts.mfa_pending,
+                            password_resets = counts.password_resets,
                             "cleanup pass purged expired rows"
                         );
                     }
@@ -101,8 +115,10 @@ mod tests {
             auth_requests: 2,
             refresh_tokens: 4,
             login_attempts: 5,
+            mfa_pending: 8,
+            password_resets: 16,
         };
-        assert_eq!(counts.total(), 12);
+        assert_eq!(counts.total(), 36);
     }
 
     #[test]

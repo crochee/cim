@@ -17,6 +17,8 @@ data:
     public_base_url = "https://cim.example.com"
     # 允许 LB 注入 X-Real-IP / X-Forwarded-Host（ABAC 的 client_ip/host 条件依赖）
     trust_proxy = true
+    # 集群内 IdP（RFC 7523 联邦）位于私网地址, 需放开私网段抓取（SSRF 守卫默认拒绝）
+    federation_allow_private_ips = true
     port = 30050
     # 可选读写分离: DATABASE_URL_REPLICA 通过 Secret 注入（见 server.yaml），
     # 配置后管理面 list 查询走只读副本。

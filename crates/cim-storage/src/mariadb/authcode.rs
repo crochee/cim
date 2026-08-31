@@ -47,7 +47,7 @@ impl Interface for AuthCodeImpl {
     type L = ();
 
     #[tracing::instrument]
-    async fn put(&self, content: &Self::T) -> Result<()> {
+    async fn create(&self, content: &Self::T) -> Result<()> {
         let client_id = content
             .client_id
             .parse::<u64>()
@@ -69,10 +69,17 @@ impl Interface for AuthCodeImpl {
         .bind(Json(&content.claim))
         .bind(content.expiry)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
 
         Ok(())
+    }
+
+    /// Protocol temp data is id-keyed: an existing row is an
+    /// overwrite, not a conflict, so update is the same upsert as
+    /// create.
+    #[tracing::instrument]
+    async fn update(&self, content: &Self::T) -> Result<()> {
+        self.create(content).await
     }
 
     #[tracing::instrument]

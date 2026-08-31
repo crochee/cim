@@ -35,7 +35,7 @@ impl Interface for GroupUserImpl {
     type L = ListParams;
 
     #[tracing::instrument]
-    async fn put(&self, input: &Self::T) -> Result<()> {
+    async fn create(&self, input: &Self::T) -> Result<()> {
         let id = input
             .id
             .parse::<u64>()
@@ -45,10 +45,10 @@ impl Interface for GroupUserImpl {
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
         // 单一 SQL 执行：account_id 由 `group` 权威派生，不再单独预查。
-        // SELECT 未命中任何行时 REPLACE 不影响任何行，据此还原
+        // SELECT 未命中任何行时 INSERT 不影响任何行，据此还原
         // "group not found"。
         let result = sqlx::query(
-            r#"REPLACE INTO `group_user`
+            r#"INSERT INTO `group_user`
             (`id`,`account_id`,`group_id`,`user_id`)
             SELECT ?, g.`account_id`, ?, ?
             FROM `group` g
@@ -59,12 +59,36 @@ impl Interface for GroupUserImpl {
         .bind(&input.user_id)
         .bind(group_id)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
 
         if result.rows_affected() == 0 {
             return Err(errors::not_found("group not found"));
         }
+        Ok(())
+    }
+
+    #[tracing::instrument]
+    async fn update(&self, input: &Self::T) -> Result<()> {
+        let id = input
+            .id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        let group_id = input
+            .group_id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        sqlx::query(
+            r#"UPDATE `group_user`
+            SET `account_id` = ?, `group_id` = ?, `user_id` = ?
+            WHERE `id` = ? AND `deleted` = 0;"#,
+        )
+        .bind(&input.account_id)
+        .bind(group_id)
+        .bind(&input.user_id)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+
         Ok(())
     }
 

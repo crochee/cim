@@ -28,12 +28,18 @@ pub const JWKS_PATH: &str = "/jwks";
 pub const USERINFO_PATH: &str = "/userinfo";
 /// `/revoke` (RFC 7009)
 pub const REVOKE_PATH: &str = "/revoke";
+/// `/introspect` (RFC 7662)
+pub const INTROSPECT_PATH: &str = "/introspect";
+/// `/end_session` (OIDC Core §5 RP-Initiated Logout)
+pub const END_SESSION_PATH: &str = "/end_session";
 
 // ---- scopes ------------------------------------------------------------
 
 pub const SCOPE_OPENID: &str = "openid";
 pub const SCOPE_PROFILE: &str = "profile";
 pub const SCOPE_EMAIL: &str = "email";
+pub const SCOPE_PHONE: &str = "phone";
+pub const SCOPE_ADDRESS: &str = "address";
 pub const SCOPE_GROUPS: &str = "groups";
 pub const SCOPE_OFFLINE_ACCESS: &str = "offline_access";
 pub const SCOPE_FEDERATED_ID: &str = "federated:id";

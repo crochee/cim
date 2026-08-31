@@ -47,7 +47,7 @@ impl PolicyImpl {
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
         let rows = sqlx::query(
-            r#"SELECT p.`statement`
+            r#"SELECT p.`statement`, rpb.`condition`
                  FROM `policy` p
                  INNER JOIN `role_policy_binding` rpb
                      ON rpb.`policy_id` = p.id
@@ -63,7 +63,23 @@ impl PolicyImpl {
         for row in rows {
             let stmt: sqlx::types::Json<Vec<Statement>> =
                 row.try_get("statement").map_err(errors::any)?;
-            statements.extend(stmt.0);
+            let mut per_policy = stmt.0;
+            // The binding condition on the role->policy edge applies
+            // to every statement of the policy it attached (same
+            // conjunctive semantics as `get_statement`).
+            if let Some(cond) = row
+                .try_get::<Option<String>, _>("condition")
+                .map_err(errors::any)?
+            {
+                let extra: std::collections::HashMap<
+                    String,
+                    cim_pim::JsonCondition,
+                > = serde_json::from_str(&cond).map_err(errors::any)?;
+                for statement in per_policy.iter_mut() {
+                    merge_conditions(statement, &extra)?;
+                }
+            }
+            statements.extend(per_policy);
         }
         Ok(statements)
     }
@@ -75,9 +91,9 @@ impl Interface for PolicyImpl {
     type L = ListParams;
 
     #[tracing::instrument]
-    async fn put(&self, input: &Self::T) -> Result<()> {
+    async fn create(&self, input: &Self::T) -> Result<()> {
         sqlx::query(
-            r#"REPLACE INTO `policy`
+            r#"INSERT INTO `policy`
             (`id`,`account_id`,`desc`,`version`,`statement`)
             VALUES(?,?,?,?,?);"#,
         )
@@ -87,8 +103,25 @@ impl Interface for PolicyImpl {
         .bind(&input.version)
         .bind(Json(&input.statement))
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
+
+        Ok(())
+    }
+
+    #[tracing::instrument]
+    async fn update(&self, input: &Self::T) -> Result<()> {
+        sqlx::query(
+            r#"UPDATE `policy`
+            SET `account_id` = ?, `desc` = ?, `version` = ?, `statement` = ?
+            WHERE `id` = ? AND `deleted` = 0;"#,
+        )
+        .bind(&input.account_id)
+        .bind(&input.desc)
+        .bind(&input.version)
+        .bind(Json(&input.statement))
+        .bind(&input.id)
+        .execute(&self.pool)
+        .await?;
 
         Ok(())
     }
@@ -389,7 +422,7 @@ impl StatementStore for PolicyImpl {
         }
 
         let mut sql = String::from(
-            r#"SELECT t3.`statement`, t1.`condition`
+            r#"SELECT t3.`statement`, t1.`condition`, t2.`condition` AS binding_condition
             FROM (
                 (
                 SELECT `role_id`, `condition` FROM `role_assignment`
@@ -461,9 +494,11 @@ impl StatementStore for PolicyImpl {
                 row.try_get::<String, _>("statement").map_err(errors::any)?;
             let mut statements: Vec<Statement> =
                 serde_json::from_str(&v).map_err(errors::any)?;
-            // AND the assignment condition into each statement it
-            // unlocked; on key conflicts the statement's own condition
-            // stays (it is already a constraint on that key).
+            // AND the role-assignment condition into each statement
+            // it unlocked, then the role-policy-binding condition on
+            // the edge that attached the policy. All conditions that
+            // constrain the same key must hold — colliding keys are
+            // composed via the And condition, never dropped.
             let assignment_condition = row
                 .try_get::<Option<String>, _>("condition")
                 .map_err(errors::any)?;
@@ -473,20 +508,62 @@ impl StatementStore for PolicyImpl {
                     cim_pim::JsonCondition,
                 > = serde_json::from_str(&cond).map_err(errors::any)?;
                 for statement in statements.iter_mut() {
-                    let conditions = statement
-                        .conditions
-                        .get_or_insert_with(Default::default);
-                    for (k, v) in extra.iter() {
-                        conditions
-                            .entry(k.clone())
-                            .or_insert_with(|| v.clone());
-                    }
+                    merge_conditions(statement, &extra)?;
+                }
+            }
+            let binding_condition = row
+                .try_get::<Option<String>, _>("binding_condition")
+                .map_err(errors::any)?;
+            if let Some(cond) = binding_condition {
+                let extra: std::collections::HashMap<
+                    String,
+                    cim_pim::JsonCondition,
+                > = serde_json::from_str(&cond).map_err(errors::any)?;
+                for statement in statements.iter_mut() {
+                    merge_conditions(statement, &extra)?;
                 }
             }
             result.append(&mut statements);
         }
         Ok(result)
     }
+}
+
+/// Merge an extra condition map into a statement's condition set.
+///
+/// Conditions are conjunctive (AWS IAM / OPA / Cedar semantics): when
+/// the incoming map constrains a key the statement already
+/// constrains, BOTH must hold. The single-condition-per-key model is
+/// preserved by composing the pair under the `And` condition type
+/// (`{"type": "And", "options": [existing, incoming]}`) instead of
+/// dropping one — the old `or_insert` merge silently widened every
+/// bind-time scoping condition.
+fn merge_conditions(
+    statement: &mut Statement,
+    extra: &std::collections::HashMap<String, cim_pim::JsonCondition>,
+) -> Result<()> {
+    if extra.is_empty() {
+        return Ok(());
+    }
+    let conditions = statement.conditions.get_or_insert_with(Default::default);
+    for (key, incoming) in extra.iter() {
+        match conditions.get(key) {
+            None => {
+                conditions.insert(key.clone(), incoming.clone());
+            }
+            Some(existing) => {
+                let combined = cim_pim::JsonCondition {
+                    jtype: "And".to_owned(),
+                    options: serde_json::value::to_raw_value(
+                        &serde_json::json!([existing, incoming]),
+                    )
+                    .map_err(errors::any)?,
+                };
+                conditions.insert(key.clone(), combined);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[async_trait]

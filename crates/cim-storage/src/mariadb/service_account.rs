@@ -39,7 +39,7 @@ impl Interface for ServiceAccountImpl {
     type L = ListParams;
 
     #[tracing::instrument]
-    async fn put(&self, input: &Self::T) -> Result<()> {
+    async fn create(&self, input: &Self::T) -> Result<()> {
         let id = input
             .id
             .parse::<u64>()
@@ -48,18 +48,47 @@ impl Interface for ServiceAccountImpl {
             .account_id
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
-        // rotation counter: existing rows bump the version, new rows start at 1
-        let existing = match sqlx::query(
+        // New row: the rotation counter starts at 1.
+        let credential_version = 1;
+        // argon2 PHC string carries its own salt; no extra pepper so
+        // verification only needs the stored hash.
+        let credential = encrypt(&input.credential, "")?;
+        sqlx::query(
+            r#"INSERT INTO `service_account`
+            (`id`,`account_id`,`name`,`desc`,`credential`,`credential_version`,`status`)
+            VALUES(?,?,?,?,?,?,?);"#,
+        )
+        .bind(id)
+        .bind(account_id)
+        .bind(&input.name)
+        .bind(&input.desc)
+        .bind(credential)
+        .bind(credential_version)
+        .bind(input.status)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(())
+    }
+
+    #[tracing::instrument]
+    async fn update(&self, input: &Self::T) -> Result<()> {
+        let id = input
+            .id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        let account_id = input
+            .account_id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        // rotation counter: existing rows bump the version
+        let existing = sqlx::query(
             r#"SELECT `credential_version` FROM `service_account`
             WHERE id = ? AND `deleted` = 0;"#,
         )
         .bind(id)
         .fetch_optional(&self.pool)
-        .await
-        {
-            Ok(v) => v,
-            Err(err) => return Err(errors::any(err)),
-        };
+        .await?;
         let credential_version = match existing {
             Some(row) => {
                 row.try_get::<i32, _>("credential_version")
@@ -72,20 +101,20 @@ impl Interface for ServiceAccountImpl {
         // verification only needs the stored hash.
         let credential = encrypt(&input.credential, "")?;
         sqlx::query(
-            r#"REPLACE INTO `service_account`
-            (`id`,`account_id`,`name`,`desc`,`credential`,`credential_version`,`status`)
-            VALUES(?,?,?,?,?,?,?);"#,
+            r#"UPDATE `service_account`
+            SET `account_id` = ?, `name` = ?, `desc` = ?, `credential` = ?,
+                `credential_version` = ?, `status` = ?
+            WHERE `id` = ? AND `deleted` = 0;"#,
         )
-        .bind(id)
         .bind(account_id)
         .bind(&input.name)
         .bind(&input.desc)
         .bind(credential)
         .bind(credential_version)
         .bind(input.status)
+        .bind(id)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
 
         Ok(())
     }

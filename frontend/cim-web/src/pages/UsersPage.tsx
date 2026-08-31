@@ -9,7 +9,7 @@ import { useToast } from '../components/Toast';
 import { SearchBox } from '../components/SearchBox';
 import { dangerButton, primaryButton, secondaryButton } from '../components/buttons';
 import { StatusPill } from '../components/StatusPill';
-import type { User } from '@cim/sdk';
+import type { MfaEnrollment, User } from '@cim/sdk';
 
 const PASSWORD_HINT = 'Starts with a letter; ≥14 chars of [A-Za-z0-9_#@$]';
 
@@ -199,6 +199,11 @@ export function UserDetailPage() {
   const [currentPassword, setCurrentPassword] = useState('');
   const [attrs, setAttrs] = useState('{}');
   const [busy, setBusy] = useState(false);
+  const [mfaEnrollment, setMfaEnrollment] = useState<MfaEnrollment | undefined>(undefined);
+  const [mfaCode, setMfaCode] = useState('');
+  const [mfaBusy, setMfaBusy] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetToken, setResetToken] = useState<string | undefined>(undefined);
   const toast = useToast();
 
   useEffect(() => {
@@ -210,6 +215,74 @@ export function UserDetailPage() {
       })
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)));
   }, [id]);
+
+  const enrollMfa = async (): Promise<void> => {
+    if (user === undefined) return;
+    setMfaBusy(true);
+    try {
+      const enrollment = await withAuth(() => client.users.mfaEnroll(user.id));
+      setMfaEnrollment(enrollment);
+      setMfaCode('');
+    } catch (cause) {
+      toast.push('error', cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const refreshUser = async (): Promise<void> => {
+    const entity = await withAuth(() => client.users.get(user!.id));
+    setUser(entity);
+  };
+
+  const verifyMfa = async (): Promise<void> => {
+    if (user === undefined) return;
+    setMfaBusy(true);
+    try {
+      await withAuth(() => client.users.mfaVerify(user.id, mfaCode.trim()));
+      toast.push('success', 'MFA enabled.');
+      setMfaEnrollment(undefined);
+      setMfaCode('');
+      await refreshUser();
+    } catch (cause) {
+      toast.push('error', cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const disableMfa = async (): Promise<void> => {
+    if (user === undefined) return;
+    setMfaBusy(true);
+    try {
+      await withAuth(() => client.users.mfaDisable(user.id, mfaCode.trim()));
+      toast.push('success', 'MFA disabled.');
+      setMfaCode('');
+      await refreshUser();
+    } catch (cause) {
+      toast.push('error', cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const resetPassword = async (): Promise<void> => {
+    if (user === undefined) return;
+    setResetBusy(true);
+    try {
+      const result = await withAuth(() => client.users.adminResetPassword(user.id));
+      if (result.delivered) {
+        toast.push('success', `Reset code emailed to ${user.email ?? '(no address)'}.`);
+      } else {
+        setResetToken(result.token ?? '');
+        toast.push('info', 'SMTP not configured — delivery is dev-mode; the code is shown below.');
+      }
+    } catch (cause) {
+      toast.push('error', cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setResetBusy(false);
+    }
+  };
 
   const save = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
@@ -268,6 +341,122 @@ export function UserDetailPage() {
           <dt>Updated</dt>
           <dd className="cim-table__time">{user.updated_at}</dd>
         </dl>
+      </div>
+
+      <div className="cim-detail__section">
+        <h2 className="cim-detail__section-title">Password reset</h2>
+        <div className="cim-form">
+          <p className="cim-form__hint">
+            Mint a one-time reset code for this user. With SMTP configured it is
+            emailed to the user; otherwise the code is shown below.
+          </p>
+          <div>
+            <button
+              type="button"
+              style={primaryButton}
+              disabled={resetBusy}
+              onClick={resetPassword}
+            >
+              {resetBusy ? 'Resetting…' : 'Reset password'}
+            </button>
+          </div>
+          {resetToken !== undefined && resetToken.length > 0 && (
+            <div>
+              <p className="cim-form__hint">
+                SMTP not configured — delivery is dev-mode. One-time code:
+              </p>
+              <div className="cim-table__id" style={{ wordBreak: 'break-all' }}>
+                {resetToken}
+              </div>
+              <button
+                type="button"
+                style={secondaryButton}
+                onClick={() => {
+                  void navigator.clipboard?.writeText(resetToken);
+                  toast.push('success', 'Code copied.');
+                }}
+              >
+                Copy code
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="cim-detail__section">
+        <h2 className="cim-detail__section-title">Two-factor authentication (TOTP)</h2>
+        {user.mfa_enabled === true ? (
+          <div className="cim-form">
+            <p className="cim-form__hint">
+              MFA is enabled — this user must enter a TOTP code after their password at sign-in.
+            </p>
+            <label className="cim-form__label">
+              Current code
+              <input
+                value={mfaCode}
+                onChange={(event) => setMfaCode(event.target.value)}
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                placeholder="123456"
+                maxLength={8}
+              />
+            </label>
+            <div>
+              <button
+                type="button"
+                style={dangerButton}
+                disabled={mfaBusy || mfaCode.trim().length < 6}
+                onClick={disableMfa}
+              >
+                {mfaBusy ? 'Disabling…' : 'Disable MFA'}
+              </button>
+            </div>
+          </div>
+        ) : mfaEnrollment === undefined ? (
+          <div className="cim-form">
+            <p className="cim-form__hint">
+              Require a TOTP code from an authenticator app at sign-in.
+            </p>
+            <div>
+              <button type="button" style={primaryButton} disabled={mfaBusy} onClick={enrollMfa}>
+                {mfaBusy ? 'Enrolling…' : 'Enroll in MFA'}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="cim-form">
+            <p className="cim-form__hint">
+              Add this secret to your authenticator app — it is shown only once:
+            </p>
+            <div className="cim-table__id" style={{ wordBreak: 'break-all' }}>
+              {mfaEnrollment.secret}
+            </div>
+            <a href={mfaEnrollment.otpauth_uri} className="cim-form__hint" style={{ wordBreak: 'break-all' }}>
+              {mfaEnrollment.otpauth_uri}
+            </a>
+            <label className="cim-form__label">
+              Verification code
+              <input
+                value={mfaCode}
+                onChange={(event) => setMfaCode(event.target.value)}
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                placeholder="123456"
+                maxLength={8}
+              />
+            </label>
+            <div>
+              <button
+                type="button"
+                style={primaryButton}
+                disabled={mfaBusy || mfaCode.trim().length < 6}
+                onClick={verifyMfa}
+              >
+                {mfaBusy ? 'Verifying…' : 'Verify & Enable'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       <form className="cim-detail__section" onSubmit={save}>

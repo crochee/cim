@@ -113,6 +113,7 @@ where
             &auth_code.claim,
             &auth_code.client_id,
             Some(&auth_code.nonce),
+            &auth_code.scopes,
         )
         .await?;
         let refresh_token_value = authorize::issue::issue_refresh_session(
@@ -153,6 +154,7 @@ impl crate::oidc::authorize::Grant for CodeGrantHandler {
         app: &crate::AppState,
         form: &[u8],
         _headers: &http::HeaderMap,
+        _client_ip: std::net::IpAddr,
     ) -> Result<crate::oidc::authorize::TokenResponse> {
         let opts: CodeGrantOptions = crate::oidc::authorize::decode(form)?;
         let store: &dyn OIDCStore = &OIDCStoreImpl::new(app.clone());

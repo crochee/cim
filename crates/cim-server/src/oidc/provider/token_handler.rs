@@ -19,6 +19,7 @@ use http::{header, HeaderMap, HeaderValue};
 
 use crate::error::Result;
 use crate::oidc::authorize::GrantRegistry;
+use crate::valid::ClientIp;
 use crate::AppState;
 use cim_slo::errors;
 
@@ -28,12 +29,13 @@ const NO_CACHE: HeaderValue = HeaderValue::from_static("no-cache");
 pub(crate) async fn token_handler(
     app: AppState,
     headers: HeaderMap,
+    client_ip: ClientIp,
     RawForm(bytes): RawForm,
 ) -> Result<(HeaderMap, Json<serde_json::Value>)> {
     let registry = GrantRegistry::standard();
     let grant_type = extract_grant_type(&bytes)?;
     let response = registry
-        .dispatch(grant_type.as_str(), &app, &bytes, &headers)
+        .dispatch(grant_type.as_str(), &app, &bytes, &headers, client_ip.ip)
         .await?;
     let body = serde_json::to_value(response).map_err(errors::any)?;
     let mut response_headers = HeaderMap::new();

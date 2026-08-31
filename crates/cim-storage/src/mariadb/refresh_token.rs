@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use sha2::{Digest, Sha256};
 use sqlx::{types::Json, MySqlPool, Row};
 
 use cim_slo::{errors, Result};
@@ -7,6 +8,22 @@ use crate::{
     encode_cursor, refresh_token::ListParams, refresh_token::RefreshToken,
     Claim, Interface, List,
 };
+
+/// Lowercase hex SHA-256 digest of a refresh-token value. The client
+/// presents a plaintext UUID; only this digest is ever stored, so a
+/// database leak never yields a usable credential (SEC-01).
+pub fn hash_refresh_token(value: &str) -> String {
+    let digest = Sha256::digest(value.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Verify a presented value against a stored refresh-token column.
+/// Dual-mode: new rows hold the SHA-256 digest, legacy rows hold the
+/// plaintext UUID — both verify until the row is next rotated, which
+/// migrates it to a digest.
+pub fn refresh_token_matches(stored: &str, presented: &str) -> bool {
+    stored == presented || stored == hash_refresh_token(presented)
+}
 #[derive(Clone, Debug)]
 pub struct RefreshTokenImpl {
     pool: MySqlPool,
@@ -30,6 +47,35 @@ impl RefreshTokenImpl {
             WHERE id = ? AND `deleted` = 0 AND `revoked_at` IS NULL;"#,
         )
         .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(errors::any)?;
+        Ok(())
+    }
+
+    /// Revoke every live refresh session whose stored claim's `sub`
+    /// matches, under one relying party. Used by the OIDC
+    /// `end_session` (RP-Initiated Logout) surface: one id_token
+    /// ends the whole user's offline sessions.
+    #[tracing::instrument]
+    pub async fn revoke_for_subject(
+        &self,
+        client_id: &str,
+        subject: &str,
+    ) -> Result<()> {
+        let client_id = client_id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        sqlx::query(
+            r#"UPDATE `refresh_token`
+            SET `revoked_at` = now()
+            WHERE `client_id` = ?
+              AND `revoked_at` IS NULL
+              AND `deleted` = 0
+              AND JSON_UNQUOTE(JSON_EXTRACT(`claim`, '$.sub')) = ?;"#,
+        )
+        .bind(client_id)
+        .bind(subject)
         .execute(&self.pool)
         .await
         .map_err(errors::any)?;
@@ -87,7 +133,7 @@ impl Interface for RefreshTokenImpl {
     type L = ListParams;
 
     #[tracing::instrument]
-    async fn put(&self, content: &Self::T) -> Result<()> {
+    async fn create(&self, content: &Self::T) -> Result<()> {
         // `client_id` is the self provider id (snowflake) minted by
         // `next_id`, or a numeric relying-party label. A strict parse
         // is the invariant check: an empty or non-numeric value means
@@ -113,9 +159,17 @@ impl Interface for RefreshTokenImpl {
         .bind(content.last_used_at)
         .bind(content.revoked_at)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
         Ok(())
+    }
+
+    /// The refresh session is id-keyed rotating state: an existing
+    /// row is an overwrite, not a conflict, so update is the same
+    /// upsert as create (the rotation CAS on
+    /// [`RefreshTokenImpl::rotate_cas`] owns the atomicity).
+    #[tracing::instrument]
+    async fn update(&self, content: &Self::T) -> Result<()> {
+        self.create(content).await
     }
 
     #[tracing::instrument]
@@ -291,5 +345,38 @@ impl Interface for RefreshTokenImpl {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hash_refresh_token, refresh_token_matches};
+
+    #[test]
+    fn hash_is_lowercase_hex_sha256() {
+        // Canonical SHA-256 of "abc", lowercase hex.
+        assert_eq!(
+            hash_refresh_token("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        // A UUID-shaped value hashes to exactly 64 hex chars.
+        assert_eq!(
+            hash_refresh_token("6f1b0f9a-4c1a-4d5e-9f2a-1b2c3d4e5f60").len(),
+            64
+        );
+    }
+
+    #[test]
+    fn matches_accepts_digest_and_legacy_plaintext() {
+        let plaintext = "6f1b0f9a-4c1a-4d5e-9f2a-1b2c3d4e5f60";
+        let digest = hash_refresh_token(plaintext);
+        // New rows store the digest; the client presents the
+        // plaintext UUID.
+        assert!(refresh_token_matches(&digest, plaintext));
+        // Legacy rows still hold the plaintext; equality verifies.
+        assert!(refresh_token_matches(plaintext, plaintext));
+        // A wrong value matches neither form.
+        assert!(!refresh_token_matches(&digest, "wrong"));
+        assert!(!refresh_token_matches(plaintext, "wrong"));
     }
 }

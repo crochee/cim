@@ -60,6 +60,24 @@ impl App {
             config.expiration,
             config.base_url(),
         );
+        // File mode (SEC-02): the signing key comes from an
+        // operator-managed file (mounted Secret) instead of the DB.
+        let access_token = match &config.signing_key_file {
+            Some(path) => {
+                let loaded = crate::services::key::load_key_file(path)
+                    .map_err(|err| {
+                        cim_slo::errors::Error::internal(format!(
+                            "cannot load signing key file {path}: {err}"
+                        ))
+                    })?;
+                info!(
+                    path = %path,
+                    "signing key loaded from file; DB rotation disabled"
+                );
+                access_token.with_file_key(std::sync::Arc::new(loaded))
+            }
+            None => access_token,
+        };
 
         let self_provider_id = TtlCache::new(SELF_PROVIDER_ID_CACHE_TTL);
 
@@ -124,6 +142,10 @@ pub struct Store {
     pub key: cim_storage::KeysImpl,
     pub auth_request: cim_storage::AuthRequestImpl,
     pub auth_code: cim_storage::AuthCodeImpl,
+    /// Second-factor challenges pending a TOTP code (login flow).
+    pub mfa_pending: cim_storage::MfaPendingImpl,
+    /// One-time password-reset / invite codes (digest-only rows).
+    pub password_reset: cim_storage::PasswordResetImpl,
     pub refresh: cim_storage::RefreshTokenImpl,
 }
 impl Store {
@@ -164,6 +186,8 @@ impl Store {
         let key = cim_storage::KeysImpl::new(pool.clone());
         let auth_request = cim_storage::AuthRequestImpl::new(pool.clone());
         let auth_code = cim_storage::AuthCodeImpl::new(pool.clone());
+        let mfa_pending = cim_storage::MfaPendingImpl::new(pool.clone());
+        let password_reset = cim_storage::PasswordResetImpl::new(pool.clone());
         let refresh = cim_storage::RefreshTokenImpl::new(pool.clone());
         Self {
             user,
@@ -181,6 +205,8 @@ impl Store {
             key,
             auth_request,
             auth_code,
+            mfa_pending,
+            password_reset,
             refresh,
         }
     }

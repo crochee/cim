@@ -233,6 +233,17 @@ impl From<Error> for AppError {
             Error::BadRequest { .. } => {
                 (StatusCode::BAD_REQUEST, AppCode::BadRequest.as_str())
             }
+            // Duplicate natural key (unique constraint hit) — the
+            // request collides with existing state, surface 409 so
+            // callers can distinguish "you sent something wrong" from
+            // "this already exists".
+            Error::Conflict { .. } => {
+                (StatusCode::CONFLICT, AppCode::Conflict.as_str())
+            }
+            Error::TooManyRequests { .. } => (
+                StatusCode::TOO_MANY_REQUESTS,
+                AppCode::TooManyRequests.as_str(),
+            ),
             // `Parse` / `Transport` / `Encode` are the cross-cutting
             // SDK failure categories that surface from foreign
             // `From` impls (e.g. `serde_json::Error`,
@@ -412,6 +423,10 @@ pub enum AppCode {
     Forbidden,
     /// The request was malformed for some other reason.
     BadRequest,
+    /// The request conflicts with existing state (duplicate key).
+    Conflict,
+    /// The caller exhausted a rate limit.
+    TooManyRequests,
 }
 
 impl AppCode {
@@ -425,6 +440,8 @@ impl AppCode {
             Self::Validates => "1010004",
             Self::Forbidden => "1010005",
             Self::BadRequest => "1010006",
+            Self::Conflict => "1010007",
+            Self::TooManyRequests => "1010008",
         }
     }
 }

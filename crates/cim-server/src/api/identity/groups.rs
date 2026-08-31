@@ -36,14 +36,24 @@ async fn create_group(
     let id = next_id().map_err(errors::any)?;
     app.store
         .group
-        .put(&Group {
+        .create(&Group {
             id: id.to_string(),
-            account_id: target,
+            account_id: target.clone(),
             name: input.name,
             desc: input.desc,
             ..Default::default()
         })
         .await?;
+    crate::services::audit::record(
+        &app,
+        "admin",
+        "group.create",
+        &info.subject,
+        None,
+        Some(&target),
+        Some(serde_json::json!({ "id": id.to_string() })),
+    )
+    .await;
     Ok((StatusCode::CREATED, ID { id: id.to_string() }.into()))
 }
 
@@ -89,6 +99,16 @@ async fn delete_group(
     info.is_allow(&app, account_context(&result.account_id))
         .await?;
     app.store.group.delete(&result).await?;
+    crate::services::audit::record(
+        &app,
+        "admin",
+        "group.delete",
+        &info.subject,
+        None,
+        Some(&result.account_id),
+        Some(serde_json::json!({ "id": result.id })),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -108,6 +128,16 @@ async fn put_group(
 
     result.name = content.name;
     result.desc = content.desc;
-    app.store.group.put(&result).await?;
+    app.store.group.update(&result).await?;
+    crate::services::audit::record(
+        &app,
+        "admin",
+        "group.update",
+        &info.subject,
+        None,
+        Some(&result.account_id),
+        Some(serde_json::json!({ "id": result.id })),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }

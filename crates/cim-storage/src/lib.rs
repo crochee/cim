@@ -8,8 +8,10 @@ pub mod group_user;
 pub mod key;
 #[cfg(feature = "mariadb")]
 mod mariadb;
+pub mod mfa_pending;
 mod model;
 pub mod oidc_provider;
+pub mod password_reset;
 pub mod policy;
 #[cfg(feature = "mariadb")]
 mod pool;
@@ -68,7 +70,15 @@ pub trait Interface: Sync {
 
     type L: Sync + Send;
 
-    async fn put(&self, input: &Self::T) -> Result<()>;
+    /// Create a new row. A unique-key collision surfaces as
+    /// [`cim_slo::errors::Error::Conflict`] (HTTP 409) — never a
+    /// silent row replacement.
+    async fn create(&self, input: &Self::T) -> Result<()>;
+    /// Update an existing row by its primary key. Never resurrects
+    /// soft-deleted rows; zero affected rows (no-op update or a
+    /// concurrent delete) is accepted — callers validated existence
+    /// via `get` before updating.
+    async fn update(&self, input: &Self::T) -> Result<()>;
     async fn delete(&self, input: &Self::T) -> Result<()>;
     async fn get(&self, output: &mut Self::T) -> Result<()>;
     async fn list(

@@ -144,8 +144,17 @@ async fn run_server(config: AppConfig) -> Result<()> {
     // `next_rotation` compare-and-swap — only one replica's write
     // lands, the others skip. The server holds no JWKS cache, so
     // every replica picks the rotated row up on the next mint/verify
-    // (see `services::key::spawn_key_rotation`).
-    cim_server::services::key::spawn_key_rotation(AppState(app.clone()));
+    // (see `services::key::spawn_key_rotation`). In file mode
+    // (`signing_key_file`) the operator owns the key lifecycle and
+    // the loop is disabled.
+    if config.signing_key_file.is_none() {
+        cim_server::services::key::spawn_key_rotation(AppState(app.clone()));
+    } else {
+        tracing::warn!(
+            "signing key managed externally (signing_key_file); \
+             DB key rotation loop disabled"
+        );
+    }
 
     // Expired-row GC: idempotent, safe on every replica (see
     // `services::cleanup`). Bounds the OP protocol tables that grow

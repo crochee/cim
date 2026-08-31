@@ -99,7 +99,7 @@ async fn create_provider(
     // 1. Federation statement as a regular policy row.
     app.store
         .policy
-        .put(&Policy {
+        .create(&Policy {
             id: policy_id.to_string(),
             account_id: input.account_id.clone(),
             desc: format!("{}:policy", input.name),
@@ -112,10 +112,10 @@ async fn create_provider(
     // 2. The provider row itself (no statement, no role id).
     app.store
         .oidc_provider
-        .put(&OidcProvider {
+        .create(&OidcProvider {
             id: provider_id.to_string(),
-            account_id: input.account_id,
-            name: input.name,
+            account_id: input.account_id.clone(),
+            name: input.name.clone(),
             issuer: input.issuer,
             audience: input.audience,
             ..Default::default()
@@ -136,6 +136,19 @@ async fn create_provider(
         )
         .await?;
 
+    crate::services::audit::record(
+        &app,
+        "admin",
+        "oidc_provider.create",
+        &info.subject,
+        None,
+        input.account_id.as_deref(),
+        Some(serde_json::json!({
+            "id": provider_id.to_string(),
+            "name": input.name,
+        })),
+    )
+    .await;
     Ok((
         StatusCode::CREATED,
         Json(ID {
@@ -229,6 +242,16 @@ async fn delete_provider(
         ..Default::default()
     };
     app.store.oidc_provider.delete(&result).await?;
+    crate::services::audit::record(
+        &app,
+        "admin",
+        "oidc_provider.delete",
+        &info.subject,
+        None,
+        None,
+        Some(serde_json::json!({ "id": result.id, "name": result.name })),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -254,7 +277,7 @@ async fn put_provider(
     result.name = content.name;
     result.issuer = content.issuer;
     result.audience = content.audience;
-    app.store.oidc_provider.put(&result).await?;
+    app.store.oidc_provider.update(&result).await?;
 
     // The provider row carries no statement / role — both live on the
     // role graph. Update (or create) the federation policy row, then
@@ -277,11 +300,11 @@ async fn put_provider(
         policy.desc = policy_desc;
         policy.version = "v1.0.0".to_owned();
         policy.statement = new_statement.clone();
-        app.store.policy.put(&policy).await?;
+        app.store.policy.update(&policy).await?;
     } else {
         app.store
             .policy
-            .put(&Policy {
+            .create(&Policy {
                 id: policy_id.clone(),
                 account_id: policy_account_id,
                 desc: policy_desc,
@@ -299,6 +322,16 @@ async fn put_provider(
         .rebind(&id, &new_role_id, &policy_id, &assignment_id, &binding_id)
         .await?;
 
+    crate::services::audit::record(
+        &app,
+        "admin",
+        "oidc_provider.update",
+        &info.subject,
+        None,
+        None,
+        Some(serde_json::json!({ "id": id, "name": new_name })),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 

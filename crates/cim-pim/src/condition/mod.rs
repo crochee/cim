@@ -1,3 +1,4 @@
+pub(crate) mod and;
 pub(crate) mod boolean;
 pub(crate) mod cidr;
 pub(crate) mod numeric_cmp;
@@ -33,6 +34,11 @@ impl PartialEq for JsonCondition {
 impl JsonCondition {
     pub fn into(&self) -> Result<Box<dyn Condition>> {
         match self.jtype.as_str() {
+            "And" => {
+                let result: and::And = serde_json::from_str(self.options.get())
+                    .map_err(|source| Error::parse_condition("And", source))?;
+                Ok(Box::new(result))
+            }
             "StringCmp" => {
                 let result: string_cmp::StringCmp =
                     serde_json::from_str(self.options.get()).map_err(

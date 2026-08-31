@@ -33,7 +33,8 @@ use crate::oidc::protocol::{
     USERINFO_PATH as _,
 };
 use crate::oidc::provider::{
-    AUTHORIZE_PATH, JWKS_PATH, REVOKE_PATH, TOKEN_PATH, USERINFO_PATH,
+    AUTHORIZE_PATH, END_SESSION_PATH, INTROSPECT_PATH, JWKS_PATH, REVOKE_PATH,
+    TOKEN_PATH, USERINFO_PATH,
 };
 use crate::{
     api::{authz, identity},
@@ -201,6 +202,8 @@ impl AppRouter {
             || matches!(
                 path.as_str(),
                 TOKEN_PATH
+                    | INTROSPECT_PATH
+                    | END_SESSION_PATH
                     | "/authz"
                     | USERINFO_PATH
                     | JWKS_PATH

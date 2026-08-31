@@ -63,3 +63,13 @@ pub fn unauthorized() -> Error {
 pub fn bad_request<S: ToString + ?Sized>(err: &S) -> Error {
     Error::bad_request(err.to_string())
 }
+
+/// Convenience constructor for an [`Error::Conflict`].
+pub fn conflict<S: ToString + ?Sized>(err: &S) -> Error {
+    Error::conflict(err.to_string())
+}
+
+/// Convenience constructor for an [`Error::TooManyRequests`].
+pub fn too_many_requests<S: ToString + ?Sized>(err: &S) -> Error {
+    Error::too_many_requests(err.to_string())
+}

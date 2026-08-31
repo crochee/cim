@@ -1,5 +1,5 @@
 import type { Http } from './http.js';
-import type { Account, AccountContent, AccountListParams, AuditEvent, AuditListParams, Created, Group, GroupContent, GroupListParams, GroupUser, GroupUserContent, GroupUserListParams, ListResult, OidcProvider, OidcProviderContent, OidcProviderListParams, Pagination, Policy, PolicyContent, PolicyListParams, RefreshTokenListParams, RefreshTokenSession, Role, RoleContent, RoleListParams, RolePolicyBinding, RolePolicyBindingContent, RolePolicyBindingListParams, RoleAssignment, RoleAssignmentContent, RoleAssignmentListParams, SecretRotation, ServiceAccount, ServiceAccountContent, ServiceAccountListParams, User, UserContent, UserListParams } from './types.js';
+import type { Account, AccountContent, AccountListParams, AdminPasswordReset, AuditEvent, AuditListParams, Created, Group, GroupContent, GroupListParams, GroupUser, GroupUserContent, GroupUserListParams, ListResult, MfaEnrollment, OidcProvider, OidcProviderContent, OidcProviderListParams, Pagination, Policy, PolicyContent, PolicyListParams, RefreshTokenListParams, RefreshTokenSession, Role, RoleContent, RoleListParams, RolePolicyBinding, RolePolicyBindingContent, RolePolicyBindingListParams, RoleAssignment, RoleAssignmentContent, RoleAssignmentListParams, SecretRotation, ServiceAccount, ServiceAccountContent, ServiceAccountListParams, User, UserContent, UserListParams } from './types.js';
 /** CRUD over one REST collection under /apis/v1. */
 declare class CrudResource<T, C, L extends Pagination> {
     protected readonly http: Http;
@@ -13,6 +13,34 @@ declare class CrudResource<T, C, L extends Pagination> {
 }
 export declare class UsersResource extends CrudResource<User, UserContent, UserListParams> {
     constructor(http: Http);
+    /**
+     * Enroll a fresh TOTP secret (409 once MFA is enabled). Returns
+     * the base32 secret + otpauth URI — shown exactly once.
+     */
+    mfaEnroll(userId: string): Promise<MfaEnrollment>;
+    /** Prove possession of the enrolled secret and enable MFA. */
+    mfaVerify(userId: string, code: string): Promise<void>;
+    /** Disable MFA, proving possession with a current code. */
+    mfaDisable(userId: string, code: string): Promise<void>;
+    /**
+     * Public self-service reset request: mints a one-time code for the
+     * user owning `email` and emails it (SMTP configured) or returns it
+     * in the response. Always resolves — the server answers 202 whether
+     * or not the address matches a user.
+     */
+    passwordReset(email: string): Promise<void>;
+    /**
+     * Public one-time-code redemption: sets `newPassword` (and enables
+     * the account when the code was an invitation). Throws CimError
+     * with a generic message for unknown/expired/consumed codes.
+     */
+    passwordResetConfirm(token: string, newPassword: string): Promise<void>;
+    /**
+     * Admin-triggered reset: mints a code for one user and emails it
+     * (SMTP) or returns it (dev mode). `delivered` distinguishes the
+     * two; when false, hand `token` to the user out of band.
+     */
+    adminResetPassword(userId: string): Promise<AdminPasswordReset>;
 }
 export declare class AccountsResource extends CrudResource<Account, AccountContent, AccountListParams> {
     constructor(http: Http);

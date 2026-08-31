@@ -9,6 +9,7 @@ pub mod refresh;
 pub use jwt_bearer::JwtBearerGrantHandler;
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 
 use async_trait::async_trait;
 use http::HeaderMap;
@@ -90,11 +91,17 @@ pub trait Grant: Send + Sync {
     /// Grants that need storage build an
     /// [`OIDCStore`](crate::oidc::store::OIDCStore) facade from the
     /// borrowed [`AppState`].
+    ///
+    /// `client_ip` is the peer address the transport extracted
+    /// (trusted proxy header when configured) — grants that gate on
+    /// it (the password grant's replica-shared brute-force limiter)
+    /// key their budget by it; the rest ignore it.
     async fn handle(
         &self,
         app: &AppState,
         form: &[u8],
         headers: &HeaderMap,
+        client_ip: IpAddr,
     ) -> Result<TokenResponse>;
 }
 
@@ -151,11 +158,12 @@ impl GrantRegistry {
         app: &AppState,
         form: &[u8],
         headers: &HeaderMap,
+        client_ip: IpAddr,
     ) -> Result<TokenResponse> {
         let grant = self.by_type.get(grant_type).ok_or_else(|| {
             errors::bad_request(&format!("unknown grant type: {grant_type}"))
         })?;
-        grant.handle(app, form, headers).await
+        grant.handle(app, form, headers, client_ip).await
     }
 
     /// Iterate the registered grant_types — the registry-contract

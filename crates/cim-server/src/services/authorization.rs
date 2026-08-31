@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use cim_pim::{Matcher, Pim, Request};
 use cim_slo::{errors, Result};
-use cim_storage::{policy::StatementStore, Interface};
+use cim_storage::policy::StatementStore;
 
 use crate::oidc::authorize::Claims;
 use crate::AppState;
@@ -164,43 +164,24 @@ pub fn account_context(account_id: &str) -> HashMap<String, String> {
     HashMap::from([("account_id".to_owned(), account_id.to_owned())])
 }
 
-/// The platform account is the bootstrap account — the lowest id in
-/// the (flat) account tree, minted once while the platform was
-/// empty. A chain containing it identifies platform-level
-/// administration: platform administrators may operate across
-/// accounts, everyone else is confined to their own chain.
-/// Fail-closed: on a store error no chain is considered platform.
+/// The platform account is the bootstrap account, identified by the
+/// explicit `platform` marker stamped at bootstrap (see the
+/// `platform_flag` migration) — NOT by id heuristics. A chain
+/// containing the marker identifies platform-level administration:
+/// platform administrators may operate across accounts, everyone
+/// else is confined to their own chain. Fail-closed: on a store
+/// error no chain is considered platform.
 pub async fn is_platform_chain(app: &AppState, chain: &[String]) -> bool {
-    let mut accounts =
-        cim_storage::List::<cim_storage::account::Account>::default();
-    let ok = app
-        .store
-        .account
-        .list(
-            &cim_storage::account::ListParams {
-                id: None,
-                name: None,
-                pagination: cim_storage::Pagination {
-                    limit: 1000,
-                    count_disable: true,
-                    ..Default::default()
-                },
-            },
-            &mut accounts,
-        )
-        .await;
-    if ok.is_err() {
-        return false;
+    match app.store.account.is_platform(chain).await {
+        Ok(platform) => platform,
+        Err(err) => {
+            tracing::warn!(
+                %err,
+                "platform boundary check failed; failing closed"
+            );
+            false
+        }
     }
-    let Some(platform) = accounts
-        .data
-        .iter()
-        .filter_map(|account| account.id.parse::<u64>().ok())
-        .min()
-    else {
-        return false;
-    };
-    chain.contains(&platform.to_string())
 }
 
 #[cfg(test)]

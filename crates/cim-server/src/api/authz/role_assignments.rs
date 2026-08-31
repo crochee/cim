@@ -167,7 +167,7 @@ async fn create_role_assignment(
     let id = next_id().map_err(errors::any)?;
     app.store
         .role_assignment
-        .put(&RoleAssignment {
+        .create(&RoleAssignment {
             id: id.to_string(),
             role_id: input.role_id,
             principal_type: input.principal_type,
@@ -284,7 +284,7 @@ async fn put_role_assignment(
     .await?;
     result.role_id = content.role_id;
     result.condition = content.condition;
-    app.store.role_assignment.put(&result).await?;
+    app.store.role_assignment.update(&result).await?;
     crate::services::audit::record(
         &app,
         "admin",

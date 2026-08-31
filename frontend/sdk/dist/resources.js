@@ -26,6 +26,49 @@ export class UsersResource extends CrudResource {
     constructor(http) {
         super(http, '/apis/v1/users');
     }
+    /**
+     * Enroll a fresh TOTP secret (409 once MFA is enabled). Returns
+     * the base32 secret + otpauth URI — shown exactly once.
+     */
+    mfaEnroll(userId) {
+        return this.http.post(`/apis/v1/users/${encodeURIComponent(userId)}/mfa/enroll`, undefined);
+    }
+    /** Prove possession of the enrolled secret and enable MFA. */
+    mfaVerify(userId, code) {
+        return this.http.post(`/apis/v1/users/${encodeURIComponent(userId)}/mfa/verify`, { code });
+    }
+    /** Disable MFA, proving possession with a current code. */
+    mfaDisable(userId, code) {
+        return this.http.delete(`/apis/v1/users/${encodeURIComponent(userId)}/mfa`, { code });
+    }
+    /**
+     * Public self-service reset request: mints a one-time code for the
+     * user owning `email` and emails it (SMTP configured) or returns it
+     * in the response. Always resolves — the server answers 202 whether
+     * or not the address matches a user.
+     */
+    passwordReset(email) {
+        return this.http.post('/apis/v1/password-reset', { email });
+    }
+    /**
+     * Public one-time-code redemption: sets `newPassword` (and enables
+     * the account when the code was an invitation). Throws CimError
+     * with a generic message for unknown/expired/consumed codes.
+     */
+    passwordResetConfirm(token, newPassword) {
+        return this.http.post('/apis/v1/password-reset/confirm', {
+            token,
+            new_password: newPassword,
+        });
+    }
+    /**
+     * Admin-triggered reset: mints a code for one user and emails it
+     * (SMTP) or returns it (dev mode). `delivered` distinguishes the
+     * two; when false, hand `token` to the user out of band.
+     */
+    adminResetPassword(userId) {
+        return this.http.post(`/apis/v1/users/${encodeURIComponent(userId)}/password-reset`, undefined);
+    }
 }
 export class AccountsResource extends CrudResource {
     constructor(http) {
