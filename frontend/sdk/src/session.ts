@@ -2,6 +2,13 @@ import { CimError } from './error.js';
 import { Http } from './http.js';
 import type { TokenResponse } from './types.js';
 
+/**
+ * `setInterval`'s handle: `NodeJS.Timeout` under Node (ref/unref-able),
+ * `number` under browsers. Naming the alias keeps both runtime flavours
+ * consistent without coupling consumers to either name.
+ */
+export type IntervalHandle = ReturnType<typeof setInterval>;
+
 /** Serialized session — persist wherever the host app keeps state. */
 export interface SessionState {
   accessToken: string;
@@ -37,26 +44,46 @@ export interface SessionOptions {
   /** Injectable fetch (tests, proxies). */
   fetch?: typeof fetch;
   store?: SessionStore;
-  /** Refresh this many ms before actual expiry. Default 30s. */
+  /**
+   * Refresh this many ms before actual expiry (covers clock skew +
+   * round-trip). Default 60s. Applies to both the lazy `getAccessToken`
+   * path and the active-timer scheduler.
+   */
   refreshMarginMs?: number;
+  /**
+   * Background scheduler cadence (ms). The timer polls expiry and refreshes
+   * once per tick if the access token is within `refreshMarginMs` of
+   * expiring. Default 30s. 0 or negative disables the active timer; the
+   * lazy refresh on `getAccessToken` still runs.
+   */
+  activeRefreshIntervalMs?: number;
   /** Called after every successful (re)login or logout for host-side persistence. */
   onStateChange?: ((state: SessionState | undefined) => void) | undefined;
 }
 
 /**
  * Owns the access/refresh token pair for one principal. The OAuth
- * client registry is retired: sessions are obtained through the
- * browser login (authorization_code, PKCE) or adopted from an
- * external [`TokenResponse`], so the manager carries no client
- * credentials.
+ * grant surface lives in `TokenEndpoint`; this manager handles the
+ * local lifecycle — restore on boot, adopt a fresh pair, refresh
+ * silently, post `/revoke` on logout, and survive 401s.
+ *
+ * Two refresh modes cooperate:
+ * - **lazy**: every `getAccessToken()` checks the local `expiresAt`
+ *   against `refreshMarginMs` and refreshes if within the window.
+ * - **active** (opt-in via `start()`): a `setInterval` polls the
+ *   same condition. Solves the "open the console, walk away, come
+ *   back after the token's expired" case — without an active timer
+ *   the lazy refresh only fires when the user makes a request.
  */
 export class SessionManager {
   private readonly http: Http;
   private readonly store: SessionStore;
   private readonly refreshMarginMs: number;
+  private readonly activeRefreshIntervalMs: number;
   private readonly onStateChange: ((state: SessionState | undefined) => void) | undefined;
   private state: SessionState | undefined;
   private refreshing: Promise<SessionState> | undefined;
+  private activeTimer: IntervalHandle | undefined;
 
   constructor(options: SessionOptions) {
     this.http = new Http({
@@ -64,7 +91,8 @@ export class SessionManager {
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
     this.store = options.store ?? new MemorySessionStore();
-    this.refreshMarginMs = options.refreshMarginMs ?? 30_000;
+    this.refreshMarginMs = options.refreshMarginMs ?? 60_000;
+    this.activeRefreshIntervalMs = options.activeRefreshIntervalMs ?? 30_000;
     this.onStateChange = options.onStateChange;
   }
 
@@ -139,15 +167,55 @@ export class SessionManager {
         // Offline / server restart / already-revoked: logout regardless.
       }
     }
+    this.stop();
     this.state = undefined;
     await this.store.save(undefined);
     this.onStateChange?.(undefined);
   }
 
   async logout(): Promise<void> {
+    this.stop();
     this.state = undefined;
     await this.store.save(undefined);
     this.onStateChange?.(undefined);
+  }
+
+  /**
+   * Start the background refresh scheduler. Safe to call multiple times —
+   * a running timer is replaced. `stop()` clears it; `logout()` and
+   * `revoke()` also stop it. The timer is a `setInterval` so JS runtimes
+   * that do not allow timers (workers, Deno deploy) keep the lazy
+   * `getAccessToken()` path as a fallback.
+   */
+  start(): void {
+    if (this.activeTimer !== undefined) return;
+    if (this.activeRefreshIntervalMs <= 0) return;
+    this.activeTimer = setInterval(() => {
+      void this.tickRefresh();
+    }, this.activeRefreshIntervalMs);
+    // Node default keeps the event loop alive on intervals; unref so the
+    // timer does not pin a shutting-down process.
+    this.activeTimer.unref?.();
+  }
+
+  stop(): void {
+    if (this.activeTimer !== undefined) {
+      clearInterval(this.activeTimer);
+      this.activeTimer = undefined;
+    }
+  }
+
+  private async tickRefresh(): Promise<void> {
+    const state = this.state;
+    if (state?.refreshToken === undefined) return;
+    if (state.expiresAt - Date.now() > this.refreshMarginMs) return;
+    try {
+      await this.forceRefresh();
+    } catch {
+      // Refresh failure (revoked/expired): leave the timer running — it
+      // will retry on the next tick, and any caller that hits the API in
+      // the meantime will get a 401 that drives the logout path.
+    }
   }
 
   private async doRefresh(refreshToken: string): Promise<SessionState> {

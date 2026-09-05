@@ -215,4 +215,118 @@ describe('SessionManager', () => {
     const retryAuth = new Headers(calls[2]!.init.headers).get('Authorization');
     expect(retryAuth).toBe('Bearer alive');
   });
+
+  it('active timer refreshes when within the margin', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = new SessionManager({
+        baseUrl: 'http://x',
+        fetch: fetchMock as unknown as typeof fetch,
+        activeRefreshIntervalMs: 5_000,
+        refreshMarginMs: 30_000,
+      });
+      await session.adopt(tokenResponse(), 'u');
+      // Push expiry into the margin (in 10s) so the next tick refreshes.
+      const snap = session.state_snapshot()!;
+      snap.expiresAt = Date.now() + 10_000;
+
+      enqueue(200, tokenResponse({ access_token: 'at-active' }));
+      session.start();
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(calls.length).toBe(1);
+      expect(session.state_snapshot()?.accessToken).toBe('at-active');
+      session.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('active timer skips refreshes when the token is still fresh', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = new SessionManager({
+        baseUrl: 'http://x',
+        fetch: fetchMock as unknown as typeof fetch,
+        activeRefreshIntervalMs: 5_000,
+        refreshMarginMs: 60_000,
+      });
+      await session.adopt(tokenResponse(), 'u');
+
+      session.start();
+      await vi.advanceTimersByTimeAsync(20_000);
+
+      // 4 ticks fired, none made a network call (expiresIn: 3600, margin 60_000).
+      expect(calls.length).toBe(0);
+      session.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('active timer survives a refresh failure without throwing', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = new SessionManager({
+        baseUrl: 'http://x',
+        fetch: fetchMock as unknown as typeof fetch,
+        activeRefreshIntervalMs: 5_000,
+        refreshMarginMs: 30_000,
+      });
+      await session.adopt(tokenResponse(), 'u');
+      session.state_snapshot()!.expiresAt = Date.now() + 10_000;
+
+      enqueue(401, { code: '1010003', message: 'revoked' });
+      session.start();
+      await vi.advanceTimersByTimeAsync(5_000);
+      // First tick tried, failed — no exception leaked, timer still alive.
+      expect(calls.length).toBe(1);
+
+      // Next tick retries without crashing.
+      enqueue(401, { code: '1010003', message: 'revoked' });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(calls.length).toBe(2);
+      session.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('start is idempotent and stop clears the timer', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = new SessionManager({
+        baseUrl: 'http://x',
+        fetch: fetchMock as unknown as typeof fetch,
+        activeRefreshIntervalMs: 5_000,
+      });
+      await session.adopt(tokenResponse(), 'u');
+      session.start();
+      session.start(); // second call is a no-op
+      session.stop();
+      // After stop, advancing the fake clock should not fire anything.
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(calls.length).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('logout stops the timer', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = new SessionManager({
+        baseUrl: 'http://x',
+        fetch: fetchMock as unknown as typeof fetch,
+        activeRefreshIntervalMs: 5_000,
+      });
+      await session.adopt(tokenResponse(), 'u');
+      session.start();
+      await session.logout();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(calls.length).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
