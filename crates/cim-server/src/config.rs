@@ -90,8 +90,12 @@ pub struct AppConfig {
     #[serde(default)]
     pub signing_key_file: Option<String>,
     #[clap(long, env)]
-    #[arg(default_value_t = 3600)]
+    #[arg(default_value_t = 900)]
     #[serde(default = "default_expiration")]
+    /// User access-token TTL in seconds (default 15min). Short TTLs are
+    /// the stateless revocation mitigation: with 15min, a revoked
+    /// refresh-token kills the session within at most one TTL (clients
+    /// should refresh ~1min before expiry).
     pub expiration: i64,
     /// Federation / STS session credential TTL (seconds; 1h default,
     /// 1-12h per the IAM baseline).
@@ -241,7 +245,7 @@ fn default_cache_size() -> usize {
 }
 
 fn default_expiration() -> i64 {
-    3600
+    900
 }
 
 fn default_time() -> i64 {
