@@ -9,6 +9,7 @@ import { useToast } from '../components/Toast';
 import { SearchBox } from '../components/SearchBox';
 import { dangerButton, primaryButton, secondaryButton } from '../components/buttons';
 import { StatusPill } from '../components/StatusPill';
+import { QrCode } from '../components/QrCode';
 import type { MfaEnrollment, User } from '@cim/sdk';
 
 const PASSWORD_HINT = 'Starts with a letter; ≥14 chars of [A-Za-z0-9_#@$]';
@@ -425,15 +426,38 @@ export function UserDetailPage() {
           </div>
         ) : (
           <div className="cim-form">
-            <p className="cim-form__hint">
-              Add this secret to your authenticator app — it is shown only once:
-            </p>
-            <div className="cim-table__id" style={{ wordBreak: 'break-all' }}>
-              {mfaEnrollment.secret}
+            <div className="cim-mfa-enroll">
+              <div className="cim-mfa-enroll__qr">
+                <QrCode value={mfaEnrollment.otpauth_uri} alt="TOTP enrollment QR code" />
+              </div>
+              <ol className="cim-mfa-enroll__steps">
+                <li>
+                  <span className="cim-mfa-enroll__step-title">Scan the QR code</span>
+                  <p className="cim-form__hint">
+                    Scan with your authenticator app (FreeOTP, Google Authenticator,
+                    1Password&nbsp;…). The secret is shown only once.
+                  </p>
+                </li>
+                <li>
+                  <span className="cim-mfa-enroll__step-title">
+                    Can't scan? Enter the secret manually
+                  </span>
+                  <div className="cim-mfa-enroll__secret">
+                    <span className="cim-table__id">{mfaEnrollment.secret}</span>
+                    <button
+                      type="button"
+                      style={secondaryButton}
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(mfaEnrollment.secret);
+                        toast.push('success', 'Secret copied.');
+                      }}
+                    >
+                      Copy
+                    </button>
+                  </div>
+                </li>
+              </ol>
             </div>
-            <a href={mfaEnrollment.otpauth_uri} className="cim-form__hint" style={{ wordBreak: 'break-all' }}>
-              {mfaEnrollment.otpauth_uri}
-            </a>
             <label className="cim-form__label">
               Verification code
               <input
@@ -441,9 +465,12 @@ export function UserDetailPage() {
                 onChange={(event) => setMfaCode(event.target.value)}
                 inputMode="numeric"
                 autoComplete="one-time-code"
-                placeholder="123456"
+                placeholder="6-digit code from the app"
                 maxLength={8}
               />
+              <span className="cim-form__hint">
+                Enter the code the app shows for this account to finish enabling MFA.
+              </span>
             </label>
             <div>
               <button
