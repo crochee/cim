@@ -14,7 +14,7 @@
 # consistent with the other cim images.
 
 ########## Stage 0: chef install (toolchain) ##########
-FROM rust:1.97-slim AS chef
+FROM rust:1.98-slim AS chef
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update \

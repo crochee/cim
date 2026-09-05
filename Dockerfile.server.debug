@@ -19,7 +19,7 @@
 # 如需 strace 需手动 `apk add strace` 或自己 FROM busybox + 安装
 
 ########## Stage 0-3 与 Dockerfile.server 完全一致 (通过 cache 共用) ##########
-FROM rust:1.97-slim AS chef
+FROM rust:1.98-slim AS chef
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update \

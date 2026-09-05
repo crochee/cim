@@ -32,7 +32,7 @@
 #   - 无 shell (排查需用 :debug 变体); 用户通过 USER nonroot 降权
 
 ########## Stage 0: chef 安装 (工具链, 复用) ##########
-FROM rust:1.97-slim AS chef
+FROM rust:1.98-slim AS chef
 # tikv-jemallocator / ring 编译需要 C 工具链与 autotools (jemalloc 的 ./configure 用)
 # apt-cache mount 让 .deb 跨构建复用 (BuildKit 下)
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
@@ -95,7 +95,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     && chmod 0755 /build/etc/cim/jwks /build/etc/cim/migrations /build/etc/cim/tls
 
 ########## Stage 4: 运行期 - distroless cc-debian13:nonroot ##########
-# 必须与 builder 同主版本: rust:1.97-slim 内含 Debian 13 (trixie) glibc 2.41;
+# 必须与 builder 同主版本: rust:1.98-slim 内含 Debian 13 (trixie) glibc 2.41;
 # 若选 cc-debian12 (glibc 2.36) server 启动会报 `GLIBC_2.38 not found`
 #
 # cc = C/C++ runtime variant: 内置 base-debian13 全部内容
