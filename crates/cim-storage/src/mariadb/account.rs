@@ -80,7 +80,9 @@ impl AccountImpl {
             query = query.bind(parsed);
         }
         let row = query.fetch_one(&self.pool).await.map_err(errors::any)?;
-        let n: u64 = row.try_get("n").map_err(errors::any)?;
+        // COUNT(*) is a signed BIGINT on MySQL/MariaDB; decoding into
+        // u64 fails at runtime and fail-closes every platform check.
+        let n: i64 = row.try_get("n").map_err(errors::any)?;
         Ok(n > 0)
     }
 
