@@ -30,7 +30,7 @@ function LoginSessions() {
   return (
     <ResourceList
       title="Login sessions"
-      subtitle="Refresh-token sessions; revoking forces a fresh login at the next refresh"
+      subtitle="Refresh-token sessions; revoking kills the next refresh — the access_token also expires within 15min (TTL)"
       columns={[
         { header: 'ID', cell: (row) => <span className="cim-table__id">{row.id}</span> },
         { header: 'Subject', cell: (row) => row.preferred_username ?? row.sub },

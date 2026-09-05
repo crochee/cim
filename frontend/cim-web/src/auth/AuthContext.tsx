@@ -35,10 +35,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     (async () => {
       await session.restore();
-      if (!cancelled) {
-        setState(session.state_snapshot());
-        setReady(true);
-      }
+      if (cancelled) return;
+      setState(session.state_snapshot());
+      setReady(true);
+      // Background refresh timer: with 15min access tokens, the user
+      // will go inactive (no fetches → no lazy refresh) long before
+      // expiry. The active timer polls every 30s and refreshes
+      // within `refreshMarginMs` of expiry. `logout` / `revoke`
+      // already clear it on the SDK side.
+      session.start();
     })();
     return () => {
       cancelled = true;
@@ -56,7 +61,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const completeLogin = useCallback(
     async (code: string, state: string): Promise<boolean> => {
       const next = await exchangeAuthorizationCode(code, state);
-      if (next !== undefined) setState(next);
+      if (next !== undefined) {
+        setState(next);
+        session.start();
+      }
       return next !== undefined;
     },
     [],
