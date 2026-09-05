@@ -528,13 +528,17 @@ impl From<regex::Error> for Error {
 
 impl From<sqlx::Error> for Error {
     fn from(e: sqlx::Error) -> Self {
-        // MySQL/MariaDB duplicate-key violation (ER_DUP_ENTRY, 1062):
-        // the write collided with a unique key the row already holds.
-        // That is a client-facing conflict (HTTP 409), not a server
-        // fault — classify it out of `Database` so the transport
-        // layer maps it to CONFLICT instead of 500.
+        // Unique-key violation (MySQL/MariaDB ER_DUP_ENTRY 1062 and
+        // equivalents): the write collided with a unique key the row
+        // already holds. That is a client-facing conflict (HTTP 409),
+        // not a server fault — classify it out of `Database` so the
+        // transport layer maps it to CONFLICT instead of 500.
         if let Some(db) = e.as_database_error() {
-            if db.code().as_deref() == Some("1062") {
+            // `code()` is the SQLSTATE string ("23000"), not the vendor
+            // code — comparing it to "1062" never fires. `kind()` is the
+            // driver-normalized classification and stays
+            // database-agnostic.
+            if db.kind() == sqlx::error::ErrorKind::UniqueViolation {
                 return Self::Conflict {
                     message: e.to_string(),
                 };
