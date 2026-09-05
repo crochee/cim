@@ -14,6 +14,26 @@
 //! The password grant is one of the OAuth2 grants the OP dispatches
 //! from `/token` — new callers do not get a separate endpoint, they
 //! talk to the same surface.
+//!
+//! # MFA posture (security-critical)
+//!
+//! TOTP cannot ride on this grant. The client has to ship the user's
+//! password over the wire to use this grant at all; once the client
+//! holds the password, server-side TOTP is a second credential in the
+//! same insecure channel — the threat model TOTP exists to mitigate
+//! (an attacker with the password but not the device) does not apply,
+//! and worse, clients routinely cache or log the password.
+//!
+//! Therefore the grant **rejects every MFA-enabled account outright**
+//! (HTTP 400, code 1010006). Those users must use the browser
+//! authorization-code flow ([`crate::oidc::end_user`]), where the
+//! password is consumed by the server-rendered HTML form and the
+//! second factor is verified in the same authenticated session
+//! before any token leaves the OP.
+//!
+//! The optional `totp` field is accepted on the form for legacy
+//! compatibility but is **always ignored** — see the rejection branch
+//! in [`PasswordGrantHandler::handle`] below.
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -41,8 +61,9 @@ pub struct PasswordGrantOptions {
     /// response to the session it started.
     #[serde(default)]
     pub nonce: Option<String>,
-    /// TOTP code, required when the account has MFA enabled (the
-    /// grant refuses password-only authentication for MFA accounts).
+    /// TOTP code. Accepted for legacy form compatibility but ignored:
+    /// MFA-enabled users cannot use the password grant at all (see
+    /// the security-critical note at the top of this module).
     #[serde(default)]
     pub totp: Option<String>,
 }
@@ -132,33 +153,29 @@ impl Grant for PasswordGrantHandler {
             }
         };
 
-        // MFA-capable accounts refuse password-only grants (OAuth 2.1
-        // posture): the `totp` parameter must carry a current code
-        // verified against the enrolled secret before any token is
-        // minted. Missing / wrong codes are treated as credential
-        // failures — they burn the same login budget as a bad
-        // password, so an attacker cannot probe codes for free.
+        // Hard rejection for MFA-enabled accounts. TOTP cannot ride on
+        // this grant because the client must already hold the
+        // password to reach this code path — see the module-level
+        // security note. The browser /authorize flow is the only
+        // sanctioned way to mint tokens for these users.
+        //
+        // Note: the `identity.mfa_secret` is intentionally not loaded
+        // into the response surface; nothing about the secret leaves
+        // the server on the password-grant wire.
         if identity.mfa_enabled {
-            let Some(code) = opts.totp.as_deref() else {
-                return Err(errors::bad_request(
-                    "totp code is required for MFA-enabled accounts",
-                ));
-            };
-            let secret = identity.mfa_secret.as_deref().unwrap_or_default();
-            if !crate::services::mfa::verify_totp(secret, code) {
-                let _ = limiter.record_failure(&subject, now).await;
-                crate::services::audit::record(
-                    app,
-                    "authn",
-                    "password.login",
-                    &opts.username,
-                    Some(&client_ip.to_string()),
-                    Some(&identity.account_id),
-                    Some(serde_json::json!({ "ok": false, "mfa": true })),
-                )
-                .await;
-                return Err(errors::bad_request("invalid totp code"));
-            }
+            crate::services::audit::record(
+                app,
+                "authn",
+                "password.login.mfa_blocked",
+                &opts.username,
+                Some(&client_ip.to_string()),
+                Some(&identity.account_id),
+                Some(serde_json::json!({ "ok": false, "mfa": true })),
+            )
+            .await;
+            return Err(errors::bad_request(
+                "password grant is not available for MFA-enabled                  accounts; sign in via the browser authorization                  flow at /authorize",
+            ));
         }
 
         let store = OIDCStoreImpl::new(app.clone());

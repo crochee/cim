@@ -482,11 +482,11 @@ pub(crate) mod password {
         /// Account of the authenticated principal, for audit records.
         pub account_id: String,
         /// 1 = the account requires a TOTP second factor at sign-in
-        /// (browser login and the `/token` password grant).
+        /// (browser login). The password grant refuses such accounts
+        /// outright, so this flag is read by the browser callback
+        /// only — see [`crate::oidc::authorize::password`] for the
+        /// grant-side rejection.
         pub mfa_enabled: bool,
-        /// Stored TOTP base32 secret when enrolled. Verify-only —
-        /// never serialized, logged, or carried into tokens.
-        pub mfa_secret: Option<String>,
     }
 
     /// Timing equaliser for the unknown-username path (CIM-006): burn
@@ -547,7 +547,6 @@ pub(crate) mod password {
             },
             account_id: user.account_id,
             mfa_enabled: user.mfa_enabled,
-            mfa_secret: user.mfa_secret,
         })
     }
 }
