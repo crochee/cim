@@ -210,14 +210,15 @@ body {
 .cim-user-menu__backdrop {
   position: fixed;
   inset: 0;
-  z-index: 40;
+  z-index: 10010;
 }
 
+/* Portalled to <body> with fixed coordinates measured from the trigger —
+   the header's backdrop-filter stacking context would otherwise trap the
+   panel under page content, modals (1000), and toasts (10000). */
 .cim-user-menu__panel {
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  z-index: 50;
+  position: fixed;
+  z-index: 10020;
   min-width: 240px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-subtle);

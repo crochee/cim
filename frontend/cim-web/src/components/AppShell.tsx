@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { useCurrentUser } from '../hooks/useCurrentUser';
@@ -70,6 +71,9 @@ export function AppShell() {
   const { state, logout } = useAuth();
   const current = useCurrentUser();
   const [menuOpen, setMenuOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  // Panel is portalled to body level; coords measured from the trigger.
+  const [panelPos, setPanelPos] = useState<{ top: number; right: number } | null>(null);
   const location = useLocation();
 
   const segments = location.pathname.split('/').filter(Boolean);
@@ -82,6 +86,22 @@ export function AppShell() {
     current?.info.sub ??
     state?.subject ??
     '—';
+
+  // The panel renders at body level (see portal below) because the
+  // header's backdrop-filter creates a stacking context that would
+  // otherwise trap the dropdown under page content, modals, and toasts
+  // no matter its z-index. Coordinates are measured from the trigger.
+  const toggleMenu = (): void => {
+    if (menuOpen) {
+      setMenuOpen(false);
+      return;
+    }
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (rect !== undefined) {
+      setPanelPos({ top: rect.bottom + 8, right: window.innerWidth - rect.right });
+    }
+    setMenuOpen(true);
+  };
 
   // Close the menu on Escape; clicks outside hit the backdrop.
   useEffect(() => {
@@ -136,7 +156,8 @@ export function AppShell() {
                 <button
                   type="button"
                   className="cim-user-menu__trigger"
-                  onClick={() => setMenuOpen((open) => !open)}
+                  ref={triggerRef}
+                  onClick={toggleMenu}
                   aria-haspopup="menu"
                   aria-expanded={menuOpen}
                   aria-label="Account menu"
@@ -144,45 +165,53 @@ export function AppShell() {
                   <span className="cim-avatar">{avatarText(displayName)}</span>
                   <span className="cim-user-menu__trigger-name">{displayName}</span>
                 </button>
-                {menuOpen && (
-                  <>
-                    <div className="cim-user-menu__backdrop" onClick={() => setMenuOpen(false)} />
-                    <div className="cim-user-menu__panel" role="menu" aria-label="Account">
-                      <div className="cim-user-menu__header">
-                        <span className="cim-avatar cim-avatar--lg">{avatarText(displayName)}</span>
-                        <div className="cim-user-menu__meta">
-                          <span className="cim-user-menu__name">{displayName}</span>
-                          {current.info.email !== undefined && (
-                            <span className="cim-user-menu__email">{current.info.email}</span>
-                          )}
-                          <span className="cim-user-menu__id">
-                            {current.info.sub}
-                            {current.accountId !== undefined && ` · account ${current.accountId}`}
-                          </span>
+                {menuOpen &&
+                  panelPos !== null &&
+                  createPortal(
+                    <>
+                      <div className="cim-user-menu__backdrop" onClick={() => setMenuOpen(false)} />
+                      <div
+                        className="cim-user-menu__panel"
+                        role="menu"
+                        aria-label="Account"
+                        style={{ top: panelPos.top, right: panelPos.right }}
+                      >
+                        <div className="cim-user-menu__header">
+                          <span className="cim-avatar cim-avatar--lg">{avatarText(displayName)}</span>
+                          <div className="cim-user-menu__meta">
+                            <span className="cim-user-menu__name">{displayName}</span>
+                            {current.info.email !== undefined && (
+                              <span className="cim-user-menu__email">{current.info.email}</span>
+                            )}
+                            <span className="cim-user-menu__id">
+                              {current.info.sub}
+                              {current.accountId !== undefined && ` · account ${current.accountId}`}
+                            </span>
+                          </div>
                         </div>
+                        <div className="cim-user-menu__divider" />
+                        <Link
+                          to={`/users/${current.info.sub}`}
+                          className="cim-user-menu__item"
+                          onClick={() => setMenuOpen(false)}
+                        >
+                          View profile
+                        </Link>
+                        <button
+                          type="button"
+                          className="cim-user-menu__item cim-user-menu__item--danger"
+                          onClick={async () => {
+                            setMenuOpen(false);
+                            await logout();
+                            redirectToLogin();
+                          }}
+                        >
+                          Sign out
+                        </button>
                       </div>
-                      <div className="cim-user-menu__divider" />
-                      <Link
-                        to={`/users/${current.info.sub}`}
-                        className="cim-user-menu__item"
-                        onClick={() => setMenuOpen(false)}
-                      >
-                        View profile
-                      </Link>
-                      <button
-                        type="button"
-                        className="cim-user-menu__item cim-user-menu__item--danger"
-                        onClick={async () => {
-                          setMenuOpen(false);
-                          await logout();
-                          redirectToLogin();
-                        }}
-                      >
-                        Sign out
-                      </button>
-                    </div>
-                  </>
-                )}
+                    </>,
+                    document.body,
+                  )}
               </div>
             ) : (
               <>
