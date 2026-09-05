@@ -73,8 +73,7 @@ impl PasswordResetImpl {
         )
         .bind(id)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
         Ok(result.rows_affected() == 1)
     }
 
@@ -134,8 +133,7 @@ impl Interface for PasswordResetImpl {
         sqlx::query(r#"DELETE FROM `password_reset` WHERE id = ?;"#)
             .bind(&input.id)
             .execute(&self.pool)
-            .await
-            .map_err(errors::any)?;
+            .await?;
         Ok(())
     }
 

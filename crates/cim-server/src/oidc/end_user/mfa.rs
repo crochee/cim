@@ -298,7 +298,6 @@ pub(super) async fn mfa_challenge_callback(
 
 #[cfg(test)]
 mod tests {
-    use askama::Template as _;
 
     use super::*;
 

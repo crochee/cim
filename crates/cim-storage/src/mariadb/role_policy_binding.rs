@@ -124,8 +124,7 @@ impl Interface for RolePolicyBindingImpl {
         )
         .bind(id)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
 
         Ok(())
     }

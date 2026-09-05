@@ -157,7 +157,6 @@ pub(super) async fn password_login_html(
 
 #[cfg(test)]
 mod tests {
-    use askama::Template as _;
 
     use super::*;
 

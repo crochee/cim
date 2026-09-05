@@ -100,8 +100,7 @@ impl AccountImpl {
         )
         .bind(id)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
         Ok(())
     }
 }
@@ -172,9 +171,7 @@ impl Interface for AccountImpl {
               AND NOT EXISTS (SELECT 1 FROM `role_policy_binding` WHERE `account_id` = a.`id` AND `deleted` = 0);"#,
         )
         .bind(id)
-        .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .execute(&self.pool).await?;
 
         if result.rows_affected() != 0 {
             return Ok(());

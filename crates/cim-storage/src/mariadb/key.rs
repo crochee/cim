@@ -48,8 +48,7 @@ impl KeysImpl {
         .bind(id)
         .bind(expected as u64)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
         Ok(result.rows_affected() != 0)
     }
 }
@@ -97,8 +96,7 @@ impl Interface for KeysImpl {
         )
         .bind(id)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
         Ok(())
     }
 

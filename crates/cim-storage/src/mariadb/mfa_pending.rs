@@ -45,8 +45,7 @@ impl MfaPendingImpl {
         sqlx::query(r#"DELETE FROM `mfa_pending` WHERE `state` = ?;"#)
             .bind(state)
             .execute(&self.pool)
-            .await
-            .map_err(errors::any)?;
+            .await?;
         Ok(())
     }
 
@@ -108,8 +107,7 @@ impl Interface for MfaPendingImpl {
         sqlx::query(r#"DELETE FROM `mfa_pending` WHERE id = ?;"#)
             .bind(&input.id)
             .execute(&self.pool)
-            .await
-            .map_err(errors::any)?;
+            .await?;
         Ok(())
     }
 

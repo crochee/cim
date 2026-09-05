@@ -103,8 +103,7 @@ impl Interface for GroupUserImpl {
         )
         .bind(id)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
         Ok(())
     }
 

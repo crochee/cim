@@ -109,8 +109,7 @@ impl Interface for AuthRequestImpl {
         sqlx::query(r#"DELETE FROM `auth_request` WHERE id = ?;"#)
             .bind(&input.id)
             .execute(&self.pool)
-            .await
-            .map_err(errors::any)?;
+            .await?;
         Ok(())
     }
 

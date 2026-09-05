@@ -319,8 +319,7 @@ impl Interface for UserImpl {
         )
         .bind(id)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
 
         if result.rows_affected() != 0 {
             return Ok(());

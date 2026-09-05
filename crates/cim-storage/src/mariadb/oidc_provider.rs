@@ -93,8 +93,7 @@ impl Interface for OidcProviderImpl {
         )
         .bind(id)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
 
         Ok(())
     }
@@ -319,8 +318,7 @@ impl OidcProviderImpl {
         )
         .bind(provider_id)
         .execute(&mut *tx)
-        .await
-        .map_err(errors::any)?;
+        .await?;
         sqlx::query(
             r#"UPDATE `role_policy_binding`
                   SET `deleted` = `id`, `deleted_at` = now()
@@ -328,8 +326,7 @@ impl OidcProviderImpl {
         )
         .bind(policy_id_u)
         .execute(&mut *tx)
-        .await
-        .map_err(errors::any)?;
+        .await?;
 
         let assigned = sqlx::query(
             r#"REPLACE INTO `role_assignment`
@@ -341,9 +338,7 @@ impl OidcProviderImpl {
         .bind(role_id_u)
         .bind(provider_id)
         .bind(role_id_u)
-        .execute(&mut *tx)
-        .await
-        .map_err(errors::any)?;
+        .execute(&mut *tx).await?;
         let bound = sqlx::query(
             r#"REPLACE INTO `role_policy_binding`
                 (`id`,`account_id`,`role_id`,`policy_id`,`condition`)
@@ -355,8 +350,7 @@ impl OidcProviderImpl {
         .bind(policy_id_u)
         .bind(role_id_u)
         .execute(&mut *tx)
-        .await
-        .map_err(errors::any)?;
+        .await?;
         if assigned.rows_affected() == 0 || bound.rows_affected() == 0 {
             tx.rollback().await.map_err(errors::any)?;
             return Err(errors::not_found("role not found"));
@@ -384,8 +378,7 @@ impl OidcProviderImpl {
         )
         .bind(provider_id)
         .execute(&mut *tx)
-        .await
-        .map_err(errors::any)?;
+        .await?;
         if let Some(policy_id) = policy_id {
             let policy_id_u = policy_id
                 .parse::<u64>()
@@ -397,8 +390,7 @@ impl OidcProviderImpl {
             )
             .bind(policy_id_u)
             .execute(&mut *tx)
-            .await
-            .map_err(errors::any)?;
+            .await?;
         }
         tx.commit().await.map_err(errors::any)?;
         Ok(())

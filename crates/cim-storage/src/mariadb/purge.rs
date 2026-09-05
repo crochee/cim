@@ -8,7 +8,7 @@
 
 use sqlx::MySqlPool;
 
-use cim_slo::{errors, Result};
+use cim_slo::Result;
 
 /// Drop authorization codes past their expiry (never redeemed). These
 /// are pure protocol temp data; the grant already rejects expired
@@ -19,8 +19,7 @@ pub async fn purge_expired_auth_codes(pool: &MySqlPool) -> Result<u64> {
         WHERE `expiry` < UNIX_TIMESTAMP();"#,
     )
     .execute(pool)
-    .await
-    .map_err(errors::any)?;
+    .await?;
     Ok(result.rows_affected())
 }
 
@@ -39,8 +38,7 @@ pub async fn purge_expired_auth_requests(
     )
     .bind(retention_secs)
     .execute(pool)
-    .await
-    .map_err(errors::any)?;
+    .await?;
     Ok(result.rows_affected())
 }
 
@@ -67,8 +65,7 @@ pub async fn purge_terminal_refresh_tokens(
     .bind(retention_secs)
     .bind(absolute_lifetime_secs)
     .execute(pool)
-    .await
-    .map_err(errors::any)?;
+    .await?;
     Ok(result.rows_affected())
 }
 
@@ -81,8 +78,7 @@ pub async fn purge_expired_mfa_pending(pool: &MySqlPool) -> Result<u64> {
         WHERE `expiry` < UNIX_TIMESTAMP();"#,
     )
     .execute(pool)
-    .await
-    .map_err(errors::any)?;
+    .await?;
     Ok(result.rows_affected())
 }
 
@@ -102,8 +98,7 @@ pub async fn purge_expired_password_resets(
     )
     .bind(retention_secs)
     .execute(pool)
-    .await
-    .map_err(errors::any)?;
+    .await?;
     Ok(result.rows_affected())
 }
 
@@ -119,7 +114,6 @@ pub async fn purge_stale_login_attempts(
     )
     .bind(window_secs)
     .execute(pool)
-    .await
-    .map_err(errors::any)?;
+    .await?;
     Ok(result.rows_affected())
 }
