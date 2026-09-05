@@ -256,6 +256,10 @@ async fn mfa_enroll(
     let (secret, otpauth_uri) =
         crate::services::mfa::generate_enrollment(&user.id)?;
     user.mfa_secret = Some(secret.clone());
+    // `User::password` means "plaintext new password" on update; the
+    // envelope `get` filled in would be re-encrypted under a fresh
+    // salt and destroy the credential. None = leave it alone.
+    user.password = None;
     app.store.user.update(&user).await?;
     crate::services::audit::record(
         &app,
@@ -306,6 +310,10 @@ async fn mfa_verify(
         return Err(errors::bad_request("invalid TOTP code").into());
     }
     user.mfa_enabled = true;
+    // `User::password` means "plaintext new password" on update; the
+    // envelope `get` filled in would be re-encrypted under a fresh
+    // salt and destroy the credential. None = leave it alone.
+    user.password = None;
     app.store.user.update(&user).await?;
     crate::services::audit::record(
         &app,
@@ -353,6 +361,10 @@ async fn mfa_disable(
     }
     user.mfa_secret = None;
     user.mfa_enabled = false;
+    // `User::password` means "plaintext new password" on update; the
+    // envelope `get` filled in would be re-encrypted under a fresh
+    // salt and destroy the credential. None = leave it alone.
+    user.password = None;
     app.store.user.update(&user).await?;
     crate::services::audit::record(
         &app,
