@@ -236,6 +236,7 @@ impl Grant for ExchangeGrantHandler {
         app: &AppState,
         form: &[u8],
         _headers: &HeaderMap,
+        _client_ip: std::net::IpAddr,
     ) -> Result<TokenResponse> {
         let opts: ExchangeOpts = decode(form)?;
         TokenExchange { app }.grant(&opts).await

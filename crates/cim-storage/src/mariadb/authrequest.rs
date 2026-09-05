@@ -70,7 +70,7 @@ impl Interface for AuthRequestImpl {
     type L = ();
 
     #[tracing::instrument]
-    async fn put(&self, content: &Self::T) -> Result<()> {
+    async fn create(&self, content: &Self::T) -> Result<()> {
         let client_id = content
             .client_id
             .parse::<u64>()
@@ -91,10 +91,17 @@ impl Interface for AuthRequestImpl {
         .bind(&content.state)
         .bind(content.expiry)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
 
         Ok(())
+    }
+
+    /// Protocol temp data is id-keyed: an existing row is an
+    /// overwrite, not a conflict, so update is the same upsert as
+    /// create.
+    #[tracing::instrument]
+    async fn update(&self, content: &Self::T) -> Result<()> {
+        self.create(content).await
     }
 
     #[tracing::instrument]
@@ -102,8 +109,7 @@ impl Interface for AuthRequestImpl {
         sqlx::query(r#"DELETE FROM `auth_request` WHERE id = ?;"#)
             .bind(&input.id)
             .execute(&self.pool)
-            .await
-            .map_err(errors::any)?;
+            .await?;
         Ok(())
     }
 

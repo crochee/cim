@@ -78,7 +78,7 @@ async fn create_group_user(
     let id = next_id().map_err(errors::any)?;
     app.store
         .group_user
-        .put(&GroupUser {
+        .create(&GroupUser {
             id: id.to_string(),
             group_id: input.group_id,
             user_id: input.user_id,
@@ -181,6 +181,6 @@ async fn put_group_user(
     // user. The existing principals stay in place; rebinding
     // requires DELETE + POST.
     let _ = content;
-    app.store.group_user.put(&result).await?;
+    app.store.group_user.update(&result).await?;
     Ok(StatusCode::NO_CONTENT)
 }

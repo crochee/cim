@@ -48,8 +48,7 @@ impl KeysImpl {
         .bind(id)
         .bind(expected as u64)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
         Ok(result.rows_affected() != 0)
     }
 }
@@ -60,7 +59,7 @@ impl Interface for KeysImpl {
     type L = ();
 
     #[tracing::instrument]
-    async fn put(&self, nk: &Self::T) -> Result<()> {
+    async fn create(&self, nk: &Self::T) -> Result<()> {
         sqlx::query(
             r#"REPLACE INTO `key`
             (`id`,`verification_keys`,`signing_key`,`signing_key_pub`,`next_rotation`)
@@ -72,10 +71,17 @@ impl Interface for KeysImpl {
         .bind(Json(&nk.signing_key_pub))
         .bind(nk.next_rotation as u64)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
 
         Ok(())
+    }
+
+    /// The key row is id-keyed protocol state: an existing row is an
+    /// overwrite, not a conflict, so update is the same upsert as
+    /// create.
+    #[tracing::instrument]
+    async fn update(&self, nk: &Self::T) -> Result<()> {
+        self.create(nk).await
     }
 
     #[tracing::instrument]
@@ -90,8 +96,7 @@ impl Interface for KeysImpl {
         )
         .bind(id)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
         Ok(())
     }
 

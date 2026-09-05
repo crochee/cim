@@ -22,7 +22,9 @@ spec:
    `migrate up` subcommand, no one-shot migrate Job, and no
    migration ConfigMap; the operator renders no migration child.
    Database backup / restore runs the **official `mariadb` image**
-   (`mariadb-dump` / `mariadb`) against the `<cr>-db-backup` PVC;
+   (`mariadb-dump` / `mariadb`) against the `<cr>-db-backup` PVC —
+   the operator reconciles a nightly `mariadb-dump` CronJob into
+   that PVC (`spec.database.backupSchedule`, default `0 2 * * *`);
    signing-key rotation runs **in-process**
    inside `cim-server` (a periodic task that rotates the `Keys` row;
    the server reads it through a 10-minute TTL cache with an
@@ -105,6 +107,7 @@ async fn reconcile_cim(cim: Arc<Cim>, ctx: Arc<Ctx>) -> Result<Action> {
     reconcile_db_service(cim).await?;
     reconcile_db_pvc(cim).await?;
     reconcile_db_backup_pvc(cim).await?;          // §6 (mariadb-dump target)
+    reconcile_db_backup_cronjob(cim).await?;      // §6 (nightly mariadb-dump into -db-backup)
     reconcile_db_bootstrap_job(cim).await?;       // spec §5.2
 
     // Phase 2: server (Deployment, see §4). Migrations are NOT a
@@ -303,9 +306,15 @@ PersistentVolumeClaim: <cr.name>-db-backup
   storageClassName: <spec.database.storageClassName>
 ```
 
-Used to hold `mariadb-dump` backups taken before risky migrations
-(§9); the dump/restore Jobs run the official `mariadb` image and are
-driven by an operator, not by this operator in-process.
+Used to hold `mariadb-dump` backups. The operator reconciles a
+backup **CronJob** (`<cr.name>-db-backup`) that runs the official
+`mariadb` image (`mariadb-dump --databases cim`) into this PVC on
+`spec.database.backupSchedule` (default `0 2 * * *`, daily at
+02:00), with `concurrencyPolicy: Forbid`, `restartPolicy: OnFailure`
+and a 7-job history limit (`spec.database.backupHistoryLimit`).
+Backups are also the source for the manual pre-migration snapshot in
+§9.2; restores remain a human decision and are not orchestrated by
+this operator in-process.
 
 ## 7. Migrations (owned by cim-server, no operator child)
 
@@ -426,7 +435,9 @@ half-applied DDL recovery is a human decision. The recovery path
 uses the official `mariadb` image against the provisioned
 `<cr.name>-db-backup` PVC:
 
-1. **Backup** (before any risky migration):
+1. **Backup** (before any risky migration): a nightly dump is taken
+   automatically by the operator's backup CronJob (§6); for an
+   ad-hoc pre-migration snapshot, run manually:
 
    ```
    kubectl -n cim-system run db-backup --rm -it --restart=Never \
@@ -523,8 +534,12 @@ No k8s Secret, no operator webhook, no status writes on the `Cim` CR.
 | --- | --- | --- | --- |
 | `<cr.name>-web-root-ca` | yes | yes | immutable; recreate = break chain |
 | `<cr.name>-web-tls` | yes | yes | renew creates new content, not new Secret |
+| `<cr.name>-db` StatefulSet | yes | yes | detached from GC on `retentionPolicy=Retain`; explicitly deleted on `Delete` |
+| `<cr.name>-db` data PVC (`data-<cr.name>-db-0`) | via STS | STS controller | survives on `retentionPolicy=Retain` (detached together with the STS) |
 | `<cr.name>-db-backup` PVC | yes | yes | survives only on `retentionPolicy=Retain` |
-| `<cr.name>-db-root` Secret | yes | yes (unless `rootPasswordSecretRef`) | Bootstrap password + runtime DSN; shared lifetime with the StatefulSet PVC and every workload reading the DSN |
+| `<cr.name>-db-backup` CronJob | yes | yes | nightly `mariadb-dump` into the backup PVC (§6) |
+| `<cr.name>-db-pdb` | yes | yes | `minAvailable: 1`; GC'd with the CR |
+| `<cr.name>-db-root` Secret | yes | yes (unless `rootPasswordSecretRef`) | Bootstrap password + runtime DSN; shared lifetime with the StatefulSet PVC and every workload reading the DSN. On `retentionPolicy=Retain` the Secret is GC'd with the CR — export the password before deleting the CR if you need to reattach the retained database |
 | `cim-server` Deployment / Service / ConfigMap | yes | yes | |
 | `cim-web` Deployment / Service / Ingress / ConfigMap | yes | yes | |
 
@@ -575,6 +590,10 @@ spec:
     # to bring your own Secret; when overridden the operator
     # does NOT own the Secret's lifecycle.
     rootPasswordSecretRef: { name: string, key: "password"|"url" }
+    # replicas > 1 is REJECTED at reconcile (split-brain MariaDB);
+    # keep replicas: 1.
+    backupSchedule: cron string, default "0 2 * * *"
+    backupHistoryLimit: integer, default 7
   server:
     podManagementPolicy: enum { OrderedReady, Parallel }
     tag: pattern '^[a-zA-Z0-9._-]{1,128}$'  # rejects "latest" and empty
@@ -609,7 +628,9 @@ them.
 ## 17. Future work (out of scope for v1alpha1)
 
 - Multi-region failover (`replicas: 3` + MariaDB GTID replication).
-- Backup CronJob that pushes `mariadb-dump` to S3.
+- Off-site backup: push the nightly `mariadb-dump` (currently
+  written to the local `<cr>-db-backup` PVC by the operator's backup
+  CronJob, §6) to S3.
 - `ServiceMonitor` and Grafana dashboard JSON.
 - Helm-managed CRDs.
 - Cluster-scoped mode.

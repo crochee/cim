@@ -88,10 +88,17 @@ where
         // §4.14.3 reuse policy: tolerated inside the reuse window,
         // whole-family revocation outside it. Rejecting it here would
         // make that branch (and the `reuse_interval` feature)
-        // unreachable.
+        // unreachable. Both columns are stored as SHA-256 digests for
+        // new sessions (SEC-01); legacy plaintext rows still verify
+        // through the dual-mode `refresh_token_matches` helper.
         let presented = claim_refresh_token.token.as_str();
-        let is_obsolete = refresh_token.obsolete_token == presented;
-        if refresh_token.token != presented && !is_obsolete {
+        let is_obsolete = cim_storage::refresh_token_matches(
+            &refresh_token.obsolete_token,
+            presented,
+        );
+        if !cim_storage::refresh_token_matches(&refresh_token.token, presented)
+            && !is_obsolete
+        {
             return Err(errors::bad_request("invalid refresh token"));
         }
         // Revocation is a column now: a non-NULL `revoked_at` (RFC 7009
@@ -149,6 +156,7 @@ where
             &claim,
             &refresh_token.client_id,
             Some(&refresh_token.nonce),
+            &scopes,
         )
         .await?;
 
@@ -180,20 +188,31 @@ where
         let expected_token = refresh_token.token.clone();
         let mut last_used = now;
         if rotates && reused_allow {
-            let matches = refresh_token.token == claim_refresh_token.token
-                || refresh_token.obsolete_token == claim_refresh_token.token;
+            let matches = cim_storage::refresh_token_matches(
+                &refresh_token.token,
+                &claim_refresh_token.token,
+            ) || cim_storage::refresh_token_matches(
+                &refresh_token.obsolete_token,
+                &claim_refresh_token.token,
+            );
             if !matches {
                 self.revoke_family(store, &refresh_token.id).await;
                 return Err(errors::bad_request(
                     "refresh token has already been used",
                 ));
             }
-            if refresh_token.obsolete_token == claim_refresh_token.token {
+            if cim_storage::refresh_token_matches(
+                &refresh_token.obsolete_token,
+                &claim_refresh_token.token,
+            ) {
                 claim_refresh_token.token = refresh_token.token.clone();
             }
             last_used = refresh_token.last_used_at.and_utc();
         } else if rotates {
-            if refresh_token.token != claim_refresh_token.token {
+            if !cim_storage::refresh_token_matches(
+                &refresh_token.token,
+                &claim_refresh_token.token,
+            ) {
                 self.revoke_family(store, &refresh_token.id).await;
                 return Err(errors::bad_request(
                     "refresh token has already been used",
@@ -201,11 +220,17 @@ where
             }
             // Stamp `obsolete_token` only AFTER the compare passes —
             // otherwise a benign double-submit mutates the column
-            // before the rotation logic sees it.
-            refresh_token.obsolete_token = refresh_token.token.clone();
+            // before the rotation logic sees it. Both halves are
+            // stored as SHA-256 digests (SEC-01); the client keeps
+            // the plaintext UUIDs. Hashing the OLD stored value
+            // migrates a legacy plaintext row to digests on its
+            // first rotation.
+            refresh_token.obsolete_token =
+                cim_storage::hash_refresh_token(&refresh_token.token);
             claim_refresh_token.token = uuid::Uuid::new_v4().to_string();
+            refresh_token.token =
+                cim_storage::hash_refresh_token(&claim_refresh_token.token);
         }
-        refresh_token.token = claim_refresh_token.token.clone();
         refresh_token.last_used_at = last_used.naive_utc();
         refresh_token.claim = claim.clone();
         // Compare-and-swap write: only the replica whose `expected`
@@ -242,6 +267,7 @@ impl crate::oidc::authorize::Grant for RefreshGrantHandler {
         app: &crate::AppState,
         form: &[u8],
         _headers: &http::HeaderMap,
+        _client_ip: std::net::IpAddr,
     ) -> Result<crate::oidc::authorize::TokenResponse> {
         let store: &dyn OIDCStore = &OIDCStoreImpl::new(app.clone());
         let opts: RefreshGrantOptions = crate::oidc::authorize::decode(form)?;
@@ -344,7 +370,13 @@ mod tests {
         store.expect_rotate_refresh().returning(|rt, expected| {
             assert_eq!(expected, "tok-old");
             assert_ne!(rt.token, "tok-old", "winner must rotate the value");
-            assert_eq!(rt.obsolete_token, "tok-old");
+            // The rotated-away half is stored as its SHA-256 digest
+            // (SEC-01); the legacy plaintext still verifies via the
+            // dual-mode matcher until the next rotation.
+            assert_eq!(
+                rt.obsolete_token,
+                cim_storage::hash_refresh_token("tok-old")
+            );
             Ok(true)
         });
 

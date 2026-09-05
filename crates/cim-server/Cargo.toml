@@ -50,6 +50,8 @@ prometheus = { workspace = true }
 base64 = "0.23"
 jsonwebtoken = { workspace = true }
 sha2 = { workspace = true }
+lettre = { workspace = true }
+totp-rs = { workspace = true }
 rsa = { version = "0.9" }
 constant_time_eq = { workspace = true }
 serde_urlencoded = { workspace = true }

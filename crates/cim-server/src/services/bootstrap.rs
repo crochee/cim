@@ -13,9 +13,22 @@ use crate::AppState;
 /// Result of user creation: the user id. The OAuth client registry is
 /// retired, so platform bootstrap no longer mints client credentials —
 /// the console/CLI log in with the user's own username/password.
+///
+/// Invited users (`invite: true`) additionally report how the invite
+/// code left the server: `delivered` (SMTP) and, in dev / self-host
+/// mode, the code itself (`token`).
 #[derive(Debug, serde::Serialize)]
 pub struct Created {
     pub id: String,
+    /// Present on `invite: true` creates: whether the one-time code
+    /// was emailed (SMTP configured + invitee address present).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivered: Option<bool>,
+    /// The one-time invite code, present only when it was NOT emailed
+    /// (dev / self-host mode). The caller must surface it to the
+    /// invitee out of band.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 /// Initial-key cadence lives in [`crate::services::key`] so the
@@ -55,7 +68,7 @@ where
         }],
         next_rotation: now_time + ROTATION_FREQUENCY_SECS,
     };
-    store.put(&row).await?;
+    store.create(&row).await?;
     info!("initial signing key created");
     Ok(())
 }
@@ -102,7 +115,7 @@ pub async fn register_self_provider(app: &AppState) -> Result<()> {
         // an OAuth client.
         app.store
             .oidc_provider
-            .put(&oidc_provider::OidcProvider {
+            .create(&oidc_provider::OidcProvider {
                 id: id.to_string(),
                 name: SELF_PROVIDER_NAME.to_string(),
                 issuer: app.config.base_url(),
@@ -113,8 +126,18 @@ pub async fn register_self_provider(app: &AppState) -> Result<()> {
     }
 
     // The provider can only sign once a signing key row exists; create
-    // the initial one when the table is empty (no-op otherwise).
-    ensure_initial_key(&app.store.key).await
+    // the initial one when the table is empty (no-op otherwise). In
+    // file mode the signing key is operator-managed — no DB row is
+    // created and rotation stays disabled.
+    if app.config.signing_key_file.is_none() {
+        ensure_initial_key(&app.store.key).await
+    } else {
+        tracing::warn!(
+            "signing key managed externally (signing_key_file); \
+             skipping DB key bootstrap"
+        );
+        Ok(())
+    }
 }
 
 /// Creates a user. With `account_id` the account must exist. Without
@@ -129,6 +152,7 @@ pub async fn create_user(
     app: AppState,
     input: user::Content,
 ) -> Result<Created> {
+    let invite = input.invite;
     if let Some(account_id) = &input.account_id {
         let mut account = account::Account {
             id: account_id.clone(),
@@ -138,19 +162,30 @@ pub async fn create_user(
         let id = next_id().map_err(errors::any)?;
         app.store
             .user
-            .put(&user::User {
+            .create(&user::User {
                 id: id.to_string(),
                 account_id: account_id.clone(),
                 desc: input.desc,
                 claim: input.claim,
                 secret: None,
-                password: Some(input.password),
+                // Invited users hold no credential until they claim
+                // the code: `password` is ignored, status starts
+                // disabled so the auth gate rejects them.
+                password: if invite { None } else { input.password },
                 attrs: input.attrs,
-                status: 1,
+                status: if invite { 0 } else { 1 },
                 ..Default::default()
             })
             .await?;
-        return Ok(Created { id: id.to_string() });
+        let id = id.to_string();
+        if invite {
+            return invite_created(&app, &id).await;
+        }
+        return Ok(Created {
+            id,
+            delivered: None,
+            token: None,
+        });
     }
 
     // Bootstrap: only allowed while the platform has no account yet.
@@ -179,25 +214,33 @@ pub async fn create_user(
     let account_id = next_id().map_err(errors::any)?;
     app.store
         .account
-        .put(&account::Account {
+        .create(&account::Account {
             id: account_id.to_string(),
             name: "platform".to_owned(),
             desc: "platform account".to_owned(),
             ..Default::default()
         })
         .await?;
+    // Explicit platform marker — the authorization layer's platform
+    // boundary is this flag, not id heuristics.
+    app.store
+        .account
+        .mark_platform(&account_id.to_string())
+        .await?;
 
     let user_id = next_id().map_err(errors::any)?;
     app.store
         .user
-        .put(&user::User {
+        .create(&user::User {
             id: user_id.to_string(),
             account_id: account_id.to_string(),
             desc: input.desc,
             claim: input.claim,
             secret: None,
-            password: Some(input.password),
-            status: 1,
+            // Same invite contract as the account-scoped branch:
+            // no credential, disabled until the code is claimed.
+            password: if invite { None } else { input.password },
+            status: if invite { 0 } else { 1 },
             ..Default::default()
         })
         .await?;
@@ -213,8 +256,37 @@ pub async fn create_user(
     )
     .await?;
 
+    let id = user_id.to_string();
+    if invite {
+        return invite_created(&app, &id).await;
+    }
     Ok(Created {
-        id: user_id.to_string(),
+        id,
+        delivered: None,
+        token: None,
+    })
+}
+
+/// Mint + deliver the invite code for a freshly created (still
+/// disabled) user and shape the create response. SMTP delivery when
+/// configured; the code itself in dev / self-host mode.
+async fn invite_created(app: &AppState, user_id: &str) -> Result<Created> {
+    let mut user = user::User {
+        id: user_id.to_owned(),
+        ..Default::default()
+    };
+    app.store.user.get(&mut user).await?;
+    let delivery = super::password_reset::issue(
+        app,
+        "invite",
+        super::password_reset::INVITE_TTL_SECS,
+        &user,
+    )
+    .await?;
+    Ok(Created {
+        id: user_id.to_owned(),
+        delivered: Some(delivery.delivered),
+        token: delivery.token,
     })
 }
 
@@ -236,7 +308,10 @@ mod tests {
     impl Interface for MockKeyStore {
         type T = Keys;
         type L = ();
-        async fn put(&self, input: &Self::T) -> Result<()> {
+        async fn create(&self, input: &Self::T) -> Result<()> {
+            self.put(input)
+        }
+        async fn update(&self, input: &Self::T) -> Result<()> {
             self.put(input)
         }
         async fn delete(&self, _input: &Self::T) -> Result<()> {

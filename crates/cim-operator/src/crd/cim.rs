@@ -108,6 +108,24 @@ pub struct DatabaseSpec {
     /// `readyReplicas` (spec §5.2).
     #[serde(rename = "initBootstrap", default)]
     pub init_bootstrap: bool,
+    /// Cron schedule for the nightly `mariadb-dump` backup CronJob
+    /// writing into the `<cr>-db-backup` PVC (reconcile.md §6).
+    /// Empty/`None` → `"0 2 * * *"` (daily at 02:00).
+    #[serde(
+        rename = "backupSchedule",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub backup_schedule: Option<String>,
+    /// Number of successful/failed backup Jobs the CronJob retains
+    /// (`successfulJobsHistoryLimit` / `failedJobsHistoryLimit`).
+    /// `None` → 7.
+    #[serde(
+        rename = "backupHistoryLimit",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub backup_history_limit: Option<i32>,
     /// Secret reference (`{name, key}`) holding the MariaDB root
     /// password. The operator materializes the secret if absent.
     #[serde(rename = "rootPasswordSecretRef")]

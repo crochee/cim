@@ -136,8 +136,10 @@ export class Http {
     return this.request<T>('PUT', path, { json, auth: true });
   }
 
-  delete(path: string): Promise<void> {
-    return this.request<void>('DELETE', path, { auth: true });
+  delete(path: string, json?: unknown): Promise<void> {
+    const opts: RequestOptions = { auth: true };
+    if (json !== undefined) opts.json = json;
+    return this.request<void>('DELETE', path, opts);
   }
 
   /** Unauthenticated form POST (token endpoints). */

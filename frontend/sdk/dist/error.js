@@ -10,6 +10,8 @@
  * | 1010004 | 422    | validation |
  * | 1010005 | 403    | forbidden  |
  * | 1010006 | 400    | bad request|
+ * | 1010007 | 409    | conflict   |
+ * | 1010008 | 429    | rate limit |
  */
 export class CimError extends Error {
     status;

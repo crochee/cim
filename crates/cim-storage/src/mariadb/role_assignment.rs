@@ -40,7 +40,7 @@ impl Interface for RoleAssignmentImpl {
     type L = ListParams;
 
     #[tracing::instrument]
-    async fn put(&self, input: &Self::T) -> Result<()> {
+    async fn create(&self, input: &Self::T) -> Result<()> {
         let id = input
             .id
             .parse::<u64>()
@@ -52,10 +52,10 @@ impl Interface for RoleAssignmentImpl {
         // 单一 SQL 执行：account_id 由 `role` 权威派生（存储层重推导，
         // 调用方无法造成脱同步），不再单独预查。平台级 role 的
         // account_id 为 NULL，COALESCE 为 0 = 平台级绑定归属，避免
-        // NOT NULL 约束击穿。SELECT 未命中任何行时 REPLACE 不影响
+        // NOT NULL 约束击穿。SELECT 未命中任何行时 INSERT 不影响
         // 任何行，据此还原 "role not found"。
         let result = sqlx::query(
-            r#"REPLACE INTO `role_assignment`
+            r#"INSERT INTO `role_assignment`
             (`id`,`account_id`,`role_id`,`principal_type`,`principal_id`,`condition`)
             SELECT ?, COALESCE(r.`account_id`, 0), ?, ?, ?, ?
             FROM `role` r
@@ -68,12 +68,39 @@ impl Interface for RoleAssignmentImpl {
         .bind(input.condition.as_ref().map(|v| v.get()))
         .bind(role_id)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
 
         if result.rows_affected() == 0 {
             return Err(errors::not_found("role not found"));
         }
+        Ok(())
+    }
+
+    #[tracing::instrument]
+    async fn update(&self, input: &Self::T) -> Result<()> {
+        let id = input
+            .id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        let role_id = input
+            .role_id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        sqlx::query(
+            r#"UPDATE `role_assignment`
+            SET `account_id` = ?, `role_id` = ?, `principal_type` = ?,
+                `principal_id` = ?, `condition` = ?
+            WHERE `id` = ? AND `deleted` = 0;"#,
+        )
+        .bind(&input.account_id)
+        .bind(role_id)
+        .bind(u8::from(&input.principal_type))
+        .bind(&input.principal_id)
+        .bind(input.condition.as_ref().map(|v| v.get()))
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+
         Ok(())
     }
 
@@ -89,8 +116,7 @@ impl Interface for RoleAssignmentImpl {
         )
         .bind(id)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
 
         Ok(())
     }

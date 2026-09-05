@@ -39,9 +39,9 @@ impl Interface for GroupImpl {
     type L = ListParams;
 
     #[tracing::instrument]
-    async fn put(&self, input: &Self::T) -> Result<()> {
+    async fn create(&self, input: &Self::T) -> Result<()> {
         sqlx::query(
-            r#"REPLACE INTO `group`
+            r#"INSERT INTO `group`
             (`id`,`account_id`,`name`,`desc`)
             VALUES(?,?,?,?);"#,
         )
@@ -50,8 +50,24 @@ impl Interface for GroupImpl {
         .bind(&input.name)
         .bind(&input.desc)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
+
+        Ok(())
+    }
+
+    #[tracing::instrument]
+    async fn update(&self, input: &Self::T) -> Result<()> {
+        sqlx::query(
+            r#"UPDATE `group`
+            SET `account_id` = ?, `name` = ?, `desc` = ?
+            WHERE `id` = ? AND `deleted` = 0;"#,
+        )
+        .bind(&input.account_id)
+        .bind(&input.name)
+        .bind(&input.desc)
+        .bind(&input.id)
+        .execute(&self.pool)
+        .await?;
 
         Ok(())
     }
@@ -80,8 +96,7 @@ impl Interface for GroupImpl {
         )
         .bind(id)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
 
         if result.rows_affected() != 0 {
             return Ok(());

@@ -50,13 +50,17 @@
 - **分页/ID**：雪花 ID 十进制字符串（Zitadel 同族）+ 协议对象 UUID v4（RFC 9562 §8 场景），
   见 `docs/id-design.md`。
 
-## 4. 已知缺口（后续演进，非本次范围）
+## 4. 已知缺口与已落地演进（后续迭代）
 
 1. **DPoP（RFC 9449）** — 明确 out of scope（bearer-only）；对敏感写路径是云 IAM 级加分项。
 2. **PAR（RFC 9126）** — out of scope；`/authorize` 仅直接查询参数。
-3. **MFA / WebAuthn（FIDO2）** — 当前仅密码；AWS/Entra 均要求 MFA 作为强认证选项。
-4. **Backchannel logout（OIDC §5）** — 仅 front-channel `end_session`。
+3. **MFA / WebAuthn（FIDO2）** — TOTP（RFC 6238）已落地：登录第二因素 + 注册 API + `/token`
+   密码授权强制；WebAuthn（FIDO2）仍未实现。
+4. **Backchannel logout（OIDC §5）** — front-channel `end_session`（RP-Initiated Logout）已实现
+   （校验 `id_token_hint` 后吊销该用户全部 refresh 会话，同源 `post_logout_redirect_uri` 回跳）；
+   backchannel logout（OP 主动通知 RP）仍缺失。
 5. **管理 API 的 SCIM 化** — 用户/组供给目前走 REST，无 SCIM 2.0 协议面。
+6. **RFC 7662 introspection** — 已实现（`/introspect`，PDP 门控，资源服务器可查 token 活性与 claims）。
 
 ## 5. 规模与 QPS（实测 + 架构分析）
 
@@ -104,7 +108,8 @@ mint/verify 稳态不读 key 表（tokenx.rs / store.rs）。
   2. `/userinfo` 每请求 1 次 DB 读 → 只读副本池（`DATABASE_URL_REPLICA` 已存在）fan-out，
      **扩读是现成的**；主库只承接写。
   3. grant 路径的 audit INSERT（每签发一次写库）→ 高吞吐下需批量化/异步落盘，当前是同步的
-     （有界 mpsc(1024) 队列，满队列丢事件计数）——这是刻意的审计强度取舍，规模化的代价。
+     （stateless 重构后进程内审计队列已移除：无 mpsc、无丢事件计数，事件同步落库、失败仅日志）——
+     这是刻意的审计强度取舍，规模化的代价。
   4. `client_credentials` 的 argon2 是 CPU 上限（70/s 级，20 并发）→ 机器认证天然低频；如需更高，
      引入短 TTL token 缓存做 KDF 摊销，或分派到独立 KDF 池。
 - **硬边界**：MariaDB 主实例单点，只读副本不提供主故障转移；主库高可用（Galera/复制）属

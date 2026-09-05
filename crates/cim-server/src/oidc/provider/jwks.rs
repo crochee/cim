@@ -20,6 +20,25 @@ const JWKS_FLOOR_MAX_AGE_SECS: i64 = 120;
 pub(crate) async fn jwk_handler(
     app: AppState,
 ) -> Result<(HeaderMap, Json<key::JsonWebKeySet>)> {
+    // File mode (SEC-02): advertise the operator-managed signing key
+    // directly — re-read the file so a replaced key is served
+    // immediately, no DB row involved.
+    if let Some(path) = &app.config.signing_key_file {
+        let keys = key::load_key_file(path)?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_str("public, max-age=300, must-revalidate")
+                .map_err(errors::any)?,
+        );
+        return Ok((
+            headers,
+            Json(key::JsonWebKeySet {
+                keys: vec![keys.signing_key_pub],
+            }),
+        ));
+    }
+
     let mut list = List::default();
     app.store.key.list(&(), &mut list).await?;
 

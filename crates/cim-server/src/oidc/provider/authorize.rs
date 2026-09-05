@@ -169,7 +169,14 @@ pub async fn parse_auth_request(
         ));
     }
 
-    let issuer = format!("http://{}:{}", config.issuer, config.port);
+    // The allowed redirect origin must follow the SAME identity the
+    // discovery document advertises: `base_url()` (operator-provided
+    // `public_base_url` when set, else `http://{issuer}:{port}`).
+    // Comparing against a hardcoded `http://{issuer}:{port}` would
+    // reject the console's https redirect_uri in every TLS-at-ingress
+    // deployment — the origin check and the advertised issuer must
+    // never drift apart.
+    let issuer = config.base_url();
     if !validate_redirect_uri(
         &issuer,
         &req.redirect_uri,
@@ -192,8 +199,9 @@ pub async fn parse_auth_request(
 
 /// Registry-free redirect validation: accept a target that shares the
 /// OP issuer's origin (the console is served from the same host), or
-/// any `http://localhost*` target when the dev hatch is on.
-fn validate_redirect_uri(
+/// any `http://localhost*` target when the dev hatch is on. Shared by
+/// `/authorize` and the OIDC `end_session` post-logout redirect.
+pub(crate) fn validate_redirect_uri(
     issuer: &str,
     redirect_uri: &str,
     allow_localhost_redirect: bool,

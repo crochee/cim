@@ -36,7 +36,7 @@ export declare class Http {
     get<T>(path: string, query?: Record<string, QueryValue>): Promise<T>;
     post<T>(path: string, json: unknown, query?: Record<string, QueryValue>): Promise<T>;
     put<T>(path: string, json: unknown): Promise<T>;
-    delete(path: string): Promise<void>;
+    delete(path: string, json?: unknown): Promise<void>;
     /** Unauthenticated form POST (token endpoints). */
     postForm<T>(path: string, form: Record<string, string>): Promise<T>;
 }

@@ -1,6 +1,6 @@
 //! End-user login surface — the browser-facing OIDC flow.
 //!
-//! Two sides, two files, two paths:
+//! Three files, three paths:
 //!
 //! - [`page`] handles `GET /login`: renders the askama password page
 //!   under the self 'cim' row's identity, collects a username /
@@ -10,6 +10,11 @@
 //!   "login callback". The self 'cim' row runs the local password
 //!   grant and the round-trip redirects back to the relying party
 //!   with `code` + `state`.
+//! - [`mfa`] handles `POST /login/mfa` — the second-factor step.
+//!   When the authenticated user has TOTP MFA enabled, the password
+//!   callback pauses the round-trip with a one-shot `mfa_pending`
+//!   row and renders the challenge page; this handler verifies the
+//!   code and completes the request.
 //!
 //! This module is the in-process "relying party" of the login
 //! experience. The OP (`crate::oidc::provider`) only depends on it
@@ -29,6 +34,7 @@
 // Shared with the `/token` password grant, which reuses the local
 // password authenticator and the provider-by-client_id resolver.
 pub(crate) mod callback;
+mod mfa;
 mod page;
 
 use axum::{
@@ -53,6 +59,20 @@ pub const LOGIN_PATH: &str = "/login";
 /// RFC 6265 path-match covers `/login/callback` without widening the
 /// cookie to the whole site.
 pub const CALLBACK_PATH: &str = "/login/callback";
+
+/// Route the MFA challenge form **posts to** — the second-factor
+/// step of the login round-trip. When the authenticated user has TOTP
+/// MFA enabled, the password callback stores a one-shot
+/// `mfa_pending` row and renders the challenge page; this route
+/// verifies the code and completes the pending request. Like
+/// [`CALLBACK_PATH`] it is a sub-path of [`LOGIN_PATH`], so the
+/// `cim_oidc_state` cookie (path=/login) covers it without widening.
+pub const MFA_PATH: &str = "/login/mfa";
+
+/// Seconds an `mfa_pending` challenge stays valid. Matches the
+/// auth-code TTL posture: the second factor is a fresh credential
+/// and must not linger after the round-trip it protects.
+pub(crate) const MFA_CHALLENGE_TTL_SECS: i64 = 300;
 
 /// Shown when the pending `/authorize` request is gone or expired —
 /// the browser must restart the login round-trip.
@@ -82,6 +102,7 @@ pub fn new_router(state: AppState) -> Router {
     Router::new()
         .route(LOGIN_PATH, get(page::password_login_html))
         .route(CALLBACK_PATH, post(callback::login_callback))
+        .route(MFA_PATH, post(mfa::mfa_challenge_callback))
         .with_state(state)
 }
 

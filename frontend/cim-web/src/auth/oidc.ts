@@ -13,7 +13,7 @@
 
 const PENDING_KEY = 'cim.oauth';
 const SELF_PROVIDER_CLIENT_ID = 'cim';
-const SCOPE = 'openid profile email offline_access';
+const SCOPE = 'openid profile email groups offline_access';
 const CODE_CHALLENGE_METHOD = 'S256';
 
 import { client, session } from '../sdk';

@@ -99,6 +99,7 @@ impl crate::oidc::authorize::Grant for ClientCredentialsGrantHandler {
         app: &crate::AppState,
         form: &[u8],
         headers: &http::HeaderMap,
+        _client_ip: std::net::IpAddr,
     ) -> Result<crate::oidc::authorize::TokenResponse> {
         use crate::oidc::authorize::decode;
         let opts: ClientCredentialsGrantOpts = decode(form)?;

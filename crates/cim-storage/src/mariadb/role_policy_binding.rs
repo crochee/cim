@@ -41,7 +41,7 @@ impl Interface for RolePolicyBindingImpl {
     type L = ListParams;
 
     #[tracing::instrument]
-    async fn put(&self, input: &Self::T) -> Result<()> {
+    async fn create(&self, input: &Self::T) -> Result<()> {
         let id = input
             .id
             .parse::<u64>()
@@ -58,10 +58,10 @@ impl Interface for RolePolicyBindingImpl {
         // join `role` 即可租户隔离），不再单独预查。平台级 role 的
         // account_id 为 NULL，COALESCE 为 0 = 平台级绑定归属（与
         // `oidc_provider::rebind` 同一约定），避免 NOT NULL 约束击穿。
-        // SELECT 未命中任何行时 REPLACE 不影响任何行，据此还原
+        // SELECT 未命中任何行时 INSERT 不影响任何行，据此还原
         // "role not found"。
         let result = sqlx::query(
-            r#"REPLACE INTO `role_policy_binding`
+            r#"INSERT INTO `role_policy_binding`
                 (`id`,`account_id`,`role_id`,`policy_id`,`condition`)
                 SELECT ?, COALESCE(r.`account_id`, 0), ?, ?, ?
                 FROM `role` r
@@ -73,12 +73,41 @@ impl Interface for RolePolicyBindingImpl {
         .bind(input.condition.as_ref().map(|v| v.get()))
         .bind(role_id)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
 
         if result.rows_affected() == 0 {
             return Err(errors::not_found("role not found"));
         }
+        Ok(())
+    }
+
+    #[tracing::instrument]
+    async fn update(&self, input: &Self::T) -> Result<()> {
+        let id = input
+            .id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        let role_id = input
+            .role_id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        let policy_id = input
+            .policy_id
+            .parse::<u64>()
+            .map_err(|err| errors::bad_request(&err))?;
+        sqlx::query(
+            r#"UPDATE `role_policy_binding`
+            SET `account_id` = ?, `role_id` = ?, `policy_id` = ?, `condition` = ?
+            WHERE `id` = ? AND `deleted` = 0;"#,
+        )
+        .bind(&input.account_id)
+        .bind(role_id)
+        .bind(policy_id)
+        .bind(input.condition.as_ref().map(|v| v.get()))
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+
         Ok(())
     }
 
@@ -95,8 +124,7 @@ impl Interface for RolePolicyBindingImpl {
         )
         .bind(id)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
 
         Ok(())
     }

@@ -62,6 +62,14 @@ pub trait OIDCStore: Send + Sync {
     async fn put_refresh(&self, rt: &refresh_token::RefreshToken)
         -> Result<()>;
     async fn revoke_refresh(&self, id: &str) -> Result<()>;
+    /// Revoke every live refresh session of one subject under one
+    /// relying party (OIDC RP-Initiated Logout: `end_session` with an
+    /// `id_token_hint` ends all sessions of that user).
+    async fn revoke_sessions_for_subject(
+        &self,
+        client_id: &str,
+        subject: &str,
+    ) -> Result<()>;
     /// Compare-and-swap rotation of a refresh session: write `rt`
     /// only while the stored row still holds `expected_token` and is
     /// alive. `true` = this rotation landed; `false` = concurrent use
@@ -148,7 +156,7 @@ impl OIDCStore for OIDCStoreImpl {
         &self,
         req: &authrequest::AuthRequest,
     ) -> Result<()> {
-        self.state.store.auth_request.put(req).await
+        self.state.store.auth_request.create(req).await
     }
 
     async fn delete_auth_request(
@@ -168,7 +176,7 @@ impl OIDCStore for OIDCStoreImpl {
     }
 
     async fn put_auth_code(&self, code: &authcode::AuthCode) -> Result<()> {
-        self.state.store.auth_code.put(code).await
+        self.state.store.auth_code.create(code).await
     }
 
     async fn consume_auth_code(&self, id: &str) -> Result<bool> {
@@ -191,11 +199,23 @@ impl OIDCStore for OIDCStoreImpl {
         &self,
         rt: &refresh_token::RefreshToken,
     ) -> Result<()> {
-        self.state.store.refresh.put(rt).await
+        self.state.store.refresh.create(rt).await
     }
 
     async fn revoke_refresh(&self, id: &str) -> Result<()> {
         self.state.store.refresh.revoke(id).await
+    }
+
+    async fn revoke_sessions_for_subject(
+        &self,
+        client_id: &str,
+        subject: &str,
+    ) -> Result<()> {
+        self.state
+            .store
+            .refresh
+            .revoke_for_subject(client_id, subject)
+            .await
     }
 
     async fn rotate_refresh(
@@ -246,6 +266,7 @@ pub(crate) mod test_util {
             async fn get_refresh(&self, id: &str) -> SloResult<refresh_token::RefreshToken>;
             async fn put_refresh(&self, rt: &refresh_token::RefreshToken) -> SloResult<()>;
             async fn revoke_refresh(&self, id: &str) -> SloResult<()>;
+            async fn revoke_sessions_for_subject(&self, client_id: &str, subject: &str) -> SloResult<()>;
             async fn rotate_refresh(&self, rt: &refresh_token::RefreshToken, expected_token: &str) -> SloResult<bool>;
         }
     }
@@ -268,7 +289,10 @@ pub(crate) mod test_util {
     impl Interface for DummyRefresh {
         type T = refresh_token::RefreshToken;
         type L = ();
-        async fn put(&self, _input: &Self::T) -> SloResult<()> {
+        async fn create(&self, _input: &Self::T) -> SloResult<()> {
+            Ok(())
+        }
+        async fn update(&self, _input: &Self::T) -> SloResult<()> {
             Ok(())
         }
         async fn delete(&self, _input: &Self::T) -> SloResult<()> {

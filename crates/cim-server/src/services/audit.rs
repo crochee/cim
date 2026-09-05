@@ -57,7 +57,7 @@ pub async fn record(
         }),
         ..Default::default()
     };
-    if let Err(err) = app.store.audit.put(&event).await {
+    if let Err(err) = app.store.audit.create(&event).await {
         tracing::error!(%err, category, action, "audit write failed");
     }
 }

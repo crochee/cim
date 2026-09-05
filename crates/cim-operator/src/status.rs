@@ -321,6 +321,12 @@ pub struct DatabaseStatus {
         skip_serializing_if = "Option::is_none"
     )]
     pub backup_pvc: Option<String>,
+    /// Human-readable explanation of the current database state —
+    /// surfaces rejected configurations (e.g.
+    /// `spec.database.replicas > 1`) on the `DatabaseReady`
+    /// condition.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub message: String,
 }
 
 /// Coarse lifecycle state of the database child.

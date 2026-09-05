@@ -37,6 +37,10 @@ pub struct AccessToken<T> {
     expire_sec: i64,
     issuer: String,
     key_cache: TtlCache<Arc<Keys>>,
+    /// Externally-managed signing key (file mode): when set, mint and
+    /// verify use this key exclusively and never read the DB `key`
+    /// row (see [`crate::services::key::load_key_file`]).
+    file_key: Option<Arc<Keys>>,
 }
 
 impl<T> AccessToken<T> {
@@ -46,7 +50,15 @@ impl<T> AccessToken<T> {
             expire_sec,
             issuer,
             key_cache: TtlCache::new(KEY_CACHE_TTL),
+            file_key: None,
         }
+    }
+
+    /// Switch to an externally-managed signing key. Disables DB key
+    /// reads for mint/verify — the operator owns rotation.
+    pub fn with_file_key(mut self, key: Arc<Keys>) -> Self {
+        self.file_key = Some(key);
+        self
     }
 
     fn now(&self) -> i64 {
@@ -76,18 +88,26 @@ impl<T> AccessToken<T>
 where
     T: Interface<T = Keys, L = ()> + Send,
 {
-    /// The current `Keys` row, served from the TTL cache and refreshed
-    /// when stale. Mint and verify share the cached copy, so a rotation
-    /// is visible to every operation within one [`KEY_CACHE_TTL`] on
-    /// each replica.
+    /// The current signing key, served from the TTL cache and
+    /// refreshed when stale — or, in file mode, the operator-managed
+    /// key (no cache, no DB read). Mint and verify share the cached
+    /// copy, so a rotation is visible to every operation within one
+    /// [`KEY_CACHE_TTL`] on each replica.
     async fn key_row(&self) -> Result<Arc<Keys>> {
+        if let Some(key) = &self.file_key {
+            return Ok(Arc::clone(key));
+        }
         self.key_cache.get_or_load(|| self.load_key_row()).await
     }
 
-    /// Fresh read of the `Keys` row from the store, used both to fill
-    /// the cache and as the forced-reload source in
+    /// Fresh read of the signing key — the file key in file mode, the
+    /// `Keys` row from the store otherwise. Used both to fill the
+    /// cache and as the forced-reload source in
     /// [`AccessToken::verify_with_reload`].
     async fn load_key_row(&self) -> Result<Arc<Keys>> {
+        if let Some(key) = &self.file_key {
+            return Ok(Arc::clone(key));
+        }
         let mut output: List<Keys> = List::default();
         self.key_store.list(&(), &mut output).await?;
         let row = output
@@ -297,7 +317,10 @@ mod tests {
     impl Interface for MockKeyStore {
         type T = Keys;
         type L = ();
-        async fn put(&self, _input: &Self::T) -> Result<()> {
+        async fn create(&self, _input: &Self::T) -> Result<()> {
+            unreachable!("mint path does not write to the key store")
+        }
+        async fn update(&self, _input: &Self::T) -> Result<()> {
             unreachable!("mint path does not write to the key store")
         }
         async fn delete(&self, _input: &Self::T) -> Result<()> {

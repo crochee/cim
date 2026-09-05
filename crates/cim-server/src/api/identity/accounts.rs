@@ -173,7 +173,7 @@ async fn put_account(
         std::mem::replace(&mut result.desc, content.desc.clone());
     // Accounts are flat (no parent tree): PUT only ever mutates
     // name/desc, so there is no structural move to guard.
-    app.store.account.put(&result).await?;
+    app.store.account.update(&result).await?;
     crate::services::audit::record(
         &app,
         "admin",

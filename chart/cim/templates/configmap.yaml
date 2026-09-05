@@ -8,3 +8,5 @@ data:
     cors_origin = "127.0.0.1"
     database_url = "mysql://root:1234567@172.28.92.71:3306/cim?charset=utf8mb4&parseTime=true&loc=UTC"
     run_migrations = true
+    # 集群内 IdP 位于私网地址: 放开 SSRF 守卫的私网段（回环/链路本地仍拒绝）
+    federation_allow_private_ips = true

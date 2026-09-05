@@ -70,14 +70,24 @@ async fn create_role(
     let id = next_id().map_err(errors::any)?;
     app.store
         .role
-        .put(&Role {
+        .create(&Role {
             id: id.to_string(),
-            account_id,
+            account_id: account_id.clone(),
             name: input.name,
             desc: input.desc,
             ..Default::default()
         })
         .await?;
+    crate::services::audit::record(
+        &app,
+        "admin",
+        "role.create",
+        &info.subject,
+        None,
+        account_id.as_deref(),
+        Some(serde_json::json!({ "id": id.to_string() })),
+    )
+    .await;
     Ok((StatusCode::CREATED, ID { id: id.to_string() }.into()))
 }
 
@@ -137,6 +147,16 @@ async fn delete_role(
     let platform = is_platform_chain(&app, &chain).await;
     check_role_admin(platform, &target, &result)?;
     app.store.role.delete(&result).await?;
+    crate::services::audit::record(
+        &app,
+        "admin",
+        "role.delete",
+        &info.subject,
+        None,
+        None,
+        Some(serde_json::json!({ "id": result.id })),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -157,7 +177,17 @@ async fn put_role(
     check_role_admin(platform, &target, &role)?;
     role.name = content.name;
     role.desc = content.desc;
-    app.store.role.put(&role).await?;
+    app.store.role.update(&role).await?;
+    crate::services::audit::record(
+        &app,
+        "admin",
+        "role.update",
+        &info.subject,
+        None,
+        None,
+        Some(serde_json::json!({ "id": role.id })),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 

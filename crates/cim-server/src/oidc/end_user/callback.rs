@@ -34,15 +34,15 @@ use http::{header, HeaderMap, StatusCode, Uri};
 
 use crate::error::Result;
 use crate::oidc::end_user::{
-    get_auth_request, page, LoginForm, EXPIRED_SESSION_MESSAGE,
-    STATE_COOKIE_NAME,
+    get_auth_request, mfa, page, LoginForm, EXPIRED_SESSION_MESSAGE,
+    MFA_CHALLENGE_TTL_SECS, STATE_COOKIE_NAME,
 };
 use crate::oidc::store::{OIDCStore, OIDCStoreImpl};
 use crate::services::ratelimit::LoginLimiter;
 use crate::valid::ClientIp;
 use crate::{AppConfig, AppState};
 use cim_slo::{errors, Result as SloResult};
-use cim_storage::{authcode, authrequest, Claim};
+use cim_storage::{authcode, authrequest, mfa_pending, Claim, Interface};
 
 /// `POST /login`: the in-process "callback". Validates the CSRF
 /// cookie binding, loads the pending `/authorize` request, runs the
@@ -170,7 +170,7 @@ async fn send_code(
 /// the token endpoint ([`crate::oidc::authorize::code::CodeGrant::grant`])
 /// when the authorization code is exchanged — no session table is
 /// touched here.
-async fn complete_pending_request(
+pub(super) async fn complete_pending_request(
     store: &dyn OIDCStore,
     config: &AppConfig,
     auth_req: &authrequest::AuthRequest,
@@ -282,6 +282,34 @@ async fn login_self_password(
     )
     .await;
 
+    // Second factor: when the account has TOTP MFA enabled the
+    // round-trip pauses here. Store a one-shot `mfa_pending` row
+    // carrying the authenticated identity's claim, render the
+    // challenge page, and let `/login/mfa` verify the code and
+    // complete the request — the auth code is only minted after the
+    // second factor passes. The state cookie stays bound (the caller
+    // rebinds it on the non-redirect leg), so the MFA POST carries
+    // the same CSRF binding as the password POST.
+    if identity.mfa_enabled {
+        let now = Utc::now().timestamp();
+        app.store
+            .mfa_pending
+            .delete_by_state(&auth_req.state)
+            .await?;
+        let pending = mfa_pending::MfaPending {
+            id: uuid::Uuid::new_v4().to_string(),
+            user_id: identity.claim.sub.clone(),
+            claim: identity.claim.clone(),
+            state: auth_req.state.clone(),
+            expiry: now + MFA_CHALLENGE_TTL_SECS,
+            ..Default::default()
+        };
+        app.store.mfa_pending.create(&pending).await?;
+        return Ok(mfa::render_mfa_page(app, &auth_req.state, None)
+            .await?
+            .into_response());
+    }
+
     let redirect_uri = match complete_pending_request(
         store,
         &app.config,
@@ -336,7 +364,10 @@ pub(crate) async fn failure_response(
 /// Attach a clear-cookie for [`STATE_COOKIE_NAME`] so the
 /// browser drops it on the way out. Used on success / terminal
 /// responses — the value never outlives a completed round-trip.
-fn add_consumed_cookie(response: Response, jar: &CookieJar) -> Response {
+pub(super) fn add_consumed_cookie(
+    response: Response,
+    jar: &CookieJar,
+) -> Response {
     let jar = jar.clone();
     let cleared = jar.remove(Cookie::from(STATE_COOKIE_NAME));
     (cleared, response).into_response()
@@ -347,7 +378,7 @@ fn add_consumed_cookie(response: Response, jar: &CookieJar) -> Response {
 /// still pending, TTL-bound). Same attributes as the `GET /login`
 /// handler in `page` — HttpOnly + Secure + SameSite=Lax, path
 /// `/login` — so the CSRF binding is preserved across the retry.
-fn rebind_state_cookie(
+pub(super) fn rebind_state_cookie(
     response: Response,
     jar: &CookieJar,
     state: &str,
@@ -450,6 +481,12 @@ pub(crate) mod password {
         pub claim: Claim,
         /// Account of the authenticated principal, for audit records.
         pub account_id: String,
+        /// 1 = the account requires a TOTP second factor at sign-in
+        /// (browser login). The password grant refuses such accounts
+        /// outright, so this flag is read by the browser callback
+        /// only — see [`crate::oidc::authorize::password`] for the
+        /// grant-side rejection.
+        pub mfa_enabled: bool,
     }
 
     /// Timing equaliser for the unknown-username path (CIM-006): burn
@@ -509,6 +546,7 @@ pub(crate) mod password {
                 opts: user.claim,
             },
             account_id: user.account_id,
+            mfa_enabled: user.mfa_enabled,
         })
     }
 }

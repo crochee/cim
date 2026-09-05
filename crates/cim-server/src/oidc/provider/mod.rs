@@ -20,6 +20,8 @@
 
 pub mod authorize;
 mod discovery;
+mod end_session;
+mod introspect;
 mod jwks;
 mod revoke;
 mod token_handler;
@@ -30,8 +32,8 @@ mod userinfo;
 // `provider` namespace — the canonical definitions still live in
 // [`crate::oidc::protocol`].
 pub use crate::oidc::protocol::{
-    AUTHORIZE_PATH, DISCOVERY_PATH, JWKS_PATH, REVOKE_PATH, TOKEN_PATH,
-    USERINFO_PATH,
+    AUTHORIZE_PATH, DISCOVERY_PATH, END_SESSION_PATH, INTROSPECT_PATH,
+    JWKS_PATH, REVOKE_PATH, TOKEN_PATH, USERINFO_PATH,
 };
 
 use axum::{
@@ -49,5 +51,11 @@ pub fn new_router(state: AppState) -> Router {
         .route(TOKEN_PATH, post(token_handler::token_handler))
         .route(USERINFO_PATH, get(userinfo::userinfo))
         .route(REVOKE_PATH, post(revoke::revoke))
+        .route(INTROSPECT_PATH, post(introspect::introspect))
+        .route(
+            END_SESSION_PATH,
+            get(end_session::end_session_get)
+                .post(end_session::end_session_post),
+        )
         .with_state(state)
 }

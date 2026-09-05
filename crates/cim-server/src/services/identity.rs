@@ -75,7 +75,7 @@ pub(crate) async fn provision_admin(
     let group_id = next_id().map_err(errors::any)?;
     app.store
         .group
-        .put(&group::Group {
+        .create(&group::Group {
             id: group_id.to_string(),
             account_id: account_id.to_owned(),
             name: "Admin".to_owned(),
@@ -87,7 +87,7 @@ pub(crate) async fn provision_admin(
     let group_user_id = next_id().map_err(errors::any)?;
     app.store
         .group_user
-        .put(&group_user::GroupUser {
+        .create(&group_user::GroupUser {
             id: group_user_id.to_string(),
             group_id: group_id.to_string(),
             user_id: user_id.to_owned(),
@@ -102,7 +102,7 @@ pub(crate) async fn provision_admin(
     let role_id = next_id().map_err(errors::any)?;
     app.store
         .role
-        .put(&role::Role {
+        .create(&role::Role {
             id: role_id.to_string(),
             account_id: Some(account_id.to_owned()),
             name: role_name.to_owned(),
@@ -114,7 +114,7 @@ pub(crate) async fn provision_admin(
     let policy_id = next_id().map_err(errors::any)?;
     app.store
         .policy
-        .put(&policy::Policy {
+        .create(&policy::Policy {
             id: policy_id.to_string(),
             account_id: policy_account_id.map(str::to_owned),
             desc: format!("{scope} admin"),
@@ -137,7 +137,7 @@ pub(crate) async fn provision_admin(
     let role_policy_id = next_id().map_err(errors::any)?;
     app.store
         .role_policy_binding
-        .put(&role_policy_binding::RolePolicyBinding {
+        .create(&role_policy_binding::RolePolicyBinding {
             id: role_policy_id.to_string(),
             account_id: account_id.to_owned(),
             role_id: role_id.to_string(),
@@ -150,7 +150,7 @@ pub(crate) async fn provision_admin(
     let role_assignment_id = next_id().map_err(errors::any)?;
     app.store
         .role_assignment
-        .put(&role_assignment::RoleAssignment {
+        .create(&role_assignment::RoleAssignment {
             id: role_assignment_id.to_string(),
             role_id: role_id.to_string(),
             principal_type: role_assignment::PrincipalType::Group,
@@ -183,7 +183,7 @@ pub async fn create_account(
     let account_id = next_id().map_err(errors::any)?;
     app.store
         .account
-        .put(&account::Account {
+        .create(&account::Account {
             id: account_id.to_string(),
             name: input.name,
             desc: input.desc,
@@ -204,7 +204,7 @@ pub async fn create_account(
     };
     app.store
         .user
-        .put(&user::User {
+        .create(&user::User {
             id: user_id.to_string(),
             account_id: account_id.to_string(),
             desc: admin_desc,

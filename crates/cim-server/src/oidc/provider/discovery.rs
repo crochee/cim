@@ -13,11 +13,12 @@ use axum::Json;
 
 use crate::error::Result;
 use crate::oidc::protocol::{
-    AUTHORIZE_PATH, CODE_CHALLENGE_METHOD_S256, GRANT_TYPE_AUTHORIZATION_CODE,
-    GRANT_TYPE_CLIENT_CREDENTIALS, GRANT_TYPE_JWT_BEARER, GRANT_TYPE_PASSWORD,
-    GRANT_TYPE_REFRESH_TOKEN, GRANT_TYPE_TOKEN_EXCHANGE, JWKS_PATH,
-    RESPONSE_TYPE_CODE, REVOKE_PATH, SCOPE_EMAIL, SCOPE_FEDERATED_ID,
-    SCOPE_GROUPS, SCOPE_OFFLINE_ACCESS, SCOPE_OPENID, SCOPE_PROFILE,
+    AUTHORIZE_PATH, CODE_CHALLENGE_METHOD_S256, END_SESSION_PATH,
+    GRANT_TYPE_AUTHORIZATION_CODE, GRANT_TYPE_CLIENT_CREDENTIALS,
+    GRANT_TYPE_JWT_BEARER, GRANT_TYPE_PASSWORD, GRANT_TYPE_REFRESH_TOKEN,
+    GRANT_TYPE_TOKEN_EXCHANGE, INTROSPECT_PATH, JWKS_PATH, RESPONSE_TYPE_CODE,
+    REVOKE_PATH, SCOPE_ADDRESS, SCOPE_EMAIL, SCOPE_FEDERATED_ID, SCOPE_GROUPS,
+    SCOPE_OFFLINE_ACCESS, SCOPE_OPENID, SCOPE_PHONE, SCOPE_PROFILE,
     SIGNING_ALG_RS256, TOKEN_AUTH_CLIENT_SECRET_BASIC,
     TOKEN_AUTH_CLIENT_SECRET_POST, TOKEN_AUTH_NONE, TOKEN_PATH, USERINFO_PATH,
 };
@@ -37,6 +38,8 @@ pub(crate) struct OpenIDConfiguration {
     pub userinfo_endpoint: String,
     pub jwks_uri: String,
     pub revocation_endpoint: String,
+    pub introspection_endpoint: String,
+    pub end_session_endpoint: String,
     pub id_token_signing_alg_values_supported: Vec<String>,
     pub grant_types_supported: Vec<String>,
     pub subject_types_supported: Vec<String>,
@@ -57,6 +60,8 @@ pub(crate) fn openid_configuration(config: &AppConfig) -> OpenIDConfiguration {
         jwks_uri: format!("{issuer}{JWKS_PATH}"),
         userinfo_endpoint: format!("{issuer}{USERINFO_PATH}"),
         revocation_endpoint: format!("{issuer}{REVOKE_PATH}"),
+        introspection_endpoint: format!("{issuer}{INTROSPECT_PATH}"),
+        end_session_endpoint: format!("{issuer}{END_SESSION_PATH}"),
         id_token_signing_alg_values_supported: vec![
             SIGNING_ALG_RS256.to_string()
         ],
@@ -79,6 +84,8 @@ pub(crate) fn openid_configuration(config: &AppConfig) -> OpenIDConfiguration {
             SCOPE_OPENID.to_string(),
             SCOPE_PROFILE.to_string(),
             SCOPE_EMAIL.to_string(),
+            SCOPE_PHONE.to_string(),
+            SCOPE_ADDRESS.to_string(),
             SCOPE_GROUPS.to_string(),
             SCOPE_OFFLINE_ACCESS.to_string(),
             SCOPE_FEDERATED_ID.to_string(),
@@ -156,6 +163,8 @@ mod tests {
             SCOPE_OPENID,
             SCOPE_PROFILE,
             SCOPE_EMAIL,
+            SCOPE_PHONE,
+            SCOPE_ADDRESS,
             SCOPE_GROUPS,
             SCOPE_OFFLINE_ACCESS,
             SCOPE_FEDERATED_ID,

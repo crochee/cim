@@ -100,8 +100,12 @@ async fn revoke_refresh(
     if app.store.refresh.get(&mut rt).await.is_err() {
         return Ok(false);
     }
-    let matches = rt.token == token_value
-        || (!rt.obsolete_token.is_empty() && rt.obsolete_token == token_value);
+    let matches = cim_storage::refresh_token_matches(&rt.token, token_value)
+        || (!rt.obsolete_token.is_empty()
+            && cim_storage::refresh_token_matches(
+                &rt.obsolete_token,
+                token_value,
+            ));
     let not_revoked = rt.revoked_at.is_none();
     if !matches || !not_revoked {
         return Ok(false);

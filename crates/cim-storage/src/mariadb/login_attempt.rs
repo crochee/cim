@@ -36,8 +36,7 @@ impl LoginAttemptImpl {
         .bind(subject)
         .bind(window_start)
         .execute(&self.pool)
-        .await
-        .map_err(errors::any)?;
+        .await?;
 
         let count: u64 = sqlx::query_scalar(
             r#"SELECT `count` FROM `login_attempt`

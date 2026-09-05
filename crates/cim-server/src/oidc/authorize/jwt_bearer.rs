@@ -17,11 +17,15 @@
 //! dispatcher needs no special arm for federation.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
+use futures_util::StreamExt;
 use http::HeaderMap;
 use jsonwebtoken as jwt;
+use reqwest::redirect::Policy;
 use serde::Deserialize;
 use tokio::sync::RwLock;
 
@@ -64,12 +68,125 @@ fn metadata_cache() -> &'static RwLock<MetadataCache> {
 
 const METADATA_CACHE_TTL: i64 = 300;
 
+/// One SSRF-guarded fetch of an external IdP document. Enforces:
+///
+/// - scheme allowlist (`http`/`https` only);
+/// - host resolution must not land on loopback, link-local,
+///   multicast, unspecified or documentation addresses; RFC1918
+///   private ranges are rejected unless `allow_private` is set
+///   (cluster-internal IdPs behind private pod/service addresses
+///   need the escape hatch — set `federation_allow_private_ips`);
+/// - bounded redirects, each hop re-checked for scheme/host shape;
+/// - a 10s timeout and a 1 MiB response cap.
+///
+/// The DNS gate runs at fetch time; the residual resolve-then-connect
+/// DNS-rebinding race is accepted and documented — pinning the
+/// resolved address would require custom connection plumbing.
+async fn fetch_guarded(url: &str, allow_private: bool) -> Result<Vec<u8>> {
+    let parsed = url
+        .parse::<reqwest::Url>()
+        .map_err(|err| errors::bad_request(&format!("invalid URL: {err}")))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        other => {
+            return Err(errors::bad_request(&format!(
+                "unsupported URL scheme: {other}"
+            )));
+        }
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| errors::bad_request("URL has no host"))?;
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let mut resolved =
+        tokio::net::lookup_host((host, port)).await.map_err(|err| {
+            errors::bad_request(&format!("cannot resolve host: {err}"))
+        })?;
+    for addr in resolved.by_ref() {
+        if is_blocked_ip(addr.ip(), allow_private) {
+            return Err(errors::bad_request(&format!(
+                "host {host} resolves to a disallowed address {}",
+                addr.ip()
+            )));
+        }
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(Policy::custom(|attempt| {
+            // Re-check every redirect hop's scheme/host shape; the
+            // async DNS gate ran at the initial fetch.
+            let url = attempt.url();
+            match (url.scheme(), url.host_str()) {
+                ("http" | "https", Some(_)) => attempt.follow(),
+                _ => attempt.stop(),
+            }
+        }))
+        .build()
+        .map_err(errors::any)?;
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(errors::any)?
+        .error_for_status()
+        .map_err(errors::any)?;
+    let mut stream = response.bytes_stream();
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(errors::any)?;
+        body.extend_from_slice(&chunk);
+        if body.len() > 1024 * 1024 {
+            return Err(errors::bad_request("response body too large"));
+        }
+    }
+    Ok(body)
+}
+
+/// Address families the federation fetcher refuses to talk to.
+fn is_blocked_ip(ip: IpAddr, allow_private: bool) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            // documentation ranges (RFC 5737)
+            let documentation = (octets[0], octets[1], octets[2])
+                == (192, 0, 2)
+                || (octets[0], octets[1], octets[2]) == (198, 51, 100)
+                || (octets[0], octets[1], octets[2]) == (203, 0, 113);
+            v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || documentation
+                || (v4.is_private() && !allow_private)
+        }
+        IpAddr::V6(v6) => {
+            let octets = v6.octets();
+            // unique-local fc00::/7 (private) and link-local fe80::/10
+            let unique_local = octets[0] & 0xfe == 0xfc;
+            let link_local = octets[0] == 0xfe && octets[1] & 0xc0 == 0x80;
+            // documentation 2001:db8::/32 (RFC 3849)
+            let documentation = octets[0] == 0x20
+                && octets[1] == 0x01
+                && octets[2] == 0x0d
+                && octets[3] == 0xb8;
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (unique_local && !allow_private)
+                || link_local
+                || documentation
+        }
+    }
+}
+
 /// Resolve an external IdP's discovery metadata (JWKS URI + token
 /// endpoint) from its issuer well-known document, TTL-cached per
 /// issuer. This is the single discovery path for every external
 /// IdP operation — the stored row carries only the `issuer`.
 pub(crate) async fn provider_metadata(
     issuer: &str,
+    allow_private: bool,
 ) -> Result<ProviderMetadata> {
     let now = Utc::now().timestamp();
     if let Some((metadata, fetched_at)) =
@@ -84,10 +201,9 @@ pub(crate) async fn provider_metadata(
         "{}/.well-known/openid-configuration",
         issuer.trim_end_matches('/')
     );
-    let response = reqwest::get(&url).await.map_err(errors::any)?;
-    let response = response.error_for_status().map_err(errors::any)?;
+    let body = fetch_guarded(&url, allow_private).await?;
     let metadata: ProviderMetadata =
-        response.json().await.map_err(errors::any)?;
+        serde_json::from_slice(&body).map_err(errors::any)?;
     metadata_cache()
         .write()
         .await
@@ -115,6 +231,7 @@ const JWKS_CACHE_TTL: i64 = 300;
 /// discovery-resolved JWKS URI.
 async fn provider_keys(
     provider: &OidcProvider,
+    allow_private: bool,
 ) -> Result<Vec<jsonwebkey::JsonWebKey>> {
     let now = Utc::now().timestamp();
     if let Some((keys, fetched_at)) =
@@ -125,15 +242,15 @@ async fn provider_keys(
         }
     }
 
-    let jwks_uri = provider_metadata(&provider.issuer).await?.jwks_uri;
-    let response = reqwest::get(&jwks_uri).await.map_err(errors::any)?;
-    let response = response.error_for_status().map_err(errors::any)?;
-    let text = response.text().await.map_err(errors::any)?;
+    let jwks_uri = provider_metadata(&provider.issuer, allow_private)
+        .await?
+        .jwks_uri;
+    let body = fetch_guarded(&jwks_uri, allow_private).await?;
     #[derive(Deserialize)]
     struct Jwks {
         keys: Vec<jsonwebkey::JsonWebKey>,
     }
-    let keys = serde_json::from_str::<Jwks>(&text)
+    let keys = serde_json::from_slice::<Jwks>(&body)
         .map_err(errors::any)?
         .keys;
     jwks_cache()
@@ -238,6 +355,7 @@ impl Grant for JwtBearerGrantHandler {
         app: &AppState,
         form: &[u8],
         _headers: &HeaderMap,
+        _client_ip: std::net::IpAddr,
     ) -> Result<TokenResponse> {
         let opts: AssertionOpts = decode(form)?;
 
@@ -295,7 +413,9 @@ impl Grant for JwtBearerGrantHandler {
             };
         let statements = app.store.policy.statements_for_role(&role_id).await?;
 
-        let keys = provider_keys(&provider).await?;
+        let keys =
+            provider_keys(&provider, app.config.federation_allow_private_ips)
+                .await?;
         let claims = verify_assertion(
             &provider,
             app.config.require_aud,

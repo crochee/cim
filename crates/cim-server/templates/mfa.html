@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1" />
+    <title>Verify · cim console</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex" />
+    <link rel="icon" type="image/svg+xml" href="static/favicon.svg" />
+    <style>
+      /* cim-web "Linear Restrained" theme — matches the console design
+         tokens (frontend/cim-web/src/styles/tokens.css) and the
+         password page. */
+      :root {
+        --bg-primary: #fafafa;
+        --bg-secondary: #ffffff;
+        --bg-tertiary: #f4f4f5;
+        --accent-primary: #2563eb;
+        --accent-primary-hover: #1d4ed8;
+        --accent-primary-subtle: #eff6ff;
+        --accent-red: #dc2626;
+        --text-primary: #18181b;
+        --text-secondary: #52525b;
+        --text-muted: #a1a1aa;
+        --text-inverse: #fafafa;
+        --border-subtle: rgba(0, 0, 0, 0.06);
+        --border-strong: rgba(0, 0, 0, 0.12);
+        --danger-bg: #fef2f2;
+        --danger-border: rgba(220, 38, 38, 0.28);
+        --danger-text: #b91c1c;
+        --warning-text: #b45309;
+        --shadow-md: 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
+        --shadow-lg: 0 4px 12px rgba(0, 0, 0, 0.06);
+        --font-sans:
+          'Inter var', 'Inter', system-ui, -apple-system, BlinkMacSystemFont,
+          'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+        --font-mono:
+          'JetBrains Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo,
+          Consolas, 'Liberation Mono', monospace;
+        --fs-xs: 11px;
+        --fs-sm: 12px;
+        --fs-base: 14px;
+        --fs-md: 15px;
+        --fs-lg: 18px;
+        --fw-medium: 500;
+        --fw-bold: 700;
+        --spacing-sm: 8px;
+        --spacing-md: 16px;
+        --spacing-lg: 24px;
+        --spacing-xl: 32px;
+        --radius-md: 6px;
+        --radius-lg: 10px;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+
+      body {
+        font-family: var(--font-sans);
+        font-size: var(--fs-base);
+        line-height: 1.55;
+        color: var(--text-primary);
+        background: var(--bg-primary);
+        background-image: radial-gradient(rgba(37, 99, 235, 0.05) 1px, transparent 1px);
+        background-size: 22px 22px;
+        -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeLegibility;
+      }
+
+      button:focus-visible,
+      a:focus-visible {
+        outline: 2px solid var(--accent-primary);
+        outline-offset: 2px;
+      }
+
+      .cim-login {
+        min-height: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: var(--spacing-lg);
+      }
+
+      /* Author `display` rules must never defeat the `hidden`
+         attribute (error box default state). */
+      [hidden] {
+        display: none !important;
+      }
+
+      .cim-login__card {
+        width: 400px;
+        max-width: 100%;
+        background: rgba(255, 255, 255, 0.88);
+        -webkit-backdrop-filter: blur(20px) saturate(1.4);
+        backdrop-filter: blur(20px) saturate(1.4);
+        border: 1px solid rgba(37, 99, 235, 0.14);
+        border-radius: var(--radius-lg);
+        box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.06), 0 12px 40px rgba(37, 99, 235, 0.1);
+        padding: var(--spacing-xl) var(--spacing-lg);
+        animation: cim-login-rise 240ms ease;
+      }
+
+      @keyframes cim-login-rise {
+        from {
+          opacity: 0;
+          transform: translateY(8px);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+
+      .cim-login__brand {
+        display: flex;
+        align-items: baseline;
+        justify-content: center;
+        gap: 6px;
+        margin-bottom: var(--spacing-md);
+      }
+
+      .cim-login__brand-name {
+        font-size: var(--fs-md);
+        font-weight: var(--fw-bold);
+        letter-spacing: -0.01em;
+        background: linear-gradient(120deg, #2563eb 0%, #0891b2 55%, #7c3aed 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+
+      .cim-login__brand-tag {
+        font-size: var(--fs-xs);
+        color: var(--text-muted);
+        font-family: var(--font-mono);
+      }
+
+      .cim-login__head {
+        text-align: center;
+        margin-bottom: var(--spacing-lg);
+      }
+
+      .cim-login__title {
+        font-size: var(--fs-lg);
+        font-weight: var(--fw-bold);
+        margin: 0;
+      }
+
+      .cim-login__sub {
+        color: var(--text-secondary);
+        font-size: var(--fs-sm);
+        margin: 4px 0 0;
+      }
+
+      .cim-form {
+        display: flex;
+        flex-direction: column;
+        gap: var(--spacing-md);
+      }
+
+      .cim-form__label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        font-size: var(--fs-sm);
+        font-weight: var(--fw-medium);
+        color: var(--text-secondary);
+      }
+
+      .cim-form__control {
+        position: relative;
+        display: flex;
+      }
+
+      .cim-form__control > input {
+        width: 100%;
+        font: inherit;
+        padding: 7px 10px;
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius-md);
+        background: var(--bg-secondary);
+        color: var(--text-primary);
+        text-align: center;
+        font-family: var(--font-mono);
+        font-size: var(--fs-lg);
+        letter-spacing: 0.35em;
+      }
+
+      .cim-form__control > input:focus {
+        border-color: var(--accent-primary);
+        outline: none;
+        box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+      }
+
+      .cim-form__control > input[aria-invalid='true'] {
+        border-color: var(--accent-red);
+      }
+
+      .cim-login__alert {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        margin: 0;
+        padding: 8px 12px;
+        background: var(--danger-bg);
+        border: 1px solid var(--danger-border);
+        border-radius: var(--radius-md);
+        color: var(--danger-text);
+        font-size: var(--fs-sm);
+      }
+
+      .cim-login__alert svg {
+        flex-shrink: 0;
+        margin-top: 2px;
+      }
+
+      .cim-login__submit {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        width: 100%;
+        font: inherit;
+        font-weight: var(--fw-medium);
+        color: var(--text-inverse);
+        background: linear-gradient(120deg, #2563eb 0%, #1d4ed8 100%);
+        border: none;
+        border-radius: var(--radius-md);
+        padding: 9px 16px;
+        cursor: pointer;
+        transition: filter var(--transition-fast, 100ms ease), box-shadow var(--transition-fast, 100ms ease);
+      }
+
+      .cim-login__submit:hover:not(:disabled) {
+        filter: brightness(1.06);
+        box-shadow: 0 4px 18px rgba(37, 99, 235, 0.24);
+      }
+
+      .cim-login__submit:active:not(:disabled) {
+        filter: brightness(0.97);
+      }
+
+      .cim-login__footer {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        margin-top: var(--spacing-lg);
+        color: var(--text-muted);
+        font-size: var(--fs-xs);
+      }
+
+      .cim-login__footer-issuer {
+        font-family: var(--font-mono);
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      @media (max-width: 480px) {
+        .cim-login__card {
+          padding: var(--spacing-lg) var(--spacing-md);
+        }
+      }
+    </style>
+  </head>
+
+  <body>
+    <div class="cim-login">
+      <div class="cim-login__card">
+        <div class="cim-login__brand">
+          <span class="cim-login__brand-name">cim</span>
+          <span class="cim-login__brand-tag">console</span>
+        </div>
+
+        <div class="cim-login__head">
+          <h1 class="cim-login__title">Two-factor authentication</h1>
+          <p class="cim-login__sub">Enter the code from your authenticator app</p>
+        </div>
+
+        <form id="mfa-form" method="post" action="{{ post_url }}" class="cim-form">
+          <input type="hidden" name="state" value="{{ state }}">
+          {% if let Some(error) = error %}
+          <p id="mfa-error" class="cim-login__alert" role="alert">
+            <svg
+              viewBox="0 0 24 24"
+              width="15"
+              height="15"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="12" y1="8" x2="12" y2="12"></line>
+              <line x1="12" y1="16" x2="12.01" y2="16"></line>
+            </svg>
+            <span id="mfa-error-text">{{ error }}</span>
+          </p>
+          {% endif %}
+
+          <label class="cim-form__label">
+            Verification code
+            <span class="cim-form__control">
+              <input
+                id="code"
+                name="code"
+                type="text"
+                required
+                autofocus
+                autocomplete="one-time-code"
+                inputmode="numeric"
+                pattern="[0-9]{6,8}"
+                maxlength="8"
+                placeholder="123456"
+                aria-describedby="mfa-error"
+                {% if error.is_some() %}aria-invalid="true"{% endif %}
+              />
+            </span>
+          </label>
+
+          <button type="submit" class="cim-login__submit">Verify</button>
+        </form>
+
+        <footer class="cim-login__footer">
+          <svg
+            viewBox="0 0 24 24"
+            width="12"
+            height="12"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+          <span class="cim-login__footer-issuer" title="{{ provider_issuer }}">{{ provider_issuer }}</span>
+        </footer>
+      </div>
+    </div>
+  </body>
+</html>

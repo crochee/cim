@@ -68,6 +68,10 @@ export interface Created {
     admin_id?: string;
     /** Bootstrap admin password, shown exactly once. Surface it to the caller. */
     admin_password?: string;
+    /** `invite: true` creates: true when the code was emailed (SMTP). */
+    delivered?: boolean;
+    /** `invite: true` creates in dev mode: the one-time code, SMTP unconfigured. */
+    token?: string;
 }
 /** Policy statement — "RBAC as the skeleton, ABAC as the soul". */
 export interface Statement {
@@ -109,22 +113,43 @@ export interface User extends ClaimOpts {
     desc: string;
     /** 1 enabled, 0 disabled. */
     status: number;
+    /** True when TOTP MFA is required at sign-in (the secret itself is never exposed). */
+    mfa_enabled?: boolean;
     /** Subject attributes for ABAC, exposed to conditions as `user.<key>`. */
     attrs?: Record<string, unknown>;
     created_at: string;
     updated_at: string;
 }
+/** POST /users/{id}/mfa/enroll response — the secret is shown exactly once. */
+export interface MfaEnrollment {
+    secret: string;
+    otpauth_uri: string;
+}
 export interface UserContent extends ClaimOpts {
     account_id?: string;
     desc: string;
-    /** `^[a-zA-Z][a-zA-Z0-9_#@$]{14,254}$`. */
-    password: string;
+    /** `^[a-zA-Z][a-zA-Z0-9_#@$]{14,254}$`. Omitted when `invite` is set. */
+    password?: string;
+    /**
+     * Create as an invitation: the user is disabled (status 0) with no
+     * credential until they claim the code through
+     * `POST /apis/v1/password-reset/confirm` (which sets the password
+     * and enables the account).
+     */
+    invite?: boolean;
     /**
      * Required (and verified) by the server only when the caller edits
      * their own user; send it whenever the operator supplies one.
      */
     current_password?: string;
     attrs?: Record<string, unknown>;
+}
+/** POST /users/{id}/password-reset response. */
+export interface AdminPasswordReset {
+    /** True when the code was emailed (SMTP configured). */
+    delivered: boolean;
+    /** Dev / self-host mode: the one-time code, SMTP unconfigured. */
+    token?: string;
 }
 export interface UserListParams extends Pagination {
     id?: string;

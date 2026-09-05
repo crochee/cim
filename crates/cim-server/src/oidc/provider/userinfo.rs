@@ -111,9 +111,19 @@ pub(crate) async fn userinfo(
         std::iter::once(store.self_provider_id().await?).collect();
     let claims = app.access_token.verify_aud(info.token(), &aud).await?;
     let mut user_info = UserInfo::from(claims.clone());
+    // OIDC Core §5.4: group memberships (sensitive permission
+    // structure) are released only when the `groups` scope was
+    // granted — a plain `openid` token gets identity claims only.
+    // The profile/email fields themselves were already filtered at
+    // mint time by `filter_claim_by_scope`.
+    let granted =
+        |scope: &str| claims.scope.split_whitespace().any(|s| s == scope);
     // Only a plain user token (no federation roles, no client
     // identity) has group memberships to report.
-    if claims.roles.is_empty() && claims.client_id.is_none() {
+    if claims.roles.is_empty()
+        && claims.client_id.is_none()
+        && granted(crate::oidc::protocol::SCOPE_GROUPS)
+    {
         user_info.groups = group_ids_for_user(&app, &claims.claim.sub).await?;
     }
     Ok(Json(user_info))
@@ -139,6 +149,7 @@ mod tests {
             restriction: None,
             nonce: Some("leaked-nonce".into()),
             at_hash: Some("h".into()),
+            scope: "openid profile email".to_owned(),
             claim: Claim {
                 sub: "u1".into(),
                 opts: cim_storage::ClaimOpts {

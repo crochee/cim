@@ -1,15 +1,18 @@
 # cim
 
+overview [[./docs/overview.png]]
+audit [[./docs/audit.jpg]]
+
 Cloud identity & access management in one Rust binary: **tenant/user
 management**, **OIDC authentication**, **role + ABAC authorization**, and a
 **token service** covering human users, external federated workloads
 and service accounts. No permanent keys anywhere: every caller finally
 presents a short-lived cim-issued credential.
 
-The design follows the IAM baseline: a3s-style hierarchical tenant
-namespaces with downward-propagating policies, "RBAC as the skeleton,
-ABAC as the soul", OAuth 2.0 / OIDC (RFC 6749, RFC 7523, OIDC Core) and
-default-deny everywhere.
+The design follows the IAM baseline: flat tenant accounts with
+tenant-scoped and platform-global policies, "RBAC as the skeleton,
+ABAC as the soul", OAuth 2.0 / OIDC (RFC 6749, RFC 7523, RFC 7662,
+RFC 8693, OIDC Core) and default-deny everywhere.
 
 ## Code layout
 
@@ -64,10 +67,12 @@ definitions.
 every API call and by `POST /authz`:
 
 1. **STS token restrictions** (only narrow),
-2. **policy statements** resolved through the subject's roles — filtered
-   to the target account's chain (a policy attached to account A applies
-   to A and its descendants only),
-3. **role-assignment conditions** ANDed into each statement,
+2. **policy statements** resolved through the subject's roles — accounts
+   are flat, so a policy attached to account A applies to A only;
+   platform-global policies (`account_id` NULL) apply to every
+   account,
+3. **role-assignment and role-policy-binding conditions** ANDed into
+   each statement,
 
 evaluated with the full request context: `client_ip`, `host`,
 `user.<attr>` (subject attributes like `department`), plus any
@@ -76,9 +81,10 @@ caller-supplied values. Default deny; explicit `Deny` overrides.
 ## Authentication scenarios
 
 1. **Humans** — OIDC authorization code + PKCE (mandatory), refresh
-   token with rotation, or the password grant on the in-process
-   `/login` page. The OAuth client registry is retired: human grants
-   authenticate the user alone.
+   token with rotation, or the password grant (served on `/token` and
+   used by the in-process `/login` page). The OAuth client registry is
+   retired: human grants authenticate the user alone. The password
+   surface is gated by the replica-shared login brute-force limiter.
 2. **External workloads** (CI/CD, cross-cloud) — RFC 7523 JWT bearer:
    `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=<jwt>`
    cim discovers the provider's JWKS (5-minute cache), verifies

@@ -78,15 +78,25 @@ async fn create_policy(
     let id = next_id().map_err(errors::any)?;
     app.store
         .policy
-        .put(&Policy {
+        .create(&Policy {
             id: id.to_string(),
-            account_id,
+            account_id: account_id.clone(),
             desc: content.desc,
             version: content.version,
             statement: content.statement,
             ..Default::default()
         })
         .await?;
+    crate::services::audit::record(
+        &app,
+        "admin",
+        "policy.create",
+        &info.subject,
+        None,
+        account_id.as_deref(),
+        Some(serde_json::json!({ "id": id.to_string() })),
+    )
+    .await;
     Ok((StatusCode::CREATED, ID { id: id.to_string() }.into()))
 }
 
@@ -148,6 +158,16 @@ async fn delete_policy(
     let platform = is_platform_chain(&app, &chain).await;
     check_policy_admin(platform, &target, &result)?;
     app.store.policy.delete(&result).await?;
+    crate::services::audit::record(
+        &app,
+        "admin",
+        "policy.delete",
+        &info.subject,
+        None,
+        None,
+        Some(serde_json::json!({ "id": result.id })),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -170,7 +190,17 @@ async fn put_policy(
     result.desc = content.desc;
     result.version = content.version;
     result.statement = content.statement;
-    app.store.policy.put(&result).await?;
+    app.store.policy.update(&result).await?;
+    crate::services::audit::record(
+        &app,
+        "admin",
+        "policy.update",
+        &info.subject,
+        None,
+        None,
+        Some(serde_json::json!({ "id": result.id })),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 

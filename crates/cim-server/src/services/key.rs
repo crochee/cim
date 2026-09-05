@@ -104,6 +104,41 @@ pub fn create_key() -> Result<(jwk::JsonWebKey, jwk::JsonWebKey)> {
     Ok((signing_key, signing_key_pub))
 }
 
+/// Load an externally-managed signing key — a private JWK JSON (e.g.
+/// mounted from a Kubernetes Secret) — and derive the [`Keys`]-shaped
+/// row the mint/verify/JWKS paths consume. In file mode the DB `key`
+/// row is unused: the server signs and advertises exactly this key,
+/// and the in-process rotator is disabled (the operator owns the
+/// lifecycle: replace the file and restart; keep retired public keys
+/// around for verification continuity).
+pub fn load_key_file(path: &str) -> Result<Keys> {
+    let content = std::fs::read_to_string(path).map_err(errors::any)?;
+    let signing_key: jwk::JsonWebKey =
+        serde_json::from_str(&content).map_err(errors::any)?;
+    if !signing_key.key.is_private() {
+        return Err(errors::bad_request(
+            "signing key file must contain a private JWK",
+        ));
+    }
+    let public_key = jwk::JsonWebKey {
+        key: jwk_to_public(signing_key.key.clone())?,
+        key_id: signing_key.key_id.clone(),
+        ..signing_key.clone()
+    };
+    Ok(Keys {
+        id: "file".to_owned(),
+        signing_key,
+        signing_key_pub: public_key.clone(),
+        verification_keys: vec![VerificationKey {
+            public_key,
+            // File mode has no rotation loop — advertise the key
+            // without an expiry that would drop it.
+            expiry: 0,
+        }],
+        next_rotation: 0,
+    })
+}
+
 /// Rotate the signing material of one `Keys` row in place: mint a
 /// fresh key, retire the current one into `verification_keys` (with
 /// a [`KEEP_SECS`] grace), and drop verification keys whose grace
