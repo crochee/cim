@@ -4,7 +4,6 @@ use sqlx::{MySqlPool, Row};
 use cim_slo::{errors, Result};
 
 use crate::{
-    encode_cursor,
     oidc_provider::{ListParams, OidcProvider},
     Interface, List,
 };
@@ -88,8 +87,14 @@ impl Interface for OidcProviderImpl {
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
         sqlx::query(
-            r#"UPDATE `oidc_provider` SET `deleted` = `id`,`deleted_at`= now()
-            WHERE id = ? AND `deleted` = 0;"#,
+            // The tombstone also mangles the name: `name` carries a
+            // hard UNIQUE index, and a plain soft delete would burn
+            // the name forever (recreating the provider under the
+            // same name conflicts with the dead row).
+            r#"UPDATE `oidc_provider`
+            SET `deleted` = `id`, `deleted_at` = now(),
+                `name` = CONCAT(`name`, '#', `id`)
+            WHERE `id` = ? AND `deleted` = 0;"#,
         )
         .bind(id)
         .execute(&self.pool)
@@ -105,7 +110,8 @@ impl Interface for OidcProviderImpl {
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
         let row = match sqlx::query(
-            r#"SELECT `id`,`account_id`,`name`,`issuer`,`audience`,`created_at`,`updated_at`
+            r#"SELECT `id`,`account_id`,`name`,`issuer`,`audience`,
+                `created_at`,`updated_at`
                 FROM `oidc_provider`
                 WHERE id = ? AND `deleted` = 0;"#,
         )
@@ -168,12 +174,13 @@ impl Interface for OidcProviderImpl {
 
         output.limit = opts.pagination.limit;
 
-        let rows = sqlx::query(sqlx::AssertSqlSafe( format!(
-                r#"SELECT `id`,`account_id`,`name`,`issuer`,`audience`,`created_at`,`updated_at`
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT `id`,`account_id`,`name`,`issuer`,`audience`,
+                `created_at`,`updated_at`
                 FROM `oidc_provider`
                 WHERE {};"#,
-                wheres,
-            )))
+            wheres,
+        )))
         .fetch_all(&self.pool)
         .await
         .map_err(errors::any)?;
@@ -195,17 +202,6 @@ impl Interface for OidcProviderImpl {
             });
         }
 
-        // Keyset page boundary: the query fetched limit+1 rows; when a
-        // surplus row exists another page follows, pinned by the id of
-        // the last row actually returned.
-        if output.limit > 0 && rows.len() > output.limit as usize {
-            output.next_cursor = output
-                .data
-                .get(output.limit as usize - 1)
-                .map(|entity| encode_cursor(&entity.id));
-            output.data.truncate(output.limit as usize);
-        }
-
         Ok(())
     }
 }
@@ -213,8 +209,6 @@ impl Interface for OidcProviderImpl {
 /// The provider↔role↔policy graph, kept in storage so the admin
 /// handlers and the federation service share one SQL surface.
 impl OidcProviderImpl {
-    /// The `role_id` the provider is bound to via
-    /// `role_assignment(principal_type=OidcProvider)`.
     pub async fn role_id_for(
         &self,
         provider_id: &str,
@@ -238,48 +232,42 @@ impl OidcProviderImpl {
         })
     }
 
-    /// The federation `policy.id` bound to the same role the provider
-    /// assumes — the `policy` row whose `role_policy_binding.role_id`
-    /// shares `role_id` with the provider's
-    /// `role_assignment(principal_type=OidcProvider)` row.
+    /// The federation policy id owned by this provider.
     ///
-    /// `Ok(None)` when no provider→role binding exists yet, or when
-    /// the role has no policy attached yet; `Err(bad_request)` when
-    /// more than one policy shares that role (the contract is one
-    /// federation policy per provider).
+    /// The provider's policy is **the** policy row whose `desc` matches
+    /// the convention `CONCAT(provider.name, ':policy')`. The linkage
+    /// the provider carries trust metadata only, the trust policy
+    /// lives on the role→policy graph (AWS IAM IdP-trust / Okta app
+    /// sign-on model). Returns `Ok(None)` when no such policy row
+    /// exists (the provider was created without statements, or a
+    /// prior provider with the same name has been soft-deleted).
+    /// There is **no "exactly one policy" invariant** — the role may
+    /// carry additional policies; this resolver returns the one
+    /// authored by the provider flow.
     pub async fn policy_id_for(
         &self,
         provider_id: &str,
     ) -> Result<Option<String>> {
-        let rows = sqlx::query(
-            r#"SELECT p.id
+        let row = sqlx::query(
+            r#"SELECT p.`id`
                  FROM `policy` p
-                 INNER JOIN `role_policy_binding` rpb
-                     ON rpb.`policy_id` = p.id
-                    AND rpb.`deleted` = 0
-                 INNER JOIN `role_assignment` ra_o
-                     ON ra_o.`principal_type` = 5
-                    AND ra_o.`principal_id` = ?
-                    AND ra_o.`role_id` = rpb.`role_id`
-                    AND ra_o.`deleted` = 0
-                WHERE p.`deleted` = 0"#,
+                 INNER JOIN `oidc_provider` op
+                     ON op.`id` = ?
+                    AND op.`deleted` = 0
+                    AND p.`desc` = CONCAT(op.`name`, ':policy')
+                    AND p.`deleted` = 0
+                 LIMIT 1"#,
         )
         .bind(provider_id)
-        .fetch_all(&self.pool)
+        .fetch_optional(&self.pool)
         .await
         .map_err(errors::any)?;
-        match rows.len() {
-            0 => Ok(None),
-            1 => Ok(Some(
-                rows[0]
-                    .try_get::<u64, _>("id")
-                    .map_err(errors::any)?
-                    .to_string(),
-            )),
-            n => Err(errors::bad_request(&format!(
-                "expected at most one policy bound to oidc_provider {provider_id}, found {n}"
-            ))),
-        }
+        Ok(match row {
+            Some(r) => Some(
+                r.try_get::<u64, _>("id").map_err(errors::any)?.to_string(),
+            ),
+            None => None,
+        })
     }
 
     /// Atomically replace the provider's role edges: soft-delete every

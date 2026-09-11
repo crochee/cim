@@ -105,7 +105,9 @@ type RemoveFn = for<'c> fn(
     &'c str,
 ) -> Pin<Box<dyn Future<Output = Result<()>> + 'c>>;
 
-/// The per-resource dispatch row; built by [`crud!`].
+/// The per-resource dispatch row; built by [`crud!`]. `update` is
+/// `None` for resources whose PUT deviates from plain replace —
+/// service accounts (PUT rotates the secret; use `cim rotate`).
 pub struct CrudSpec {
     pub resource: &'static str,
     /// Table columns: (header, JSON key).
@@ -113,15 +115,32 @@ pub struct CrudSpec {
     pub list: ListFn,
     pub get: GetFn,
     pub create: CreateFn,
-    pub update: UpdateFn,
+    pub update: Option<UpdateFn>,
     pub remove: RemoveFn,
 }
 
 macro_rules! crud {
+    // Standard resource: PUT-replace update available.
     ($spec:ident, $resource:literal, $handle:ident, $content:ty, $params:ty, $columns:expr) => {
+        crud!(@row $spec, $resource, $handle, $content, $params, $columns,
+              Some(|client, id, body| {
+                  Box::pin(async move {
+                      let content: $content = serde_json::from_value(body)?;
+                      client.$handle().update(id, content).await?;
+                      Ok(())
+                  })
+              }));
+    };
+    // Service accounts: no non-rotating update exists server-side.
+    ($spec:ident, $resource:literal, $handle:ident, $content:ty, $params:ty, $columns:expr, no_update) => {
+        crud!(@row $spec, $resource, $handle, $content, $params, $columns,
+              None);
+    };
+    (@row $spec:ident, $resource:literal, $handle:ident, $content:ty, $params:ty, $columns:expr, $update:expr) => {
         pub const $spec: CrudSpec = CrudSpec {
             resource: $resource,
             columns: $columns,
+            update: $update,
             list: |client, matches| {
                 Box::pin(async move {
                     let mut params: $params = Default::default();
@@ -154,13 +173,6 @@ macro_rules! crud {
                     let content: $content = serde_json::from_value(body)?;
                     let created = client.$handle().create(content).await?;
                     Ok(serde_json::to_value(&created)?)
-                })
-            },
-            update: |client, id, body| {
-                Box::pin(async move {
-                    let content: $content = serde_json::from_value(body)?;
-                    client.$handle().update(id, content).await?;
-                    Ok(())
                 })
             },
             remove: |client, id| {
@@ -230,7 +242,8 @@ crud!(
         ("NAME", "name"),
         ("ACCOUNT", "account_id"),
         ("VERSION", "credential_version")
-    ]
+    ],
+    no_update
 );
 crud!(
     ROLES,
@@ -342,10 +355,18 @@ pub async fn dispatch(
             print_json(&created);
         }
         "update" => {
+            let Some(update) = spec.update else {
+                bail!(
+                    "{} has no non-rotating update: the server's PUT \
+                     always rotates the secret and returns it once — \
+                     use `cim rotate` with the id",
+                    spec.resource
+                );
+            };
             let id = sub.get_one::<String>("id").context("missing id")?;
             let entity = (spec.get)(client, id).await?;
             let body = content_body(sub, entity)?;
-            (spec.update)(client, id, body).await?;
+            update(client, id, body).await?;
             println!("updated");
         }
         "rm" => {

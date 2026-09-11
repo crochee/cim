@@ -22,5 +22,9 @@ tsconfig.tsbuildinfo
 # from frontend/cim-web with outDir pointing at the repo root)
 /dist
 
+
+# Local agent/harness state (omp MCP client config)
+/.omp
+
 # Local dev runtime artifacts (logs written by `make dev`)
 /.dev

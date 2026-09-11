@@ -14,15 +14,21 @@ use tracing::warn;
 use crate::AppState;
 
 /// Signing-key cadence: how long a key signs
-/// ([`ROTATION_FREQUENCY_SECS`]) and how long its public half stays
-/// in `verification_keys` after retirement ([`KEEP_SECS`]). Shared
-/// by bootstrap (the initial row) and the in-process rotator so
-/// every writer of the row agrees.
-pub const ROTATION_FREQUENCY_SECS: i64 = 86_400;
-pub const KEEP_SECS: i64 = 604_800;
+/// ([`ROTATION_FREQUENCY_SECS`], 6h) and how long its public half
+/// stays in `verification_keys` after retirement ([`KEEP_SECS`],
+/// 24h). Shared by bootstrap (the initial row) and the in-process
+/// rotator so every writer of the row agrees.
+///
+/// The 4:1 ratio is deliberate: with a 6h signing window and a 24h
+/// verification grace the JWKS carries at most ~4 retired keys plus
+/// the live one — a bounded, few-KB single row.
+pub const ROTATION_FREQUENCY_SECS: i64 = 21_600;
+pub const KEEP_SECS: i64 = 86_400;
 
-/// How often each replica's rotation loop wakes. Every wake costs
-/// one tiny read of the `key` row; only a due rotation writes.
+/// How often each replica's rotation loop wakes. The wake is a pure
+/// time check: one single-row primary-key read of `next_rotation`;
+/// nothing is written unless the row is due. At 6h cadence that is
+/// 1440 checks/day against 4 writes — >99.7% of wakes are no-ops.
 const CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Serialize)]
@@ -250,6 +256,15 @@ pub fn spawn_key_rotation(state: AppState) {
 mod rotation_tests {
     use super::*;
 
+    #[test]
+    fn verification_grace_covers_four_rotation_windows() {
+        // 24h keep / 6h rotation: the JWKS accumulates at most four
+        // retired keys plus the live one. The ratio is a documented
+        // invariant (bounded single-row JSON) — a cadence change that
+        // breaks it should be a conscious decision, not a typo.
+        assert_eq!(KEEP_SECS, ROTATION_FREQUENCY_SECS * 4);
+    }
+
     fn row(due: bool, grace_expired: bool) -> Keys {
         let (signing_key, signing_key_pub) = create_key().unwrap();
         let now = time_now();
@@ -292,6 +307,47 @@ mod rotation_tests {
             "retired signing key is kept for its grace window"
         );
         assert!(before.next_rotation > old_next);
+    }
+
+    #[test]
+    fn rotate_row_prunes_only_expired_keeps_in_grace() {
+        // Retirements at staggered expiries: one long expired, one
+        // comfortably inside the 24h grace. A rotation must drop the
+        // first and carry the second alongside the fresh key — the
+        // JWKS window stays bounded at ~4 retired keys (24h / 6h).
+        let (expired_pub, in_grace_pub) = {
+            let (_, a) = create_key().unwrap();
+            let (_, b) = create_key().unwrap();
+            (a, b)
+        };
+        let (signing_key, signing_key_pub) = create_key().unwrap();
+        let now = time_now();
+        let mut before = Keys {
+            id: "1".to_owned(),
+            signing_key,
+            signing_key_pub,
+            verification_keys: vec![
+                VerificationKey {
+                    expiry: now - 1,
+                    public_key: expired_pub,
+                },
+                VerificationKey {
+                    expiry: now + KEEP_SECS / 2,
+                    public_key: in_grace_pub.clone(),
+                },
+            ],
+            next_rotation: now - 1,
+        };
+        rotate_row(&mut before).unwrap();
+        assert_eq!(
+            before.verification_keys.len(),
+            2,
+            "fresh key + in-grace key; expired one pruned"
+        );
+        assert_eq!(
+            before.verification_keys[1].public_key.key_id, in_grace_pub.key_id,
+            "in-grace retirement survives the rotation"
+        );
     }
 
     #[test]

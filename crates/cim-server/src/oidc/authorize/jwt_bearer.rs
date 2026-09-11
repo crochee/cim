@@ -127,9 +127,17 @@ async fn fetch_guarded(url: &str, allow_private: bool) -> Result<Vec<u8>> {
         .get(url)
         .send()
         .await
-        .map_err(errors::any)?
+        .map_err(|err| {
+            errors::bad_request(&format!(
+                "identity provider unreachable: {err}"
+            ))
+        })?
         .error_for_status()
-        .map_err(errors::any)?;
+        .map_err(|err| {
+            errors::bad_request(&format!(
+                "identity provider fetch failed: {err}"
+            ))
+        })?;
     let mut stream = response.bytes_stream();
     let mut body = Vec::new();
     while let Some(chunk) = stream.next().await {

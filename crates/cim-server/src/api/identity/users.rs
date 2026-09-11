@@ -95,8 +95,7 @@ async fn get_user(
     app.store.user.get(&mut result).await?;
     info.is_allow(&app, account_context(&result.account_id))
         .await?;
-    result.secret = None;
-    result.password = None;
+    result.credential = None;
     // The TOTP secret is shown exactly once, at enrollment time; it
     // never appears in user responses (`mfa_enabled` stays visible).
     result.mfa_secret = None;
@@ -156,9 +155,9 @@ async fn put_user(
             .into());
         };
         let ok = cim_slo::crypto::password::verify(
-            user.password.as_deref().unwrap_or_default(),
+            user.credential.as_deref().unwrap_or_default(),
             current,
-            user.secret.as_deref().unwrap_or_default(),
+            "",
         )?;
         if !ok {
             return Err(errors::unauthorized().into());
@@ -167,12 +166,12 @@ async fn put_user(
 
     user.desc = content.desc;
     user.claim = content.claim;
-    // Password is optional on PUT: an omitted password preserves the
-    // stored credential (the storage layer omits the secret/password
-    // columns); a carried one rotates it. `None` here is what signals
+    // Credential is optional on PUT: an omitted credential preserves
+    // the stored envelope (the storage layer omits the column); a
+    // carried one rotates it. `None` here is what signals
     // "leave the credential alone".
     let credential_reset = content.password.is_some();
-    user.password = content.password;
+    user.credential = content.password;
     user.attrs = content.attrs;
     app.store.user.update(&user).await?;
     crate::services::audit::record(
@@ -256,10 +255,10 @@ async fn mfa_enroll(
     let (secret, otpauth_uri) =
         crate::services::mfa::generate_enrollment(&user.id)?;
     user.mfa_secret = Some(secret.clone());
-    // `User::password` means "plaintext new password" on update; the
-    // envelope `get` filled in would be re-encrypted under a fresh
-    // salt and destroy the credential. None = leave it alone.
-    user.password = None;
+    // `User::credential` means "plaintext new credential" on update;
+    // the envelope `get` filled in would be re-encrypted under a fresh
+    // salt and destroy the stored hash. None = leave it alone.
+    user.credential = None;
     app.store.user.update(&user).await?;
     crate::services::audit::record(
         &app,
@@ -310,10 +309,10 @@ async fn mfa_verify(
         return Err(errors::bad_request("invalid TOTP code").into());
     }
     user.mfa_enabled = true;
-    // `User::password` means "plaintext new password" on update; the
-    // envelope `get` filled in would be re-encrypted under a fresh
-    // salt and destroy the credential. None = leave it alone.
-    user.password = None;
+    // `User::credential` means "plaintext new credential" on update;
+    // the envelope `get` filled in would be re-encrypted under a fresh
+    // salt and destroy the stored hash. None = leave it alone.
+    user.credential = None;
     app.store.user.update(&user).await?;
     crate::services::audit::record(
         &app,
@@ -361,10 +360,10 @@ async fn mfa_disable(
     }
     user.mfa_secret = None;
     user.mfa_enabled = false;
-    // `User::password` means "plaintext new password" on update; the
-    // envelope `get` filled in would be re-encrypted under a fresh
-    // salt and destroy the credential. None = leave it alone.
-    user.password = None;
+    // `User::credential` means "plaintext new credential" on update;
+    // the envelope `get` filled in would be re-encrypted under a fresh
+    // salt and destroy the stored hash. None = leave it alone.
+    user.credential = None;
     app.store.user.update(&user).await?;
     crate::services::audit::record(
         &app,
@@ -484,10 +483,10 @@ async fn confirm_password_reset(
     if app.store.user.get(&mut user).await.is_err() {
         return Err(errors::bad_request("invalid or expired token").into());
     }
-    // Same storage update path as put_user: a fresh secret is minted
+    // Same storage update path as put_user: a fresh envelope is minted
     // and the credential re-encrypted; everything else (claim, attrs,
     // MFA) is preserved untouched.
-    user.password = Some(body.new_password);
+    user.credential = Some(body.new_password);
     if row.purpose == "invite" {
         user.status = 1;
     }

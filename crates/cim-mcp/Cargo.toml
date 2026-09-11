@@ -1,0 +1,38 @@
+[package]
+name = "cim-mcp"
+edition.workspace = true
+version.workspace = true
+description = "Model Context Protocol (MCP) server for the cim identity & access management platform — stdio + Streamable HTTP transports"
+
+[lib]
+name = "cim_mcp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cim-mcp"
+path = "src/bin/cim-mcp.rs"
+
+[dependencies]
+cim-client = { workspace = true }
+cim-slo = { workspace = true }
+
+clap = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util"] }
+axum = { workspace = true }
+http = { workspace = true }
+tower = { workspace = true }
+async-trait = { workspace = true }
+schemars = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+parking_lot = { workspace = true }
+rmcp = { workspace = true }
+
+[dev-dependencies]
+reqwest = { workspace = true }
+parking_lot = { workspace = true }
+base64 = { workspace = true }

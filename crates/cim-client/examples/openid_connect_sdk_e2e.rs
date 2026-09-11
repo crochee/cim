@@ -599,7 +599,6 @@ fn main() {
         "/policies",
         Some(serde_json::json!({
             "desc": format!("{assume_role_name}:assume"),
-            "version": "v1.0.0",
             "account_id": account_id,
             "statement": [{
                 "effect": "Allow",

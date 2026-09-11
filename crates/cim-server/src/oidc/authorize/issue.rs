@@ -298,15 +298,8 @@ pub(crate) fn filter_claim_by_scope(claim: &Claim, scopes: &[String]) -> Claim {
         opts.name = None;
         opts.given_name = None;
         opts.family_name = None;
-        opts.middle_name = None;
-        opts.nickname = None;
         opts.preferred_username = None;
-        opts.profile = None;
         opts.picture = None;
-        opts.website = None;
-        opts.gender = None;
-        opts.birthdate = None;
-        opts.zoneinfo = None;
         opts.locale = None;
     }
     if !granted(crate::oidc::protocol::SCOPE_EMAIL) {

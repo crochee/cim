@@ -497,12 +497,11 @@ pub(crate) mod password {
     /// verify result is discarded.
     fn dummy_verify(password: &str) {
         const DUMMY_PASSWORD: &str = "cim-dummy-password";
-        const DUMMY_SECRET: &str = "cim-dummy-secret";
         static DUMMY_ENVELOPE: LazyLock<String> = LazyLock::new(|| {
-            encrypt(DUMMY_PASSWORD, DUMMY_SECRET)
+            encrypt(DUMMY_PASSWORD, "")
                 .expect("static dummy envelope must encrypt")
         });
-        let _ = verify(DUMMY_ENVELOPE.as_str(), password, DUMMY_SECRET);
+        let _ = verify(DUMMY_ENVELOPE.as_str(), password, "");
     }
 
     /// Authenticate a (username, password) pair against the user
@@ -530,9 +529,8 @@ pub(crate) mod password {
             dummy_verify(password);
             return Err(errors::unauthorized());
         }
-        let envelope = user.password.clone().unwrap_or_default();
-        let secret = user.secret.clone().unwrap_or_default();
-        let ok = verify(&envelope, password, &secret)?;
+        let envelope = user.credential.clone().unwrap_or_default();
+        let ok = verify(&envelope, password, "")?;
         if !ok {
             // CIM-006: real verify mismatches still pay the dummy cost
             // so the three failure paths (unknown user, disabled,

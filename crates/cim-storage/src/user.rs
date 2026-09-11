@@ -13,10 +13,10 @@ pub struct User {
     pub desc: String,
     #[serde(flatten)]
     pub claim: ClaimOpts,
+    /// Argon2 PHC envelope — self-contained salt + hash. Never
+    /// exposed through the API after the create call.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub secret: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub password: Option<String>,
+    pub credential: Option<String>,
     /// 1 enabled, 0 disabled; disabled users cannot authenticate.
     #[serde(default = "default_status")]
     pub status: i8,

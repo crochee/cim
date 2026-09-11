@@ -8,6 +8,7 @@ members = [
   "crates/cim-slo",
   "crates/cim-client",
   "crates/cim-cli",
+  "crates/cim-mcp",
   "crates/cim-operator",
 ]
 default-members = ["crates/cim-server"]
@@ -22,6 +23,7 @@ cim-pim = { path = "crates/cim-pim" }
 cim-storage = { path = "crates/cim-storage" }
 cim-slo = { path = "crates/cim-slo" }
 cim-client = { path = "crates/cim-client" }
+cim-mcp = { path = "crates/cim-mcp" }
 cim-telemetry = { path = "crates/cim-telemetry" }
 cim-server = { path = "crates/cim-server" }
 
@@ -89,7 +91,6 @@ sqlx = { version = "0.9", features = [
 lru = "0.18"
 reqwest = { version = "0.13", default-features = false, features = [
   "rustls",
-  "webpki-roots",
   "json",
   "form",
   "stream",
@@ -123,6 +124,14 @@ totp-rs = { version = "6.0", default-features = false, features = [
   "gen_secret",
   "otpauth",
 ] }
+rmcp = { version = "3.3", default-features = false, features = [
+  "server",
+  "macros",
+  "transport-io",
+  "transport-streamable-http-server",
+  "reqwest",
+] }
+
 [profile.release]
 codegen-units = 16
 debug = false

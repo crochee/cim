@@ -85,26 +85,6 @@ impl AccountImpl {
         let n: i64 = row.try_get("n").map_err(errors::any)?;
         Ok(n > 0)
     }
-
-    /// Stamp the explicit platform marker. Bootstrap only — the
-    /// bootstrap account is minted while the platform is empty, and
-    /// its `platform` flag is what the authorization layer trusts
-    /// from then on.
-    #[tracing::instrument]
-    pub async fn mark_platform(&self, account_id: &str) -> Result<()> {
-        let id = account_id
-            .parse::<u64>()
-            .map_err(|err| errors::bad_request(&err))?;
-        sqlx::query(
-            r#"UPDATE `account`
-            SET `platform` = 1
-            WHERE `id` = ? AND `deleted` = 0;"#,
-        )
-        .bind(id)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
 }
 
 #[async_trait]
@@ -120,12 +100,13 @@ impl Interface for AccountImpl {
             .map_err(|err| errors::bad_request(&err))?;
         sqlx::query(
             r#"INSERT INTO `account`
-            (`id`,`name`,`desc`)
-            VALUES(?,?,?);"#,
+            (`id`,`name`,`desc`,`platform`)
+            VALUES(?,?,?,?);"#,
         )
         .bind(id)
         .bind(&input.name)
         .bind(&input.desc)
+        .bind(input.platform)
         .execute(&self.pool)
         .await?;
 
@@ -228,7 +209,7 @@ impl Interface for AccountImpl {
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
         let row = match sqlx::query(
-            r#"SELECT `id`,`name`,`desc`,`created_at`,`updated_at`
+            r#"SELECT `id`,`name`,`desc`,`platform`,`created_at`,`updated_at`
                 FROM `account`
                 WHERE id = ? AND `deleted` = 0;"#,
         )
@@ -249,6 +230,7 @@ impl Interface for AccountImpl {
             .to_string();
         output.name = row.try_get("name").map_err(errors::any)?;
         output.desc = row.try_get("desc").map_err(errors::any)?;
+        output.platform = row.try_get("platform").map_err(errors::any)?;
         output.created_at = row.try_get("created_at").map_err(errors::any)?;
         output.updated_at = row.try_get("updated_at").map_err(errors::any)?;
         Ok(())
@@ -287,7 +269,7 @@ impl Interface for AccountImpl {
         output.limit = opts.pagination.limit;
 
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT `id`,`name`,`desc`,`created_at`,`updated_at`
+            r#"SELECT `id`,`name`,`desc`,`platform`,`created_at`,`updated_at`
                 FROM `account`
                 WHERE {};"#,
             wheres,
@@ -303,6 +285,7 @@ impl Interface for AccountImpl {
                     .to_string(),
                 name: row.try_get("name").map_err(errors::any)?,
                 desc: row.try_get("desc").map_err(errors::any)?,
+                platform: row.try_get("platform").map_err(errors::any)?,
                 created_at: row.try_get("created_at").map_err(errors::any)?,
                 updated_at: row.try_get("updated_at").map_err(errors::any)?,
             });

@@ -90,14 +90,13 @@ where
     if store.get(&mut user).await.is_err() {
         return Ok(false);
     }
-    let (stored_hash, salt) = match (&user.password, &user.secret) {
-        (Some(h), Some(s)) => (h.clone(), s.clone()),
-        _ => return Ok(false),
+    let Some(stored_hash) = user.credential.clone() else {
+        return Ok(false);
     };
-    if stored_hash.is_empty() || salt.is_empty() {
+    if stored_hash.is_empty() {
         return Ok(false);
     }
-    password::verify(&stored_hash, plaintext, &salt)
+    password::verify(&stored_hash, plaintext, "")
 }
 
 /// Build an OIDC Claims from a fully authenticated user (password

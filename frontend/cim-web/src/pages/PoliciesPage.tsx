@@ -109,10 +109,7 @@ export function PoliciesPage() {
       const summary = summarizeStatements(row.statement);
       const haystack = [
         row.desc,
-        row.version,
         ...summary.subjects,
-        ...summary.actions,
-        ...summary.resources,
       ]
         .join(' ')
         .toLowerCase();
@@ -122,10 +119,9 @@ export function PoliciesPage() {
   const toast = useToast();
   const [open, setOpen] = useState(false);
   const [desc, setDesc] = useState('');
-  const [version, setVersion] = useState('v1');
   const [statements, setStatements] = useState(JSON.stringify(DEFAULT_STATEMENTS, null, 2));
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
@@ -133,14 +129,12 @@ export function PoliciesPage() {
     setError(undefined);
     try {
       const parsed = JSON.parse(statements) as Statement[];
-      if (!Array.isArray(parsed)) throw new Error('statements must be a JSON array');
       const created = await withAuth(() =>
-        client.policies.create({ desc: desc.trim(), version: version.trim(), statement: parsed }),
+        client.policies.create({ desc: desc.trim(), statement: parsed }),
       );
       toast.push('success', `Policy ${created.id} created.`);
       setOpen(false);
       setDesc('');
-      setVersion('v1');
       setStatements(JSON.stringify(DEFAULT_STATEMENTS, null, 2));
       list.refresh();
     } catch (cause) {
@@ -165,7 +159,6 @@ export function PoliciesPage() {
           ),
         },
         { header: 'Description', cell: (row) => <span className="cim-table__desc">{row.desc}</span> },
-        { header: 'Version', cell: (row) => <span className="cim-pill cim-pill--blue">{row.version}</span> },
         { header: 'Scope', cell: (row) => <ScopePill accountId={row.account_id} /> },
         {
           header: 'Effect',
@@ -275,10 +268,6 @@ export function PoliciesPage() {
               required
             />
           </label>
-          <label className="cim-form__label">
-            Version
-            <input value={version} onChange={(event) => setVersion(event.target.value)} required />
-          </label>
         </div>
         <label className="cim-form__label">
           Statements (JSON)
@@ -306,7 +295,6 @@ export function PolicyDetailPage() {
   const toast = useToast();
   const [policy, setPolicy] = useState<Policy | undefined>(undefined);
   const [desc, setDesc] = useState('');
-  const [version, setVersion] = useState('');
   const [statements, setStatements] = useState('');
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
@@ -316,7 +304,6 @@ export function PolicyDetailPage() {
       .then((entity) => {
         setPolicy(entity);
         setDesc(entity.desc);
-        setVersion(entity.version);
         setStatements(JSON.stringify(entity.statement, null, 2));
       })
       .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)));
@@ -334,7 +321,7 @@ export function PolicyDetailPage() {
     try {
       const parsed = JSON.parse(statements) as Statement[];
       await withAuth(() =>
-        client.policies.update(policy.id, { desc, version, statement: parsed }),
+        client.policies.update(policy.id, { desc, statement: parsed }),
       );
       toast.push('success', 'Policy updated.');
     } catch (cause) {
@@ -359,8 +346,6 @@ export function PolicyDetailPage() {
           <dd>
             <ScopePill accountId={policy.account_id} />
           </dd>
-          <dt>Version</dt>
-          <dd>{policy.version}</dd>
           <dt>Created</dt>
           <dd className="cim-table__time">{policy.created_at}</dd>
         </dl>
@@ -403,11 +388,7 @@ export function PolicyDetailPage() {
             <label className="cim-form__label">
               Description
               <input value={desc} onChange={(event) => setDesc(event.target.value)} required />
-            </label>
-            <label className="cim-form__label">
-              Version
-              <input value={version} onChange={(event) => setVersion(event.target.value)} required />
-            </label>
+          </label>
           </div>
           <label className="cim-form__label">
             Statements (JSON)

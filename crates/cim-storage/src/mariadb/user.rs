@@ -1,5 +1,4 @@
 use async_trait::async_trait;
-use rand::distr::SampleString;
 use sqlx::{mysql::MySqlRow, MySqlPool, Row};
 
 use cim_slo::{crypto::password::encrypt, errors, Result};
@@ -42,10 +41,10 @@ impl UserImpl {
     pub async fn get_by_email(&self, email: &str) -> Result<User> {
         let row = sqlx::query(
             r#"SELECT `id`,`account_id`,`desc`,`email`,`email_verified`,
-                `name`,`given_name`,`family_name`,`middle_name`,`nickname`,
-                `preferred_username`,`profile`,`picture`,`website`,`gender`,
-                `birthdate`,`zoneinfo`,`locale`,`phone_number`,
-                `phone_number_verified`,`address`,`secret`,`password`,`status`,
+                `name`,`given_name`,`family_name`,
+                `preferred_username`,`picture`,
+                `locale`,`phone_number`,
+                `phone_number_verified`,`address`,`credential`,`status`,
                 `mfa_secret`,`mfa_enabled`,`attrs`,`created_at`,`updated_at`
                 FROM `user`
                 WHERE `email` = ? AND `deleted` = 0
@@ -91,17 +90,10 @@ impl UserImpl {
                 name: row.try_get("name").map_err(errors::any)?,
                 given_name: row.try_get("given_name").map_err(errors::any)?,
                 family_name: row.try_get("family_name").map_err(errors::any)?,
-                middle_name: row.try_get("middle_name").map_err(errors::any)?,
-                nickname: row.try_get("nickname").map_err(errors::any)?,
                 preferred_username: row
                     .try_get("preferred_username")
                     .map_err(errors::any)?,
-                profile: row.try_get("profile").map_err(errors::any)?,
                 picture: row.try_get("picture").map_err(errors::any)?,
-                website: row.try_get("website").map_err(errors::any)?,
-                gender: row.try_get("gender").map_err(errors::any)?,
-                birthdate: row.try_get("birthdate").map_err(errors::any)?,
-                zoneinfo: row.try_get("zoneinfo").map_err(errors::any)?,
                 locale: row.try_get("locale").map_err(errors::any)?,
                 phone_number: row
                     .try_get("phone_number")
@@ -111,8 +103,7 @@ impl UserImpl {
                     .map_err(errors::any)?,
                 address,
             },
-            secret: row.try_get("secret").map_err(errors::any)?,
-            password: row.try_get("password").map_err(errors::any)?,
+            credential: row.try_get("credential").map_err(errors::any)?,
             status: row.try_get("status").map_err(errors::any)?,
             mfa_secret: row.try_get("mfa_secret").map_err(errors::any)?,
             mfa_enabled: row.try_get("mfa_enabled").map_err(errors::any)?,
@@ -142,24 +133,23 @@ impl Interface for UserImpl {
         if let Some(v) = &input.claim.address {
             address = Some(serde_json::to_string(&v).map_err(errors::any)?)
         }
-
-        let secret =
-            rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 64);
-        let temp_password = input
-            .password
-            .as_ref()
-            .ok_or_else(|| errors::bad_request("password is required"))?;
-        let password = encrypt(temp_password, &secret)?;
+        let credential = encrypt(
+            input
+                .credential
+                .as_ref()
+                .ok_or_else(|| errors::bad_request("credential is required"))?,
+            "",
+        )?;
 
         sqlx::query(
             r#"INSERT INTO `user`
             (`id`,`account_id`,`desc`,`email`,`email_verified`,
-            `name`,`given_name`,`family_name`,`middle_name`,`nickname`,
-            `preferred_username`,`profile`,`picture`,`website`,`gender`,
-            `birthdate`,`zoneinfo`,`locale`,`phone_number`,
-            `phone_number_verified`,`address`,`secret`,`password`,`status`,
+            `name`,`given_name`,`family_name`,
+            `preferred_username`,`picture`,
+            `locale`,`phone_number`,
+            `phone_number_verified`,`address`,`credential`,`status`,
             `mfa_secret`,`mfa_enabled`,`attrs`)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);"#,
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);"#,
         )
         .bind(&input.id)
         .bind(&input.account_id)
@@ -169,21 +159,13 @@ impl Interface for UserImpl {
         .bind(&input.claim.name)
         .bind(&input.claim.given_name)
         .bind(&input.claim.family_name)
-        .bind(&input.claim.middle_name)
-        .bind(&input.claim.nickname)
         .bind(&input.claim.preferred_username)
-        .bind(&input.claim.profile)
         .bind(&input.claim.picture)
-        .bind(&input.claim.website)
-        .bind(&input.claim.gender)
-        .bind(&input.claim.birthdate)
-        .bind(&input.claim.zoneinfo)
         .bind(&input.claim.locale)
         .bind(&input.claim.phone_number)
         .bind(input.claim.phone_number_verified)
         .bind(address)
-        .bind(secret)
-        .bind(password)
+        .bind(credential)
         .bind(input.status)
         .bind(&input.mfa_secret)
         .bind(input.mfa_enabled)
@@ -203,24 +185,18 @@ impl Interface for UserImpl {
         if let Some(v) = &input.claim.address {
             address = Some(serde_json::to_string(&v).map_err(errors::any)?)
         }
-
-        // The credential pair is only touched when the caller supplied
-        // a new password. `None` preserves the stored secret/hash by
-        // omitting both columns entirely — a fresh salt must never be
-        // minted for an unchanged password (it would invalidate the
-        // stored hash).
-        if let Some(new_password) = &input.password {
-            let secret =
-                rand::distr::Alphanumeric.sample_string(&mut rand::rng(), 64);
-            let password = encrypt(new_password, &secret)?;
+        // The credential column is only touched when the caller
+        // supplied a new one. `None` preserves the stored envelope
+        // (a fresh envelope would invalidate the existing hash).
+        if let Some(new_credential) = &input.credential {
+            let credential = encrypt(new_credential, "")?;
             sqlx::query(
                 r#"UPDATE `user`
                 SET `account_id` = ?, `desc` = ?, `email` = ?, `email_verified` = ?,
-                `name` = ?, `given_name` = ?, `family_name` = ?, `middle_name` = ?,
-                `nickname` = ?, `preferred_username` = ?, `profile` = ?, `picture` = ?,
-                `website` = ?, `gender` = ?, `birthdate` = ?, `zoneinfo` = ?,
+                `name` = ?, `given_name` = ?, `family_name` = ?,
+                `preferred_username` = ?, `picture` = ?,
                 `locale` = ?, `phone_number` = ?, `phone_number_verified` = ?,
-                `address` = ?, `secret` = ?, `password` = ?, `status` = ?,
+                `address` = ?, `credential` = ?, `status` = ?,
                 `mfa_secret` = ?, `mfa_enabled` = ?, `attrs` = ?
                 WHERE `id` = ? AND `deleted` = 0;"#,
             )
@@ -231,21 +207,13 @@ impl Interface for UserImpl {
             .bind(&input.claim.name)
             .bind(&input.claim.given_name)
             .bind(&input.claim.family_name)
-            .bind(&input.claim.middle_name)
-            .bind(&input.claim.nickname)
             .bind(&input.claim.preferred_username)
-            .bind(&input.claim.profile)
             .bind(&input.claim.picture)
-            .bind(&input.claim.website)
-            .bind(&input.claim.gender)
-            .bind(&input.claim.birthdate)
-            .bind(&input.claim.zoneinfo)
             .bind(&input.claim.locale)
             .bind(&input.claim.phone_number)
             .bind(input.claim.phone_number_verified)
             .bind(address)
-            .bind(secret)
-            .bind(password)
+            .bind(credential)
             .bind(input.status)
             .bind(&input.mfa_secret)
             .bind(input.mfa_enabled)
@@ -257,9 +225,8 @@ impl Interface for UserImpl {
             sqlx::query(
                 r#"UPDATE `user`
                 SET `account_id` = ?, `desc` = ?, `email` = ?, `email_verified` = ?,
-                `name` = ?, `given_name` = ?, `family_name` = ?, `middle_name` = ?,
-                `nickname` = ?, `preferred_username` = ?, `profile` = ?, `picture` = ?,
-                `website` = ?, `gender` = ?, `birthdate` = ?, `zoneinfo` = ?,
+                `name` = ?, `given_name` = ?, `family_name` = ?,
+                `preferred_username` = ?, `picture` = ?,
                 `locale` = ?, `phone_number` = ?, `phone_number_verified` = ?,
                 `address` = ?, `status` = ?, `mfa_secret` = ?, `mfa_enabled` = ?, `attrs` = ?
                 WHERE `id` = ? AND `deleted` = 0;"#,
@@ -271,15 +238,8 @@ impl Interface for UserImpl {
             .bind(&input.claim.name)
             .bind(&input.claim.given_name)
             .bind(&input.claim.family_name)
-            .bind(&input.claim.middle_name)
-            .bind(&input.claim.nickname)
             .bind(&input.claim.preferred_username)
-            .bind(&input.claim.profile)
             .bind(&input.claim.picture)
-            .bind(&input.claim.website)
-            .bind(&input.claim.gender)
-            .bind(&input.claim.birthdate)
-            .bind(&input.claim.zoneinfo)
             .bind(&input.claim.locale)
             .bind(&input.claim.phone_number)
             .bind(input.claim.phone_number_verified)
@@ -372,10 +332,10 @@ impl Interface for UserImpl {
             .map_err(|err| errors::bad_request(&err))?;
         let row = match sqlx::query(
             r#"SELECT `id`,`account_id`,`desc`,`email`,`email_verified`,
-                `name`,`given_name`,`family_name`,`middle_name`,`nickname`,
-                `preferred_username`,`profile`,`picture`,`website`,`gender`,
-                `birthdate`,`zoneinfo`,`locale`,`phone_number`,
-                `phone_number_verified`,`address`,`secret`,`password`,`status`,
+                `name`,`given_name`,`family_name`,
+                `preferred_username`,`picture`,
+                `locale`,`phone_number`,
+                `phone_number_verified`,`address`,`credential`,`status`,
                 `mfa_secret`,`mfa_enabled`,`attrs`,`created_at`,`updated_at`
                 FROM `user`
                 WHERE id = ? AND `deleted` = 0;"#,
@@ -428,9 +388,9 @@ impl Interface for UserImpl {
 
         let rows = sqlx::query(sqlx::AssertSqlSafe( format!(
                 r#"SELECT `id`,`account_id`,`desc`,`email`,`email_verified`,
-                `name`,`given_name`,`family_name`,`middle_name`,`nickname`,
-                `preferred_username`,`profile`,`picture`,`website`,`gender`,
-                `birthdate`,`zoneinfo`,`locale`,`phone_number`,
+                `name`,`given_name`,`family_name`,
+                `preferred_username`,`picture`,
+                `locale`,`phone_number`,
                 `phone_number_verified`,`address`,`status`,`mfa_enabled`,`attrs`,`created_at`,`updated_at`
                 FROM `user`
                 WHERE {};"#,
@@ -470,19 +430,10 @@ impl Interface for UserImpl {
                     family_name: row
                         .try_get("family_name")
                         .map_err(errors::any)?,
-                    middle_name: row
-                        .try_get("middle_name")
-                        .map_err(errors::any)?,
-                    nickname: row.try_get("nickname").map_err(errors::any)?,
                     preferred_username: row
                         .try_get("preferred_username")
                         .map_err(errors::any)?,
-                    profile: row.try_get("profile").map_err(errors::any)?,
                     picture: row.try_get("picture").map_err(errors::any)?,
-                    website: row.try_get("website").map_err(errors::any)?,
-                    gender: row.try_get("gender").map_err(errors::any)?,
-                    birthdate: row.try_get("birthdate").map_err(errors::any)?,
-                    zoneinfo: row.try_get("zoneinfo").map_err(errors::any)?,
                     locale: row.try_get("locale").map_err(errors::any)?,
                     phone_number: row
                         .try_get("phone_number")
@@ -492,8 +443,7 @@ impl Interface for UserImpl {
                         .map_err(errors::any)?,
                     address,
                 },
-                secret: None,
-                password: None,
+                credential: None,
                 status: row.try_get("status").map_err(errors::any)?,
                 mfa_secret: None,
                 mfa_enabled: row.try_get("mfa_enabled").map_err(errors::any)?,

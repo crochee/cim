@@ -283,9 +283,11 @@ refresh_token / key)都在 MariaDB,副本只持有可重建的
      写(`rotate_refresh`),并发刷新只有一个新值落盘,输家触发整族吊销;
    - 密钥轮换是 `next_rotation` CAS(见 `services/key.rs`),迁移与
      bootstrap 走 MariaDB advisory lock——三处都是"收敛而非协调"。
-2. **后台循环全部幂等**:key rotation(60s 一次读 + 仅到期才写)与
-   过期行 GC(`services/cleanup`,每小时)在每个副本都跑,重复执行是
-   no-op,不需要选主。
+2. **后台循环全部幂等**:key rotation(每副本 60s 唤醒一次,单行主键读
+   `next_rotation` 做时间检查,仅到期才写;6h 轮转 / 24h 验证宽限,
+   每天约 1440 次检查对 4 次写,>99.7% 唤醒是空跑)与过期行
+   GC(`services/cleanup`,每小时)在每个副本都跑,重复执行是 no-op,
+   不需要选主。
 3. **登录限流是副本共享的**:`login_attempt` 表按
    `(subject, window_start)` 主键做原子计数,10 个副本共享同一个
    预算;进程内计数器会让预算乘副本数。`LOGIN_MAX_ATTEMPTS=0` 关闭。

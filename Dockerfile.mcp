@@ -1,0 +1,66 @@
+# syntax=docker/dockerfile:1.7
+#
+# 多阶段构建 - cim-mcp 镜像 (MCP server, Streamable HTTP)
+#
+# 与 Dockerfile.server 同构 (cargo-chef 依赖层复用 + distroless 运行时):
+#   - build 阶段覆盖 release profile: LTO thin + strip symbols
+#     (避免仓库 release profile 的 fat LTO 在低内存构建机挂起)
+#   - runtime: distroless cc-debian13:nonroot (uid 65532)
+#     内置 ca-certificates (reqwest 访问上游 cim-server 的 TLS 需要)
+#     + libgcc_s/libstdc++ (rust 运行时 unwinding)
+#   - 无 /data / 迁移: cim-mcp 是无状态网关, 会话 token 在进程内存
+#   - 探针: 进程无 /livez HTTP 端点 (仅 /mcp MCP 端点),
+#     k8s 探针用 tcpSocket (见 k8s/mcp.yaml)
+
+########## Stage 0: chef 安装 (工具链, 复用) ##########
+FROM rust:1.98-slim AS chef
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update \
+    && apt-get install -y --no-install-recommends gcc make perl m4 \
+    && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    cargo install cargo-chef --locked
+WORKDIR /build
+
+########## Stage 1: 依赖清单 (recipe.json) ##########
+FROM chef AS planner
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+RUN cargo chef prepare --recipe-path recipe.json
+
+########## Stage 2: 编译依赖层 ##########
+FROM chef AS cacher
+COPY --from=planner /build/recipe.json recipe.json
+# fat LTO (仓库 release profile) 在构建机内存受限会挂起, 覆盖为 thin
+ENV CARGO_PROFILE_RELEASE_LTO=thin \
+    CARGO_PROFILE_RELEASE_STRIP=symbols
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    cargo chef cook --release -p cim-mcp --bin cim-mcp --recipe-path recipe.json
+
+########## Stage 3: 编译 cim-mcp ##########
+FROM cacher AS builder
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    cargo build --release -p cim-mcp --bin cim-mcp \
+    && cp target/release/cim-mcp /build/cim-mcp \
+    && mkdir -p /build/tmp && chmod 0755 /build/tmp
+
+########## Stage 4: 运行期 - distroless cc-debian13:nonroot ##########
+FROM gcr.io/distroless/cc-debian13:nonroot
+COPY --chown=65532:65532 --from=builder /build/cim-mcp /usr/local/bin/cim-mcp
+COPY --chown=65532:65532 --from=builder /build/tmp /tmp
+# 上游 cim-server 地址由 k8s env CIM_SERVER_URL 注入 (同 namespace Service);
+# 默认回退 http://localhost:30050 仅对容器内无意义, 生产必须显式注入。
+ENV TZ=UTC
+WORKDIR /app
+EXPOSE 30060
+STOPSIGNAL SIGINT
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/cim-mcp"]
+# k8s 内必须绑 0.0.0.0 (默认 127.0.0.1 只在端口转发/本地场景可用)
+CMD ["streamable-http", "--addr", "0.0.0.0:30060"]

@@ -59,12 +59,10 @@ pub fn mint_code() -> String {
 /// layer uses for real passwords; the result is discarded.
 pub fn dummy_verify(input: &str) {
     const DUMMY_PASSWORD: &str = "cim-dummy-password";
-    const DUMMY_SECRET: &str = "cim-dummy-secret";
     static DUMMY_ENVELOPE: LazyLock<String> = LazyLock::new(|| {
-        encrypt(DUMMY_PASSWORD, DUMMY_SECRET)
-            .expect("static dummy envelope must encrypt")
+        encrypt(DUMMY_PASSWORD, "").expect("static dummy envelope must encrypt")
     });
-    let _ = verify(DUMMY_ENVELOPE.as_str(), input, DUMMY_SECRET);
+    let _ = verify(DUMMY_ENVELOPE.as_str(), input, "");
 }
 
 /// Email a one-time code over SMTP. Only called when `smtp_url` AND

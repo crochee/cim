@@ -61,8 +61,14 @@ pub fn new_router(state: AppState) -> Router {
 async fn create_policy(
     mut info: Info,
     app: AppState,
-    Valid(Json(content)): Valid<Json<Content>>,
+    Valid(Json(mut content)): Valid<Json<Content>>,
 ) -> Result<(StatusCode, Json<ID>)> {
+    // Bare shell globs (`*`, `users/*`) are literal matches in the
+    // PDP's matcher — normalize them to the regex form every caller
+    // actually means before the statements are persisted.
+    for statement in &mut content.statement {
+        statement.normalize_globs();
+    }
     let target = info.account_id.clone();
     info.is_allow(&app, account_context(&target)).await?;
     let chain = app.store.account.chain(&target).await?;
@@ -82,7 +88,6 @@ async fn create_policy(
             id: id.to_string(),
             account_id: account_id.clone(),
             desc: content.desc,
-            version: content.version,
             statement: content.statement,
             ..Default::default()
         })
@@ -175,8 +180,13 @@ async fn put_policy(
     info: Info,
     app: AppState,
     ValidPath(id): ValidPath<String>,
-    Valid(Json(content)): Valid<Json<Content>>,
+    Valid(Json(mut content)): Valid<Json<Content>>,
 ) -> Result<StatusCode> {
+    // Same normalization as the create path — a PUT's statements are
+    // just as susceptible to the bare-glob foot-gun.
+    for statement in &mut content.statement {
+        statement.normalize_globs();
+    }
     let target = info.default_account();
     let mut result = Policy {
         id: id.clone(),
@@ -186,9 +196,7 @@ async fn put_policy(
     let chain = app.store.account.chain(&target).await?;
     let platform = is_platform_chain(&app, &chain).await;
     check_policy_admin(platform, &target, &result)?;
-
     result.desc = content.desc;
-    result.version = content.version;
     result.statement = content.statement;
     app.store.policy.update(&result).await?;
     crate::services::audit::record(

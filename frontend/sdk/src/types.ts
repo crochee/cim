@@ -33,15 +33,8 @@ export interface ClaimOpts {
   name?: string;
   given_name?: string;
   family_name?: string;
-  middle_name?: string;
-  nickname?: string;
   preferred_username?: string;
-  profile?: string;
   picture?: string;
-  website?: string;
-  gender?: string;
-  birthdate?: string;
-  zoneinfo?: string;
   locale?: string;
   phone_number?: string;
   phone_number_verified?: boolean;
@@ -283,7 +276,6 @@ export interface Policy {
   /** null = global policy. */
   account_id: string | null;
   desc: string;
-  version: string;
   statement: Statement[];
   created_at: string;
   updated_at: string;
@@ -291,13 +283,11 @@ export interface Policy {
 
 export interface PolicyContent {
   desc: string;
-  version: string;
   statement: Statement[];
 }
 
 export interface PolicyListParams extends Pagination {
   id?: string;
-  version?: string;
   account_id?: string;
   group_id?: string;
   user_id?: string;

@@ -42,23 +42,9 @@ pub struct ClaimOpts {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub family_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub middle_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub nickname: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub preferred_username: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub profile: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub picture: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub website: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub gender: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub birthdate: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub zoneinfo: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub locale: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -349,7 +335,6 @@ pub struct Policy {
     /// `None` = global policy.
     pub account_id: Option<String>,
     pub desc: String,
-    pub version: String,
     pub statement: Vec<Statement>,
     pub created_at: NaiveDateTime,
     pub updated_at: NaiveDateTime,
@@ -357,8 +342,12 @@ pub struct Policy {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PolicyContent {
+    /// Owning account; omit = platform-global policy (platform
+    /// callers only). Account callers are pinned to their own
+    /// account server-side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
     pub desc: String,
-    pub version: String,
     pub statement: Vec<Statement>,
 }
 
@@ -366,8 +355,6 @@ pub struct PolicyContent {
 pub struct PolicyListParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

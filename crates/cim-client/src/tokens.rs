@@ -48,9 +48,11 @@ impl<'a> Tokens<'a> {
     }
 
     /// RFC 7009 revocation. Unknown / already-invalid tokens answer
-    /// 200 per §2.2, so an `Ok(())` only means "the OP accepted the
-    /// request", not "a live session existed".
-    pub async fn revoke(&self, token: &str) -> Result<()> {
+    /// 200 per §2.2, so `Ok(None)` only means "the OP accepted the
+    /// request", not "a live session was revoked". `Ok(Some(id))`
+    /// names the refresh family that was actually revoked
+    /// (`refresh_token:<id>`).
+    pub async fn revoke(&self, token: &str) -> Result<Option<String>> {
         let url = self.client.join("/revoke", None)?;
         let response = self
             .client
@@ -62,7 +64,12 @@ impl<'a> Tokens<'a> {
         if !response.status().is_success() {
             return Err(crate::client::lift_error_response(response).await);
         }
-        Ok(())
+        #[derive(serde::Deserialize)]
+        struct Revocation {
+            revoked: Option<String>,
+        }
+        let body: Revocation = response.json().await?;
+        Ok(body.revoked)
     }
 
     /// Refresh grant with rotation.

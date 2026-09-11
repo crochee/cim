@@ -9,7 +9,32 @@ use crate::types::*;
 use crate::Result;
 
 macro_rules! crud_resource {
+    // Standard resource: full CRUD, PUT replaces.
     ($(#[$meta:meta])* $name:ident, $entity:ty, $content:ty, $params:ty, $path:expr) => {
+        crud_resource!(
+            @base $(#[$meta])* $name, $entity, $content, $params, $path
+        );
+        impl<'a> $name<'a> {
+            /// Replace an entity (full-content PUT).
+            pub async fn update(
+                &self,
+                id: &str,
+                content: $content,
+            ) -> Result<()> {
+                let path = format!("{}/{}", $path, encode_path(id));
+                self.client.put_json::<(), _>(&path, &content).await
+            }
+        }
+    };
+    // Entities whose PUT deviates from "replace and answer empty":
+    // no generated `update` — the typed wrapper below owns the real
+    // contract (service accounts: PUT always rotates the secret and
+    // returns it once, so a unit-parsing `update` would both fail and
+    // silently lose the rotated credential).
+    (
+        @base $(#[$meta:meta])* $name:ident, $entity:ty, $content:ty,
+        $params:ty, $path:expr
+    ) => {
         $(#[$meta])*
         #[derive(Clone, Copy, Debug)]
         pub struct $name<'a> {
@@ -22,7 +47,10 @@ macro_rules! crud_resource {
             }
 
             /// List (optionally filtered/paginated) entities.
-            pub async fn list(&self, params: $params) -> Result<ListResult<$entity>> {
+            pub async fn list(
+                &self,
+                params: $params,
+            ) -> Result<ListResult<$entity>> {
                 self.client
                     .get_json::<_, _>($path, Some(&params))
                     .await
@@ -38,12 +66,6 @@ macro_rules! crud_resource {
             pub async fn get(&self, id: &str) -> Result<$entity> {
                 let path = format!("{}/{}", $path, encode_path(id));
                 self.client.get_json::<_, ()>(&path, None).await
-            }
-
-            /// Replace an entity (full-content PUT).
-            pub async fn update(&self, id: &str, content: $content) -> Result<()> {
-                let path = format!("{}/{}", $path, encode_path(id));
-                self.client.put_json::<(), _>(&path, &content).await
             }
 
             /// Delete an entity by id.
@@ -109,7 +131,10 @@ crud_resource!(
     "/apis/v1/group_users"
 );
 crud_resource!(
-    /// Machine identities with rotatable secrets.
+    @base
+    /// Machine identities with rotatable secrets. No generated
+    /// `update`: the server's PUT always rotates and answers with the
+    /// new secret — use [`ServiceAccounts::rotate`].
     ServiceAccounts,
     ServiceAccount,
     ServiceAccountContent,

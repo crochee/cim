@@ -1,0 +1,109 @@
+# k8s 部署清单 - cim-mcp (MCP server, Streamable HTTP)
+#
+# 与 server.yaml 的差异:
+#   1. 无 HPA / PDB: 单副本网关型服务 (会话 token 在进程内存,
+#      多副本 = 会话分片, 扩缩容收益为负; 需要多副本时先做外置会话)
+#   2. 探针用 tcpSocket: 进程只暴露 MCP /mcp 端点 (JSON-RPC),
+#      无 /livez /readyz HTTP 探针; TCP 探活 = 进程活 + 监听在
+#   3. 上游地址通过 env CIM_SERVER_URL 注入, 指向同 namespace 的
+#      cim-server Service (kind 集群为 30050 端口; 生产清单的
+#      cim-server Service port 为 80, 部署时按实际改)
+#
+# 会话语义 (设计约束): MCP 会话 (采到的 access/refresh token) 存在
+# 副本进程内存 — Pod 重启即匿名; 滚动更新会丢会话。这是无状态网关
+# 的有意取舍, 重登一次 (client_credentials / token_refresh) 即恢复。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cim-mcp
+  labels:
+    app.kubernetes.io/name: cim-mcp
+    app.kubernetes.io/component: mcp
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cim-mcp
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cim-mcp
+        app.kubernetes.io/component: mcp
+    spec:
+      terminationGracePeriodSeconds: 15
+      automountServiceAccountToken: false
+      securityContext:
+        # 与 Dockerfile.mcp 中 `USER 65532:65532` 对齐
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mcp
+          image: cim-mcp:{{IMAGE_TAG}}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 30060
+              protocol: TCP
+          # ENTRYPOINT 已带 streamable-http --addr 0.0.0.0:30060 (镜像 CMD)
+          env:
+            - name: CIM_SERVER_URL
+              value: http://cim-server:30050
+            - name: RUST_LOG
+              value: cim_mcp=info
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 15
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cim-mcp
+  labels:
+    app.kubernetes.io/name: cim-mcp
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: cim-mcp
+  ports:
+    - name: http
+      port: 30060
+      targetPort: http
+      protocol: TCP

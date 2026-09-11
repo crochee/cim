@@ -14,6 +14,12 @@ pub struct Account {
     pub id: String,
     pub name: String,
     pub desc: String,
+    /// Explicit platform-account marker, written once by the bootstrap
+    /// insert. Storage-layer fact only — never serialized into the
+    /// management API surface, and never writable through the update
+    /// path, so a tenant can never promote itself.
+    #[serde(skip)]
+    pub platform: bool,
     pub created_at: NaiveDateTime,
     pub updated_at: NaiveDateTime,
 }

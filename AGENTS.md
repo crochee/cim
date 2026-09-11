@@ -53,9 +53,10 @@ feature（OTel metrics/logs 信号关闭 —— metrics 走 prometheus；`tls-ri
   - `cd frontend && npm run build` — 类型检查 + 产出仓库根 `dist/`（server 以 SPA 方式托管）
 - 前端仅使用自维护的设计令牌（`frontend/cim-web/src/styles/`），不依赖
   UI 组件库；请求逻辑一律通过 `@cim/sdk`，不得直接 `fetch` 后端。
-- Rust 侧另有两个 crate：`crates/cim-client`（Rust SDK）与
-  `crates/cim-cli`（`cim` CLI，基于 cim-client），均需通过
-  `cargo fmt` / `clippy` / 按模块测试。
+- Rust 侧另有两个 crate：`crates/cim-client`（Rust SDK）、
+  `crates/cim-cli`（`cim` CLI，基于 cim-client）、
+  `crates/cim-mcp`（基于 `rmcp` 的标准 MCP server，stdio + Streamable HTTP），
+  均需通过 `cargo fmt` / `clippy` / 按模块测试。
 
 ***
 
@@ -154,7 +155,7 @@ cargo clippy --all-targets --all-features --tests --all
 | --- | --- |
 | `make fmt` | 格式化 Rust 代码（`cargo +nightly fmt --all`） |
 | `make clippy` | Clippy（`--all-targets --all-features --tests --all -- -D warnings`） |
-| `make test` | 按模块运行单元测试（`cim-storage` → `cim-slo` → `cim-server` → `cim-client`） |
+| `make test`| 按模块运行单元测试（`cim-storage` → `cim-slo` → `cim-server` → `cim-client` → `cim-cli` → `cim-mcp`） |
 | `make web-test` | TypeScript SDK 测试（vitest） |
 | `make check` | `cargo check --all` |
 

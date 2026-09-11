@@ -167,11 +167,10 @@ pub async fn create_user(
                 account_id: account_id.clone(),
                 desc: input.desc,
                 claim: input.claim,
-                secret: None,
                 // Invited users hold no credential until they claim
-                // the code: `password` is ignored, status starts
+                // the code: the credential is ignored, status starts
                 // disabled so the auth gate rejects them.
-                password: if invite { None } else { input.password },
+                credential: if invite { None } else { input.password },
                 attrs: input.attrs,
                 status: if invite { 0 } else { 1 },
                 ..Default::default()
@@ -212,20 +211,18 @@ pub async fn create_user(
     }
 
     let account_id = next_id().map_err(errors::any)?;
+    // The platform marker rides the insert itself: one statement, no
+    // follow-up UPDATE, and nothing derived from the account name
+    // (a rename must never change the authorization boundary).
     app.store
         .account
         .create(&account::Account {
             id: account_id.to_string(),
             name: "platform".to_owned(),
             desc: "platform account".to_owned(),
+            platform: true,
             ..Default::default()
         })
-        .await?;
-    // Explicit platform marker — the authorization layer's platform
-    // boundary is this flag, not id heuristics.
-    app.store
-        .account
-        .mark_platform(&account_id.to_string())
         .await?;
 
     let user_id = next_id().map_err(errors::any)?;
@@ -236,10 +233,9 @@ pub async fn create_user(
             account_id: account_id.to_string(),
             desc: input.desc,
             claim: input.claim,
-            secret: None,
             // Same invite contract as the account-scoped branch:
             // no credential, disabled until the code is claimed.
-            password: if invite { None } else { input.password },
+            credential: if invite { None } else { input.password },
             status: if invite { 0 } else { 1 },
             ..Default::default()
         })

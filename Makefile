@@ -154,7 +154,7 @@ clippy: ## 运行 clippy (全 targets + tests, 零警告)
 
 .PHONY: test
 test: ## 按模块运行单元测试 (禁止一次 cargo test --workspace)
-	@set -e; for crate in cim-slo cim-pim cim-storage cim-telemetry cim-server cim-client cim-cli; do \
+	@set -e; for crate in cim-slo cim-pim cim-storage cim-telemetry cim-server cim-client cim-cli cim-mcp; do \
 		echo "== $$crate =="; \
 		cargo test -p $$crate || exit 1; \
 	done

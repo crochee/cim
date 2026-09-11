@@ -118,7 +118,6 @@ pub(crate) async fn provision_admin(
             id: policy_id.to_string(),
             account_id: policy_account_id.map(str::to_owned),
             desc: format!("{scope} admin"),
-            version: "v1.0.0".to_owned(),
             statement: vec![Statement {
                 effect: Effect::Allow,
                 subjects: vec!["<.*>".to_owned()],
@@ -209,8 +208,7 @@ pub async fn create_account(
             account_id: account_id.to_string(),
             desc: admin_desc,
             claim: admin_claim,
-            secret: None,
-            password: Some(admin_password.clone()),
+            credential: Some(admin_password.clone()),
             status: 1,
             ..Default::default()
         })

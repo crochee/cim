@@ -249,6 +249,33 @@ async fn service_account_rotation_returns_secret() {
     assert_eq!(rotation.client_secret, "rotated-secret");
 }
 
+#[test]
+fn policy_content_serializes_scoped_account_id() {
+    // The field rides the create body only when set — `None` must
+    // stay absent so the server treats the policy as platform-global.
+    let scoped = serde_json::to_value(cim_client::PolicyContent {
+        account_id: Some("354507142046220291".into()),
+        desc: "tenant read".into(),
+        statement: vec![],
+    })
+    .unwrap();
+    assert_eq!(
+        scoped["account_id"], "354507142046220291",
+        "a scoped policy carries its account"
+    );
+
+    let global = serde_json::to_value(cim_client::PolicyContent {
+        account_id: None,
+        desc: "global".into(),
+        statement: vec![],
+    })
+    .unwrap();
+    assert!(
+        global.get("account_id").is_none(),
+        "absent account_id means platform-global"
+    );
+}
+
 #[tokio::test]
 async fn authz_check_maps_status_to_bool() {
     let valid: ValidTokens = Arc::new(Mutex::new(vec![]));

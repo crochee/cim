@@ -81,6 +81,11 @@ async fn create_provider(
     app: AppState,
     Valid(Json(mut input)): Valid<Json<Content>>,
 ) -> Result<(StatusCode, Json<ID>)> {
+    // Same bare-glob normalization as the policy create path: the
+    // federation statements ride a regular policy row.
+    for statement in &mut input.statement {
+        statement.normalize_globs();
+    }
     let target = info.default_account();
     info.is_allow(&app, account_context(&target)).await?;
     let chain = app.store.account.chain(&target).await?;
@@ -103,7 +108,6 @@ async fn create_provider(
             id: policy_id.to_string(),
             account_id: input.account_id.clone(),
             desc: format!("{}:policy", input.name),
-            version: "v1.0.0".to_owned(),
             statement: input.statement.clone(),
             ..Default::default()
         })
@@ -259,8 +263,12 @@ async fn put_provider(
     mut info: Info,
     app: AppState,
     ValidPath(id): ValidPath<String>,
-    Valid(Json(content)): Valid<Json<Content>>,
+    Valid(Json(mut content)): Valid<Json<Content>>,
 ) -> Result<StatusCode> {
+    // Same bare-glob normalization as the policy update path.
+    for statement in &mut content.statement {
+        statement.normalize_globs();
+    }
     let target = info.default_account();
     info.is_allow(&app, account_context(&target)).await?;
     let mut result = OidcProvider {
@@ -274,6 +282,13 @@ async fn put_provider(
     let new_name = content.name.clone();
     let new_statement = content.statement.clone();
     let new_role_id = content.role_id.clone();
+
+    // Resolve the provider's existing federation policy BEFORE the
+    // rename lands: the linkage is the policy's `desc`
+    // (`"<provider.name>:policy"`), so looking it up afterwards would
+    // miss the row and orphan it under the old name.
+    let existing_policy_id = app.store.oidc_provider.policy_id_for(&id).await?;
+
     result.name = content.name;
     result.issuer = content.issuer;
     result.audience = content.audience;
@@ -282,7 +297,6 @@ async fn put_provider(
     // The provider row carries no statement / role — both live on the
     // role graph. Update (or create) the federation policy row, then
     // re-issue the edges atomically on the (possibly new) role.
-    let existing_policy_id = app.store.oidc_provider.policy_id_for(&id).await?;
     let policy_id = match &existing_policy_id {
         Some(v) => v.clone(),
         None => next_id().map_err(errors::any)?.to_string(),
@@ -298,7 +312,6 @@ async fn put_provider(
         app.store.policy.get(&mut policy).await?;
         policy.account_id = policy_account_id;
         policy.desc = policy_desc;
-        policy.version = "v1.0.0".to_owned();
         policy.statement = new_statement.clone();
         app.store.policy.update(&policy).await?;
     } else {
@@ -308,7 +321,6 @@ async fn put_provider(
                 id: policy_id.clone(),
                 account_id: policy_account_id,
                 desc: policy_desc,
-                version: "v1.0.0".to_owned(),
                 statement: new_statement.clone(),
                 ..Default::default()
             })

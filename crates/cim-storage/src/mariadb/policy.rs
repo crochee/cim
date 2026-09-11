@@ -5,7 +5,6 @@ use cim_pim::{Request, Statement};
 use cim_slo::{errors, Result};
 
 use crate::{
-    convert::convert_param,
     encode_cursor,
     policy::{ListParams, Policy, StatementStore},
     Interface, List,
@@ -94,13 +93,12 @@ impl Interface for PolicyImpl {
     async fn create(&self, input: &Self::T) -> Result<()> {
         sqlx::query(
             r#"INSERT INTO `policy`
-            (`id`,`account_id`,`desc`,`version`,`statement`)
-            VALUES(?,?,?,?,?);"#,
+            (`id`,`account_id`,`desc`,`statement`)
+            VALUES(?,?,?,?);"#,
         )
         .bind(&input.id)
         .bind(&input.account_id)
         .bind(&input.desc)
-        .bind(&input.version)
         .bind(Json(&input.statement))
         .execute(&self.pool)
         .await?;
@@ -112,12 +110,11 @@ impl Interface for PolicyImpl {
     async fn update(&self, input: &Self::T) -> Result<()> {
         sqlx::query(
             r#"UPDATE `policy`
-            SET `account_id` = ?, `desc` = ?, `version` = ?, `statement` = ?
+            SET `account_id` = ?, `desc` = ?, `statement` = ?
             WHERE `id` = ? AND `deleted` = 0;"#,
         )
         .bind(&input.account_id)
         .bind(&input.desc)
-        .bind(&input.version)
         .bind(Json(&input.statement))
         .bind(&input.id)
         .execute(&self.pool)
@@ -189,7 +186,7 @@ impl Interface for PolicyImpl {
             .parse::<u64>()
             .map_err(|err| errors::bad_request(&err))?;
         let row = match sqlx::query(
-            r#"SELECT `id`,`account_id`,`desc`,`version`,`statement`,`created_at`,`updated_at`
+            r#"SELECT `id`,`account_id`,`desc`,`statement`,`created_at`,`updated_at`
                 FROM `policy`
                 WHERE id = ? AND `deleted` = 0;"#,
         )
@@ -213,7 +210,6 @@ impl Interface for PolicyImpl {
             .map_err(errors::any)?
             .map(|v| v.to_string());
         output.desc = row.try_get("desc").map_err(errors::any)?;
-        output.version = row.try_get("version").map_err(errors::any)?;
         output.statement = row
             .try_get::<Json<Vec<Statement>>, _>("statement")
             .map_err(errors::any)?
@@ -257,7 +253,7 @@ impl Interface for PolicyImpl {
         output.limit = opts.pagination.limit;
 
         let rows = sqlx::query(sqlx::AssertSqlSafe( format!(
-                r#"SELECT `id`,`account_id`,`desc`,`version`,`statement`,`created_at`,`updated_at`
+                r#"SELECT `id`,`account_id`,`desc`,`statement`,`created_at`,`updated_at`
                 FROM `policy`
                 WHERE {};"#,
                 wheres,
@@ -276,7 +272,6 @@ impl Interface for PolicyImpl {
                     .map_err(errors::any)?
                     .map(|v| v.to_string()),
                 desc: row.try_get("desc").map_err(errors::any)?,
-                version: row.try_get("version").map_err(errors::any)?,
                 statement: row
                     .try_get::<Json<Vec<Statement>>, _>("statement")
                     .map_err(errors::any)?
@@ -313,13 +308,6 @@ fn combine_param(wheres: &mut String, opts: &ListParams) -> Result<()> {
             )
             .as_str(),
         );
-    }
-    if let Some(version) = &opts.version {
-        if !wheres.is_empty() {
-            wheres.push_str(" AND ");
-        }
-        wheres.push_str(r#"`version` = "#);
-        convert_param(wheres, version);
     }
     if let Some(account_id) = &opts.account_id {
         let account_id_u64: u64 = account_id

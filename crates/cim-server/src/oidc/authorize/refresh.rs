@@ -77,8 +77,12 @@ where
         store: &dyn OIDCStore,
         opts: &RefreshGrantOptions,
     ) -> Result<authorize::TokenResponse> {
+        // A malformed envelope is the caller's problem (RFC 6749
+        // §5.2 invalid_request), not a server fault — a 500 here used
+        // to leak the serde internals.
         let mut claim_refresh_token: authorize::ClaimRefreshToken =
-            serde_json::from_str(&opts.refresh_token).map_err(errors::any)?;
+            serde_json::from_str(&opts.refresh_token)
+                .map_err(|_| errors::bad_request("invalid refresh token"))?;
         let mut refresh_token =
             store.get_refresh(&claim_refresh_token.refresh_id).await?;
         // Possession gate: the presented value must be the live token
@@ -333,6 +337,24 @@ mod tests {
             reuse_interval: Duration::zero(),
             rotate_refresh_tokens: true,
         }
+    }
+
+    /// A malformed refresh-token envelope is a 400 invalid_request,
+    /// not a 500 leaking serde internals — the parse happens before
+    /// any store interaction, so the mock needs no expectations.
+    #[tokio::test]
+    async fn garbage_envelope_is_bad_request() {
+        let mint = MockTokenCreator::new();
+        let opts = RefreshGrantOptions {
+            refresh_token: "not-json-at-all".to_owned(),
+            scope: None,
+        };
+        let err = grant(&mint).grant(&MockOidcStore::new(), &opts).await;
+        let err = err.unwrap_err();
+        assert!(
+            matches!(err, cim_slo::errors::Error::BadRequest { .. }),
+            "malformed envelope is invalid_request, not a server fault"
+        );
     }
 
     /// Multi-replica reuse-detect: when the CAS rotation loses (the

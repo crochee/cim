@@ -41,6 +41,8 @@ crates/cim-pim/       # the ABAC engine (statements, conditions, matcher)
 crates/cim-client/    # Rust client SDK: typed resources, token grants,
                       #   session with single-flight refresh
 crates/cim-cli/       # the `cim` CLI on top of cim-client (clap)
+crates/cim-mcp/       # the `cim-mcp` MCP server (rmcp) for AI agents:
+                      #   tools/resources/prompts, stdio + Streamable HTTP
 frontend/sdk/         # @cim/sdk — TypeScript client SDK (fetch, zero deps)
 frontend/cim-web/     # management console (Vite + React 19 + TS), uses @cim/sdk
 ```
@@ -142,7 +144,7 @@ curl -X POST :30050/apis/v1/accounts -H "Authorization: Bearer $T" \
   -d '{"name":"acme","desc":"Acme","admin":{"desc":"admin","password":"AcmeAdminPass12345"}}'
 # grant a developer a read-only role
 curl -X POST :30050/apis/v1/roles        -H "Authorization: Bearer $T" -d '{"name":"reader","desc":"ro"}'
-curl -X POST :30050/apis/v1/policies     -H "Authorization: Bearer $T" -d '{"desc":"read","version":"v1","statement":[{"effect":"Allow","subjects":["<.+>"],"actions":["get","list"],"resources":["<crn:iam:user.*>"]}]}'
+curl -X POST :30050/apis/v1/policies     -H "Authorization: Bearer $T" -d '{"desc":"read","statement":[{"effect":"Allow","subjects":["<.+>"],"actions":["get","list"],"resources":["<crn:iam:user.*>"]}]}'
 curl -X POST :30050/apis/v1/role_policy_bindings -H "Authorization: Bearer $T" -d '{"policy_id":P,"role_id":R}'
 curl -X POST :30050/apis/v1/role_assignments -H "Authorization: Bearer $T" -d '{"role_id":R,"principal_type":"User","principal_id":U}'
 # service-to-service credential (client_credentials grant on /token)
@@ -186,7 +188,46 @@ cim bind <role-id> <policy-id>             # role → policy
 cim assign <role-id> <principal-id> --type User
 cim rotate <sa-id> --data @sa.json         # new secret printed once
 cim authz check crn:iam:user:42 get
-cim audit ls --filter category=authz
+```
+
+**`crates/cim-mcp` — the `cim-mcp` MCP server** exposes the whole
+IAM surface to AI agents over the [Model Context
+Protocol](https://modelcontextprotocol.io) (official Rust SDK
+`rmcp`, spec `2026-07-28`): one tool per management resource
+(accounts / users / groups / service accounts / roles / policies /
+role-policy bindings / role assignments / OIDC providers / audit)
+plus the PDP check, secret rotation, and the full token-grant set
+(client_credentials, RFC 7523 jwt-bearer, RFC 8693 token exchange,
+authorization_code + PKCE, refresh, revoke). Two resources
+(`cim://server`, `cim://whoami`) and an `iam-bootstrap` prompt
+round it out. Sessions adopted via a grant tool live in the server
+process and refresh transparently.
+
+**K8s 服务化部署**（会话不随 agent 启停）：`Dockerfile.mcp` 构建 `cim-mcp`
+镜像（cargo-chef + distroless，与 server 同构）；`k8s/mcp.yaml` 提供
+Deployment + Service（Streamable HTTP :30060，上游 env `CIM_SERVER_URL`
+指向同 namespace 的 `cim-server` Service；tcpSocket 探针 — 进程无
+/livez 端点）。单副本有意为之：MCP 会话（采到的 token）在副本内存，
+多副本 = 会话分片，Pod 重启即匿名、重登一次即恢复。
+
+```sh
+docker build -f Dockerfile.mcp -t cim-mcp:0.1.0 .
+kind load docker-image cim-mcp:0.1.0 --name cim
+sed 's/{{IMAGE_TAG}}/0.1.0/g' k8s/mcp.yaml | kubectl apply -n cim-system -f -
+kubectl -n cim-system port-forward svc/cim-mcp 30060:30060   # 本地 omp 接入
+```
+
+omp（或任何 Streamable HTTP MCP 客户端）配置指向服务：
+
+```json
+{
+  "mcpServers": {
+    "cim": {
+      "type": "http",
+      "url": "http://127.0.0.1:30060/mcp"
+    }
+  }
+}
 ```
 
 ## Web console
